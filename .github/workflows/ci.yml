@@ -10,7 +10,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: dtolnay/rust-toolchain@1.100.1
+      # dtolnay/rust-toolchain has no 1.100.1 ref yet; 1.100.0 is the project
+      # MSRV (rust-version = "1.100") and the action's 1.100.0 ref installs it.
+      - uses: dtolnay/rust-toolchain@1.100.0
         with:
           components: rustfmt, clippy
 
