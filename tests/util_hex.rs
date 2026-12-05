@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 //! Contract tests for the byte/string helpers: hex decoding, hex dumps,
 //! ASCII rendering, integer parsing, and tilde expansion.
 //!

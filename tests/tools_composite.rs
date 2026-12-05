@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 //! Contract tests for the composite inspection tools.
 //!
 //! Pure helpers pin the frozen timeout conversion, pattern search, string

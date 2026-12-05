@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 //! Binary smoke tests: help, clean EOF exit, logging on stderr only.
 
 use std::io::Write;

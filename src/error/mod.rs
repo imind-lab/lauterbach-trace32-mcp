@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 //! Typed errors shared by the protocol, model, and tool layers.
 //!
 //! Every failed tool call is reported as one JSON object shaped

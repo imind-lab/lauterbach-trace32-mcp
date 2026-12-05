@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 //! TRACE32 documentation tools.
 //!
 //! `list_trace32_docs` scans `<t32_dir>/pdf` for official manuals and reports

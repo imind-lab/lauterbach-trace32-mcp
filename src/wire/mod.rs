@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 //! Wire-level codecs for the TRACE32 Remote API.
 //!
 //! The module is deliberately layered and state-free apart from the byte

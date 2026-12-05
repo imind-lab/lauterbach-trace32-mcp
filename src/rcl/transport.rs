@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 //! Bounded TCP and UDP transports for the TRACE32 Remote API.
 //!
 //! [`Transport::open`] performs the protocol handshake and returns a session

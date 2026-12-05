@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 //! Contract tests for typed memory conversion (`util::typed`).
 //!
 //! The dtype names and byte-order spellings are part of the frozen helper

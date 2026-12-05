@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 //! Contract tests for the variable and symbol tools' pure builders, plus the
 //! Task 17 registry/empty-client contract shared by all eleven new handlers.
 

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 //! Contract tests for the breakpoint, symbol, variable, and macro models.
 //!
 //! The wire layouts come from `docs/protocol-spec.md` §5.3–§5.6 and the

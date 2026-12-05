@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 //! Peripheral (PER) description-file tools.
 //!
 //! `list_per_files` recursively scans `<t32_dir>` for `*.per` files and

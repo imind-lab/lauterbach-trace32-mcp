@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 //! Contract tests for the typed error model and the suggestion engine.
 //!
 //! These assertions pin the externally visible error JSON shape

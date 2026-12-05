@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 //! CLI/environment precedence and defaults.
 
 use std::time::Duration;

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 //! Breakpoint object codec (`docs/protocol-spec.md` §5.3).
 //!
 //! A breakpoint block is a tag stream laid out as

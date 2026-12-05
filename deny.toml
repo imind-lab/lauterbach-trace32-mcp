@@ -1,0 +1,18 @@
+# cargo-deny license gate. This file mirrors the allowlist used by
+# scripts/check_licenses.py, which is the dependency-free gate run in CI.
+# Run `cargo deny check licenses` when cargo-deny is installed.
+[licenses]
+version = 2
+allow = [
+    "0BSD",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "CC0-1.0",
+    "ISC",
+    "MIT",
+    "Unicode-3.0",
+    "Unlicense",
+    "Zlib",
+]
+confidence-threshold = 0.8

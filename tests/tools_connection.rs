@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 //! Contract tests for the `Args` helper, connection tools, execution helpers,
 //! and the tool registry.
 //!

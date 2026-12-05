@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 //! Contract tests for the address model (`model::address`).
 //!
 //! `Address::parse` implements the grammar

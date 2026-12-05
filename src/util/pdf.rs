@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 //! PDF text extraction with a checksum-validated on-disk cache.
 //!
 //! The cache stores `<root>/<stem>.txt` next to `<root>/<stem>.md5`, where the

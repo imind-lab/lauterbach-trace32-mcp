@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
 """Similarity audit for the independent rewrite.
 
 Compares a candidate tree against a baseline tree using:

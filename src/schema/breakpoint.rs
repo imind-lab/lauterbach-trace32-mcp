@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 //! Breakpoint management tools.
 
 use rmcp::model::Tool;

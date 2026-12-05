@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 //! Loopback contract tests for the TCP and UDP RCL transports.
 //!
 //! Every test uses real loopback sockets. A mock server performs the same

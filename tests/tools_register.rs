@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 //! Contract tests for the register tools' pure helpers.
 //!
 //! The handlers themselves need a live RCL connection; everything that can be

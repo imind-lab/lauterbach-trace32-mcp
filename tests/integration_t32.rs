@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 //! Opt-in integration tests against a live TRACE32 Remote API endpoint.
 //!
 //! These tests are `#[ignore]` by default and additionally require

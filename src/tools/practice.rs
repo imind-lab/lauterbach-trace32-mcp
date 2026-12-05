@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 //! PRACTICE command, function, script, and global-macro tools.
 //!
 //! `run_command` and `evaluate_function` keep the generic Command/Function

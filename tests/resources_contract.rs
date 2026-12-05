@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 //! Contract tests for MCP resources: the `trace32://docs/<file>` PDF
 //! resources and the `trace32://hints` resource.
 //!

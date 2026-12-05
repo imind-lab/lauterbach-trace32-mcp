@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 //! Compatibility regression net over the frozen external contract.
 //!
 //! `docs/baseline/contract.json` freezes the 51-tool surface: names, argument

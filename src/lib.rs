@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 //! MCP server exposing Lauterbach TRACE32 debugger control as tools.
 //!
 //! The protocol layer is implemented from the official Remote API

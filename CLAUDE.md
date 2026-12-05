@@ -148,6 +148,10 @@ cargo run -- -v                 # 直接以 stdio MCP 服务器运行（连 loca
 cargo test                      # 单元 + 集成测试（协议/模型/工具契约/CLI/冒烟，无需真实硬件）
 cargo clippy --all-targets -- -D warnings  # 静态检查（提交前必须通过）
 cargo fmt --check               # 格式检查
+python3 scripts/check_licenses.py  # 依赖许可证门禁（无需 cargo-deny）
+
+# 依赖变更后重新生成第三方声明
+python3 scripts/generate_third_party_notices.py
 
 # 可选：真机/模拟器联调（默认 #[ignore]，常规 cargo test 不触碰硬件）
 T32_INTEGRATION=1 cargo test --test integration_t32 -- --ignored --nocapture

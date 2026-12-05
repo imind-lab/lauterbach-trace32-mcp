@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 //! Source-level variable tools.
 
 use rmcp::model::Tool;

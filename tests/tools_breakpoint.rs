@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 //! Contract tests for the breakpoint tools' pure helpers, plus a loopback
 //! test proving that `set_breakpoint_at_symbol` sends the requested
 //! type/impl to TRACE32.

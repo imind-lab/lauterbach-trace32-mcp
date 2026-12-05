@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 //! Contract tests for decoding `evaluate_function` results
 //! (`model::practice::decode_eval_result`).
 //!

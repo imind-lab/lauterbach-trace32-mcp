@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 //! Composite inspection tools and local documentation/PER helpers.
 //!
 //! The composite tools combine several Remote API queries into one response

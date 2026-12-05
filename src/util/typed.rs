@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 //! Typed conversion between raw target bytes and JSON values.
 //!
 //! The memory tools exchange values with MCP clients as JSON, while the

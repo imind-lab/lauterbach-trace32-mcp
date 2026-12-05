@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 //! Typed RCL client and transport layer.
 //!
 //! [`transport::Transport`] owns the socket and performs the TCP or UDP

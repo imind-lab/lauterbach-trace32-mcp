@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 //! Hex decoding, hex dumping, ASCII rendering, and integer parsing.
 //!
 //! The output layout is part of the memory tools' visible contract: addresses

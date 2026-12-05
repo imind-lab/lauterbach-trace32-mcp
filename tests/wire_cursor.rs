@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 //! Contract tests for the byte cursor (`wire::cursor`).
 //!
 //! Every protocol read goes through `Reader`, so the cursor must be strictly

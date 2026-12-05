@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 //! Target-state labels and status-code decoding for the typed RCL client.
 //!
 //! [`TargetState`] wraps the first payload byte of `T32_GetState`

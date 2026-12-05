@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 //! MCP resources: TRACE32 documentation PDFs and user debugging hints.
 //!
 //! Two URI families are exposed:

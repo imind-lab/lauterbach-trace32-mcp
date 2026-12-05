@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 //! Register object codec (`docs/protocol-spec.md` §5.2).
 //!
 //! A register object starts with a `u16` width type

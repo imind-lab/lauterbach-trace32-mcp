@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 //! Bounds-checked byte cursors.
 //!
 //! `Reader` is the single entry point for decoding protocol bytes: every read

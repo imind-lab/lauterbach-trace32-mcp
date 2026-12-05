@@ -1,7 +1,7 @@
 # lauterbach-trace32-mcp
 
-This repository contains an independent Rust implementation of an MCP server
-for the Lauterbach TRACE32 debugger. MCP — the
+This repository contains an independent, unofficial Rust implementation of an
+MCP server for the Lauterbach TRACE32 debugger. MCP — the
 [Model Context Protocol](https://modelcontextprotocol.io) — lets AI assistants
 call the server's 51 tools and read its 2 resources. The server speaks the
 TRACE32 Remote API (RCL) directly, so no extra language runtime is involved.
@@ -849,9 +849,15 @@ cargo test
 cargo clippy --all-targets -- -D warnings
 cargo fmt --check
 
+# Dependency license gate (no extra tooling required)
+python3 scripts/check_licenses.py
+
 # Run the server with verbose logs
 cargo run -- -v
 ```
+
+After changing dependencies, regenerate `THIRD_PARTY_NOTICES.md` with
+`python3 scripts/generate_third_party_notices.py`.
 
 The automated suite covers the wire codecs, RCL loopback behavior, model
 codecs, argument parsing, error mapping, the frozen 51-tool contract, the MCP
@@ -889,8 +895,18 @@ T32_INTEGRATION=1 T32_HOST=localhost T32_PORT=20000 \
 
 ---
 
+## Trademarks
+
+Lauterbach, TRACE32 and TRACE32 PowerView are trademarks or registered
+trademarks of Lauterbach GmbH. This project is an independent, unofficial
+implementation and is not affiliated with, endorsed by, or sponsored by
+Lauterbach GmbH.
+
 ## License
 
 Licensed under the [Apache License, Version 2.0](LICENSE).
 
 Copyright 2026 Daniel Song.
+
+See [NOTICE](NOTICE) for attribution and
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for dependency licenses.

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 //! Register read/write tools.
 //!
 //! The Remote API register object carries no unit, so `read_register`

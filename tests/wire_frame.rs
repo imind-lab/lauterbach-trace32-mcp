@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 //! Contract tests for the TCP frame layer (`wire::frame`).
 //!
 //! A frame is an 8-byte little-endian header (`payload_len`, `message_type`)

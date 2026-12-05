@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 //! AArch64 register aliases and system-register (SPR) address lookup.
 //!
 //! TRACE32's register window only exposes CPU/FPU/VPU registers, so

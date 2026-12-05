@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 //! MCP server wiring: initialization, tool dispatch, and resources.
 //!
 //! [`server::T32Server`] implements the `ServerHandler` trait; the tool

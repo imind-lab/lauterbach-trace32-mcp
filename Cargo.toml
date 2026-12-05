@@ -2,9 +2,13 @@
 name = "lauterbach-trace32-mcp"
 version = "0.1.0"
 edition = "2024"
-description = "MCP server exposing Lauterbach TRACE32 debugger control as tools"
+description = "Unofficial MCP server exposing Lauterbach TRACE32 debugger control as tools"
 license = "Apache-2.0"
+authors = ["Daniel Song"]
 rust-version = "1.100"
+# The crate is not published; the name uses a third-party trademark and the
+# project has no public repository yet. Remove this when publishing is ready.
+publish = false
 
 [dependencies]
 # transport-io: 提供 `rmcp::transport::stdio()`（main.rs 的 stdio serve 循环）；

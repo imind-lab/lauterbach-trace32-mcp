@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 //! End-to-end smoke test over the real stdio transport.
 //!
 //! Spawns the compiled binary against a local TRACE32 installation tree (one

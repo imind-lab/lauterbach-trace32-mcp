@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 //! Variable and PRACTICE-macro object codecs (`docs/protocol-spec.md` §5.5 and
 //! §5.6).
 //!

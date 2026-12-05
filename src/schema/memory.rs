@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 //! Target memory and peripheral-register tools.
 
 use rmcp::model::Tool;

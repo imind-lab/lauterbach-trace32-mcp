@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 //! Target-state-neutral model types.
 //!
 //! These types encode the wire and text representations that the tool layer

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 //! Contract tests for the peripheral (PER) tools.
 //!
 //! `list_per_files`, `load_per_file`, and `per_read_register` all require an

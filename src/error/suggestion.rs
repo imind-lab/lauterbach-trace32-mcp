@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 //! Actionable suggestions for tool error payloads.
 //!
 //! Matching is ASCII-case-insensitive and substring based. The input is only

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 //! Binary entry point: parse CLI/env, set up stderr logging, serve MCP on stdio.
 
 use std::process::ExitCode;

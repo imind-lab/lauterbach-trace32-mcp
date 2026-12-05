@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 //! TRACE32 address objects: the textual grammar and the A32/A64 block codec.
 //!
 //! Textual addresses follow `[<access>:][<machine>:::][<space>::]<value>`.

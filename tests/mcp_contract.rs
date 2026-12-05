@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 //! Contract tests for the MCP server surface: tool listing, tool dispatch
 //! errors, server instructions, and the initialization handshake.
 //!

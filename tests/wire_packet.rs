@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 //! Contract tests for the RCL request/response envelopes (`wire::packet`).
 //!
 //! Requests have four wire forms:

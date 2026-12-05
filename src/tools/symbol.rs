@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 //! Debug-symbol query tools.
 //!
 //! `query_symbol_by_name` treats a missing symbol as a `SymbolError` and a

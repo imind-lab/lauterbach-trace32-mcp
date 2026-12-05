@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 //! Memory read/write tools.
 //!
 //! `read_memory` returns the raw bytes as lowercase hex plus an ASCII

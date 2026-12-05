@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 //! Contract tests for the TRACE32 documentation tools.
 //!
 //! `list_trace32_docs` and `search_trace32_docs` only read local files, but the

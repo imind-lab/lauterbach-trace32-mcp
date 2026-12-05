@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 //! Contract tests for the typed RCL client's pure helpers and status mapping.
 //!
 //! These tests never open a socket: request-id wrapping, chunk sizing, the

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 //! Server instructions sent to MCP clients during initialization.
 //!
 //! The text is written for a model that has not inspected any tool schema yet:

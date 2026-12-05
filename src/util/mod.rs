@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 //! Shared helpers: hex/byte formatting, typed value conversion, and cached
 //! PDF text extraction.
 //!

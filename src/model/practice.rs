@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 //! Decoding of `T32_ExecuteFunction` (`evaluate_function`) result text.
 //!
 //! The Remote API returns a result type code plus the result in textual form

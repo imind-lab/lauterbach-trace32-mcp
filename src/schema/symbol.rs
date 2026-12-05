@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 //! Debug symbol lookup tools.
 
 use rmcp::model::Tool;

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 //! Symbol query request blocks and response records (`docs/protocol-spec.md`
 //! §5.4).
 //!

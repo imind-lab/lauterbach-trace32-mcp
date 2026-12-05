@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 //! Loopback contract tests for [`lauterbach_trace32_mcp::rcl::RclClient`].
 //!
 //! Every test uses a real loopback TCP socket. The mock server performs the

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 //! Typed RCL operations: [`RclClient`] builds one [`Request`] per operation,
 //! sends it through [`Transport`], and decodes the response.
 //!

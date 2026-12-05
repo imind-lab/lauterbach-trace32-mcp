@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 //! RCL request and response envelopes.
 //!
 //! A request carries a command byte (`RAPI_CMD_*`), an option/sub-command byte

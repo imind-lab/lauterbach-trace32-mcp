@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 //! Breakpoint management tools.
 //!
 //! `set_breakpoint` creates a typed breakpoint through the Remote API object

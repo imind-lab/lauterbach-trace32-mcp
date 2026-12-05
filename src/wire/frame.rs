@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 //! TCP framing for the Remote API.
 //!
 //! After the client/server information handshake, every TCP frame is:

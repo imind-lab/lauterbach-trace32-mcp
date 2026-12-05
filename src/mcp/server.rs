@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 //! [`ServerHandler`] implementation: initialization, tool dispatch, resources.
 //!
 //! The server holds the shared configuration, the (single) RCL connection slot,

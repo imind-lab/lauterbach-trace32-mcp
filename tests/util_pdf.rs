@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 //! Contract tests for `util::pdf::PdfCache`.
 //!
 //! The extraction tests never depend on a real `pdftotext`: a fake shell

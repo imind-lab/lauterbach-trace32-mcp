@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 //! PRACTICE command, function, script and macro tools.
 
 use rmcp::model::Tool;

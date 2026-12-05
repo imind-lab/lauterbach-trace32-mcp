@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 //! Argument accessors shared by every tool handler.
 //!
 //! The server deliberately does not validate arguments against the JSON

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 //! Connection and diagnostic tools.
 
 use rmcp::model::Tool;

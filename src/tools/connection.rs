@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 //! Connection lifecycle, diagnostics, and target-state tools.
 //!
 //! `connect` is the only tool that may run without an existing session; it

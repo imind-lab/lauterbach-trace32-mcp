@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 //! Contract tests for the 51 MCP tool definitions.
 //!
 //! `docs/baseline/contract.json` freezes each tool name, its argument

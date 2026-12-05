@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 //! Register read and write tools.
 
 use rmcp::model::Tool;

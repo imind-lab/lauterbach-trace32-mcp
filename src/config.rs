@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 //! Server configuration: command line, environment variables, defaults.
 
 use std::path::PathBuf;

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 //! UDP NETASSIST datagrams for the Remote API.
 //!
 //! TRACE32's NETASSIST driver exchanges fixed handshake packets and then

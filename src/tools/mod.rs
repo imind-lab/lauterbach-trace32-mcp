@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 //! Tool registry seam shared by the MCP server and the tool handlers.
 //!
 //! The server only knows how to look a name up; each handler owns its argument

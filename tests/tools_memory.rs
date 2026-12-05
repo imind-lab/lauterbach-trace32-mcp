@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 //! Contract tests for the memory tools' pure result builders and the typed
 //! value helpers added for those tools.
 //!

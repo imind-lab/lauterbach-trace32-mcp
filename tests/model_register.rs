@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 //! Contract tests for the register object codec and the AArch64 fallback
 //! lookup.
 //!

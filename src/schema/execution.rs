@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 //! Target execution-control tools.
 
 use rmcp::model::Tool;
