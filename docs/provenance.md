@@ -30,6 +30,14 @@
 - 除通过 Cargo 正常引用的第三方依赖外，本项目未复制或改编任何第三方实现的
   源码、注释、测试或说明文字；代码与文档的表达均为本项目原创（第三方依赖的
   许可证与版权声明除外，见 `THIRD_PARTY_NOTICES.md`）。
+- `src/tools/disasm.rs` 的 AArch64 CPU 型号标签表（`AARCH64_TAGS`）按 ARM 公开
+  的核心命名事实整理（哪些 Cortex 型号实现 A64 指令集），表达为本项目原创；
+  依赖的 capstone 0.14 / capstone-sys 0.18 为 Cargo 正常引用的第三方依赖，
+  属第一条已覆盖的类别。
+- capstone-sys 0.18.0 内嵌的 Capstone C 引擎源码为 BSD-3-Clause（COSEINC）与
+  LLVM/NCSA 双许可（AArch64 反汇编器源自 LLVM），crate 顶层声明 MIT。以源码
+  形式经 crates.io 分发时 crate 声明已覆盖；若未来分发编译产物，需在
+  `THIRD_PARTY_NOTICES.md` 补充 BSD-3 与 LLVM/NCSA 归属行。
 - 相似度审计只与仓库外的两个受限基线比较；基线名称与位置不写入本仓库，
   审计报告亦保存在仓库外。
 - 实现者与规范作者不读取受限基线；审计者只读受限基线用于相似度比对。

@@ -113,6 +113,7 @@ tests/
   mcp_contract.rs           # MCP 初始化握手、tools/list、分派错误、instructions
   resources_contract.rs     # docs/hints 资源（真实进程内 MCP 客户端）
   tools_connection.rs       # 连接/执行工具与 Args/registry
+  tools_disasm.rs           # AArch64 解码辅助纯函数（is_aarch64_cpu/decode_block）
   tools_memory.rs           # 内存工具纯结果构造与类型化辅助
   tools_register.rs         # 寄存器工具纯辅助
   tools_breakpoint.rs       # 断点工具纯辅助 + set_breakpoint_at_symbol 回环
