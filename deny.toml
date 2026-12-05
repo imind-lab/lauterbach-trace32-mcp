@@ -1,6 +1,9 @@
 # cargo-deny license gate. This file mirrors the allowlist used by
 # scripts/check_licenses.py, which is the dependency-free gate run in CI.
 # Run `cargo deny check licenses` when cargo-deny is installed.
+#
+# The Python gate also accepts Apache-2.0 WITH LLVM-exception; the current
+# dependency set offers plain Apache-2.0/MIT alternatives for wasi.
 [licenses]
 version = 2
 allow = [

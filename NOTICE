@@ -15,8 +15,8 @@ TRACE32, including:
 
 The initial protocol and tool implementations were written for this project
 from the documented behavior. The official materials were used as behavioral
-references only: no source code from them, and no code from any third-party
-implementation, was copied, translated, or adapted for this project. Protocol
+references only: no source code from them and no code from any third-party
+implementation was copied, translated, or adapted for this project. Protocol
 constants, official error codes, and the few fixed user-visible strings
 required for compatibility are functional facts, not copied implementation
 expression.

@@ -153,7 +153,10 @@ relies on the MIT or Apache-2.0 option; the LGPL-2.1-or-later option of
 
 ## Copyright notices
 
-The following notices are shipped with the corresponding crate packages.
+The following copyright notices are reproduced from the corresponding
+crate packages. Where a crate's license files contain no separate
+copyright line, the authors field from its Cargo metadata is reproduced
+instead.
 
 ### `aho-corasick` 1.1.5
 
@@ -274,7 +277,7 @@ The following notices are shipped with the corresponding crate packages.
 
 ### `dyn-clone` 1.0.20
 
-- Authors from crate metadata: `David Tolnay <dtolnay@gmail.com>`.
+- Authors from crate metadata (no copyright line in license files): `David Tolnay <dtolnay@gmail.com>`.
 
 ### `equivalent` 1.0.3
 
@@ -352,7 +355,7 @@ The following notices are shipped with the corresponding crate packages.
 
 ### `ident_case` 1.0.1
 
-- Authors from crate metadata: `Ted Driggs <ted.driggs@outlook.com>`.
+- Authors from crate metadata (no copyright line in license files): `Ted Driggs <ted.driggs@outlook.com>`.
 
 ### `indexmap` 2.14.2
 
@@ -364,7 +367,7 @@ The following notices are shipped with the corresponding crate packages.
 
 ### `itoa` 1.0.19
 
-- Authors from crate metadata: `David Tolnay <dtolnay@gmail.com>`.
+- Authors from crate metadata (no copyright line in license files): `David Tolnay <dtolnay@gmail.com>`.
 
 ### `jiff` 1.1.0
 
@@ -384,7 +387,7 @@ The following notices are shipped with the corresponding crate packages.
 
 ### `lazy_static` 1.5.1
 
-- Authors from crate metadata: `Marvin Löbel <loebel.marvin@gmail.com>`.
+- Authors from crate metadata (no copyright line in license files): `Marvin Löbel <loebel.marvin@gmail.com>`.
 
 ### `libc` 0.2.191
 
@@ -427,7 +430,7 @@ The following notices are shipped with the corresponding crate packages.
 
 ### `once_cell` 1.21.4
 
-- Authors from crate metadata: `Aleksey Kladov <aleksey.kladov@gmail.com>`.
+- Authors from crate metadata (no copyright line in license files): `Aleksey Kladov <aleksey.kladov@gmail.com>`.
 
 ### `once_cell_polyfill` 1.70.2
 
@@ -443,7 +446,7 @@ The following notices are shipped with the corresponding crate packages.
 
 ### `pastey` 0.2.3
 
-- Authors from crate metadata: `Aditya Kumar <git@adityais.dev>`, `David Tolnay <dtolnay@gmail.com>`.
+- Authors from crate metadata (no copyright line in license files): `Aditya Kumar <git@adityais.dev>`, `David Tolnay <dtolnay@gmail.com>`.
 
 ### `percent-encoding` 2.3.2
 
@@ -463,11 +466,11 @@ The following notices are shipped with the corresponding crate packages.
 
 ### `proc-macro2` 1.0.107
 
-- Authors from crate metadata: `David Tolnay <dtolnay@gmail.com>`, `Alex Crichton <alex@alexcrichton.com>`.
+- Authors from crate metadata (no copyright line in license files): `David Tolnay <dtolnay@gmail.com>`, `Alex Crichton <alex@alexcrichton.com>`.
 
 ### `quote` 1.0.47
 
-- Authors from crate metadata: `David Tolnay <dtolnay@gmail.com>`.
+- Authors from crate metadata (no copyright line in license files): `David Tolnay <dtolnay@gmail.com>`.
 
 ### `r-efi` 6.0.0
 
@@ -481,11 +484,11 @@ The following notices are shipped with the corresponding crate packages.
 
 ### `ref-cast` 1.0.27
 
-- Authors from crate metadata: `David Tolnay <dtolnay@gmail.com>`.
+- Authors from crate metadata (no copyright line in license files): `David Tolnay <dtolnay@gmail.com>`.
 
 ### `ref-cast-impl` 1.0.27
 
-- Authors from crate metadata: `David Tolnay <dtolnay@gmail.com>`.
+- Authors from crate metadata (no copyright line in license files): `David Tolnay <dtolnay@gmail.com>`.
 
 ### `regex-automata` 0.4.19
 
@@ -505,7 +508,7 @@ The following notices are shipped with the corresponding crate packages.
 
 ### `rustversion` 1.0.23
 
-- Authors from crate metadata: `David Tolnay <dtolnay@gmail.com>`.
+- Authors from crate metadata (no copyright line in license files): `David Tolnay <dtolnay@gmail.com>`.
 
 ### `schemars` 1.2.3
 
@@ -521,19 +524,19 @@ The following notices are shipped with the corresponding crate packages.
 
 ### `serde` 1.0.229
 
-- Authors from crate metadata: `Erick Tryzelaar <erick.tryzelaar@gmail.com>`, `David Tolnay <dtolnay@gmail.com>`.
+- Authors from crate metadata (no copyright line in license files): `Erick Tryzelaar <erick.tryzelaar@gmail.com>`, `David Tolnay <dtolnay@gmail.com>`.
 
 ### `serde_core` 1.0.229
 
-- Authors from crate metadata: `Erick Tryzelaar <erick.tryzelaar@gmail.com>`, `David Tolnay <dtolnay@gmail.com>`.
+- Authors from crate metadata (no copyright line in license files): `Erick Tryzelaar <erick.tryzelaar@gmail.com>`, `David Tolnay <dtolnay@gmail.com>`.
 
 ### `serde_derive` 1.0.229
 
-- Authors from crate metadata: `Erick Tryzelaar <erick.tryzelaar@gmail.com>`, `David Tolnay <dtolnay@gmail.com>`.
+- Authors from crate metadata (no copyright line in license files): `Erick Tryzelaar <erick.tryzelaar@gmail.com>`, `David Tolnay <dtolnay@gmail.com>`.
 
 ### `serde_derive_internals` 0.30.0
 
-- Authors from crate metadata: `Erick Tryzelaar <erick.tryzelaar@gmail.com>`, `David Tolnay <dtolnay@gmail.com>`.
+- Authors from crate metadata (no copyright line in license files): `Erick Tryzelaar <erick.tryzelaar@gmail.com>`, `David Tolnay <dtolnay@gmail.com>`.
 
 ### `serde_json` 1.0.154
 
@@ -574,19 +577,19 @@ The following notices are shipped with the corresponding crate packages.
 
 ### `syn` 2.0.119
 
-- Authors from crate metadata: `David Tolnay <dtolnay@gmail.com>`.
+- Authors from crate metadata (no copyright line in license files): `David Tolnay <dtolnay@gmail.com>`.
 
 ### `syn` 3.0.10
 
-- Authors from crate metadata: `David Tolnay <dtolnay@gmail.com>`.
+- Authors from crate metadata (no copyright line in license files): `David Tolnay <dtolnay@gmail.com>`.
 
 ### `thiserror` 2.0.21
 
-- Authors from crate metadata: `David Tolnay <dtolnay@gmail.com>`.
+- Authors from crate metadata (no copyright line in license files): `David Tolnay <dtolnay@gmail.com>`.
 
 ### `thiserror-impl` 2.0.21
 
-- Authors from crate metadata: `David Tolnay <dtolnay@gmail.com>`.
+- Authors from crate metadata (no copyright line in license files): `David Tolnay <dtolnay@gmail.com>`.
 
 ### `thread_local` 1.1.10
 
@@ -640,7 +643,7 @@ The following notices are shipped with the corresponding crate packages.
 
 ### `unicode-general-category` 1.1.0
 
-- Authors from crate metadata: `YesLogic Pty. Ltd. <info@yeslogic.com>`.
+- Authors from crate metadata (no copyright line in license files): `YesLogic Pty. Ltd. <info@yeslogic.com>`.
 
 ### `unicode-ident` 1.0.27
 
@@ -670,7 +673,7 @@ The following notices are shipped with the corresponding crate packages.
 
 ### `wasi` 0.11.1+wasi-snapshot-preview1
 
-- Authors from crate metadata: `The Cranelift Project Developers`.
+- Authors from crate metadata (no copyright line in license files): `The Cranelift Project Developers`.
 
 ### `wasm-bindgen` 0.2.130
 
@@ -706,7 +709,7 @@ The following notices are shipped with the corresponding crate packages.
 
 ### `zmij` 1.0.23
 
-- Authors from crate metadata: `David Tolnay <dtolnay@gmail.com>`.
+- Authors from crate metadata (no copyright line in license files): `David Tolnay <dtolnay@gmail.com>`.
 
 ## License texts
 

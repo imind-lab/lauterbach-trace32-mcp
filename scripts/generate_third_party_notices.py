@@ -207,7 +207,10 @@ def main() -> int:
             "",
             "## Copyright notices",
             "",
-            "The following notices are shipped with the corresponding crate packages.",
+            "The following copyright notices are reproduced from the corresponding",
+            "crate packages. Where a crate's license files contain no separate",
+            "copyright line, the authors field from its Cargo metadata is reproduced",
+            "instead.",
             "",
         ]
     )
@@ -221,7 +224,10 @@ def main() -> int:
             authors = package.get("authors") or []
             if authors:
                 rendered = ", ".join(f"`{author}`" for author in authors)
-                lines.append(f"- Authors from crate metadata: {rendered}.")
+                lines.append(
+                    "- Authors from crate metadata (no copyright line in license "
+                    f"files): {rendered}."
+                )
             else:
                 lines.append(
                     "- No copyright line or authors field is shipped with the "
@@ -246,19 +252,19 @@ def main() -> int:
             "### Unicode-3.0",
             "",
             "~~~text",
-            read_text(unicode_path).rstrip(),
+            read_text(unicode_path).lstrip().rstrip(),
             "~~~",
             "",
             "### Zlib",
             "",
             "~~~text",
-            read_text(zlib_path).rstrip(),
+            read_text(zlib_path).lstrip().rstrip(),
             "~~~",
             "",
             "### Unlicense",
             "",
             "~~~text",
-            read_text(unlicense_path).rstrip(),
+            read_text(unlicense_path).lstrip().rstrip(),
             "~~~",
             "",
         ]
