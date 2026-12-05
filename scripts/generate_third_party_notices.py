@@ -33,6 +33,8 @@ def read_text(path: Path) -> str:
 
 def license_files(directory: Path) -> list[Path]:
     """Return top-level license-like files, sorted by name."""
+    if not directory.is_dir():
+        return []
     return [
         entry
         for entry in sorted(directory.iterdir(), key=lambda item: item.name.lower())
@@ -79,6 +81,8 @@ def find_license_file(packages: list[dict], names: tuple[str, ...]) -> Path | No
     """Find a top-level license file by exact name, then case-insensitively."""
     for package in packages:
         directory = Path(package["manifest_path"]).parent
+        if not directory.is_dir():
+            continue
         for name in names:
             candidate = directory / name
             if candidate.is_file():
@@ -86,6 +90,8 @@ def find_license_file(packages: list[dict], names: tuple[str, ...]) -> Path | No
     wanted = {name.lower() for name in names}
     for package in packages:
         directory = Path(package["manifest_path"]).parent
+        if not directory.is_dir():
+            continue
         for entry in sorted(directory.iterdir(), key=lambda item: item.name.lower()):
             if entry.is_file() and entry.name.lower() in wanted:
                 return entry
