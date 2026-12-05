@@ -10,7 +10,8 @@
 //! result and always attempts a follow-up `Break`.
 //!
 //! `disassemble` returns raw instruction bytes because PRACTICE exposes no
-//! disassembly text function, and `search_memory` scans in
+//! disassembly text function; AArch64 targets additionally gain a server-side
+//! decoded mnemonic text per instruction, and `search_memory` scans in
 //! [`MAX_PACKET_SIZE`] chunks while carrying the last `needle.len() - 1` bytes
 //! across chunk boundaries so a pattern split by a read is still found.
 
@@ -26,6 +27,7 @@ use crate::rcl::{MAX_PACKET_SIZE, RclClient};
 use crate::tools::args::Args;
 use crate::tools::breakpoint::list_breakpoints_value;
 use crate::tools::connection::state_name;
+use crate::tools::disasm;
 use crate::tools::execution::{read_location, symbol_location, value_u64};
 use crate::tools::practice::duration_from_seconds;
 use crate::tools::register::all_registers_value;
@@ -36,7 +38,9 @@ use crate::util::{hex_decode, hex_dump, hex_value, parse_int};
 
 /// Frozen `disassemble` note.
 pub const DISASSEMBLE_NOTE: &str = "Raw instruction bytes. TRACE32 PRACTICE does not expose a \
-     disassembly text function. Use the cpu field to decode.";
+     disassembly text function. AArch64 targets are decoded by the server: each instruction \
+     gains a text field with the mnemonic; other architectures must be decoded by the caller \
+     from the cpu field.";
 
 /// Frozen `disassemble` warning when the implicit PC read fails.
 pub const PC_FALLBACK_WARNING: &str = "Could not read PC register; address defaulted to 0x0. \
@@ -508,6 +512,10 @@ pub fn disassemble(context: ToolContext, arguments: Value) -> ToolFuture {
             .ok()
             .and_then(|value| serde_json::to_string(&value).ok());
         let data = client.read_memory(&address, byte_len).await?;
+        let decode_text = cpu
+            .as_deref()
+            .filter(|text| disasm::is_aarch64_cpu(text))
+            .is_some();
 
         let mut output = Map::new();
         output.insert("count".to_owned(), Value::from((data.len() / 4) as u64));
@@ -516,6 +524,23 @@ pub fn disassemble(context: ToolContext, arguments: Value) -> ToolFuture {
             "instructions".to_owned(),
             Value::Array(instruction_blocks(address.value, &data)),
         );
+        if decode_text
+            && let Some(map) = output.get_mut("instructions").and_then(Value::as_array_mut)
+        {
+            for entry in map {
+                if let (Some(hex), Some(address)) = (
+                    entry.get("hex").and_then(Value::as_str),
+                    entry.get("address").and_then(Value::as_str),
+                ) && let Some(code) = hex_decode(hex).ok()
+                    && let Some(text) = disasm::decode_block(
+                        &code,
+                        parse_int(address).map_or(0, |value| value as u64),
+                    )
+                {
+                    entry["text"] = Value::String(text);
+                }
+            }
+        }
         output.insert(
             "note".to_owned(),
             Value::String(DISASSEMBLE_NOTE.to_owned()),

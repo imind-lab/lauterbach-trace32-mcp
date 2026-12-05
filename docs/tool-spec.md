@@ -211,7 +211,7 @@
 | `function` | string/null 或原始 JSON | 当前函数名；`evaluate_function` 中输入表达式回显 |
 | `hex` | string/null | 原始字节小写 hex 或 `0x…` 数值 hex |
 | `impl` | string | 断点实现枚举：`AUTO`/`SOFT`/`ONCHIP`/`HARD`/`MARK` |
-| `instructions` | array | `disassemble`：`{address,hex}` 数组 |
+| `instructions` | array | `disassemble`：`{address,hex,text?}` 数组；`text` 仅当 cpu 判定为 AArch64 且解码成功时出现 |
 | `items` | array | `list_functions`/`list_global_variables`：恒为 `[]` |
 | `length` | integer | 实际字节数/字符字节数 |
 | `loaded` | bool | `load_per_file`：是否加载 |
@@ -347,7 +347,7 @@ An empty name means the address is not at a symbol's start address (TRACE32 only
 `disassemble`：
 
 ```text
-Raw instruction bytes. TRACE32 PRACTICE does not expose a disassembly text function. Use the cpu field to decode.
+Raw instruction bytes. TRACE32 PRACTICE does not expose a disassembly text function. AArch64 targets are decoded by the server: each instruction gains a text field with the mnemonic; other architectures must be decoded by the caller from the cpu field.
 ```
 
 PC 回退警告（仅当地址省略且 `Register(PC)` 读取失败）：
@@ -1832,7 +1832,7 @@ JSON 数组；每项：
 
 ### `disassemble`
 
-**用途**：读取指定地址的原始指令字节；不提供反汇编文本。
+**用途**：读取指定地址的原始指令字节；AArch64 目标由服务端解码出反汇编助记文本。
 
 **参数**
 
@@ -1844,12 +1844,12 @@ JSON 数组；每项：
 **成功结果**
 
 ```json
-{"count":2,"cpu":"\"Cortex-A53\"","instructions":[{"address":"0x5f180","hex":"1f2003d5"},{"address":"0x5f184","hex":"c0035fd6"}],"note":"Raw instruction bytes. TRACE32 PRACTICE does not expose a disassembly text function. Use the cpu field to decode.","start_address":"0x5f180"}
+{"count":2,"cpu":"\"Cortex-A53\"","instructions":[{"address":"0x5f180","hex":"1f2003d5","text":"nop"},{"address":"0x5f184","hex":"c0035fd6","text":"ret"}],"note":"Raw instruction bytes. TRACE32 PRACTICE does not expose a disassembly text function. AArch64 targets are decoded by the server: each instruction gains a text field with the mnemonic; other architectures must be decoded by the caller from the cpu field.","start_address":"0x5f180"}
 ```
 
 - `start_address`：入参地址原样；省略时为 PC 最小 hex。
 - `cpu`（string|null）：`CPU()` 结果的 **JSON 文本**；字符串结果会带首尾双引号（如 `"\"Cortex-A53\""`）；失败为 `null`。
-- `instructions`：按 4 字节切块；`address` 为 `0x` + 最小 hex，`hex` 为该块小写字节串（末块可不足 4 字节）。
+- `instructions`：按 4 字节切块；`address` 为 `0x` + 最小 hex，`hex` 为该块小写字节串（末块可不足 4 字节）；`text`（可选）为服务端解码的 A64 助记文本，仅当 cpu 判定为 AArch64 且解码成功时出现。
 - `count`：`实际字节数 / 4` 向下取整。
 - `note`：固定文本。
 - `pc_fallback`（bool）/`warning`（string）：仅当地址省略且 PC 读取失败时出现；此时 `start_address="0x0"`。

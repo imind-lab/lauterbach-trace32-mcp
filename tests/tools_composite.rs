@@ -177,7 +177,8 @@ fn disassemble_texts_are_frozen() {
     assert_eq!(
         DISASSEMBLE_NOTE,
         "Raw instruction bytes. TRACE32 PRACTICE does not expose a disassembly text function. \
-         Use the cpu field to decode."
+         AArch64 targets are decoded by the server: each instruction gains a text field with \
+         the mnemonic; other architectures must be decoded by the caller from the cpu field."
     );
     assert_eq!(
         PC_FALLBACK_WARNING,
@@ -952,9 +953,102 @@ async fn disassemble_falls_back_to_address_zero_when_pc_is_unreadable() {
     server.await.unwrap();
 }
 
-// ---------------------------------------------------------------------------
-// read_string
-// ---------------------------------------------------------------------------
+#[tokio::test]
+async fn disassemble_decodes_instructions_on_aarch64_targets() {
+    let (listener, port) = bind_tcp().await;
+    let server = run_server(listener, |request| {
+        match (request.command, request.option) {
+            (0x72, _) => match request.text.as_str() {
+                "Register(PC)" => (0, function_payload(0x0008, "389140")),
+                "CPU()" => (0, function_payload(0, "Cortex-A53")),
+                _ => (90, function_payload(0, "unexpected request")),
+            },
+            (0x74, 0x30) => {
+                assert_eq!(request.address, 389140);
+                assert_eq!(request.size, 40);
+                (0, vec![0x1f, 0x20, 0x03, 0xd5, 0xc0, 0x03, 0x5f, 0xd6])
+            }
+            _ => (90, b"unexpected request".to_vec()),
+        }
+    })
+    .await;
+
+    let context = ToolContext {
+        client: Arc::new(Mutex::new(Some(connect_client(port).await))),
+        config: Arc::new(test_config()),
+        pdf_program: None,
+    };
+    let output = call("disassemble", &context, json!({}))
+        .await
+        .expect("disassemble must succeed");
+    assert_eq!(
+        json_output(output),
+        json!({
+            "count": 2,
+            "cpu": "\"Cortex-A53\"",
+            "instructions": [
+                {"address": "0x5f014", "hex": "1f2003d5", "text": "nop"},
+                {"address": "0x5f018", "hex": "c0035fd6", "text": "ret"},
+            ],
+            "note": DISASSEMBLE_NOTE,
+            "start_address": "0x5f014",
+        })
+    );
+
+    let mut client = disconnect(&context).await;
+    client.disconnect().await.unwrap();
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn disassemble_does_not_decode_when_cpu_is_not_aarch64() {
+    // Same harness as the AArch64 decode test, but CPU() returns "Cortex-M4":
+    // instructions must stay byte-only (no "text" keys), and the note is
+    // unchanged.
+    let (listener, port) = bind_tcp().await;
+    let server = run_server(listener, |request| {
+        match (request.command, request.option) {
+            (0x72, _) => match request.text.as_str() {
+                "Register(PC)" => (0, function_payload(0x0008, "389140")),
+                "CPU()" => (0, function_payload(0, "Cortex-M4")),
+                _ => (90, function_payload(0, "unexpected request")),
+            },
+            (0x74, 0x30) => {
+                assert_eq!(request.address, 389140);
+                assert_eq!(request.size, 40);
+                (0, vec![0x1f, 0x20, 0x03, 0xd5, 0xc0, 0x03, 0x5f, 0xd6])
+            }
+            _ => (90, b"unexpected request".to_vec()),
+        }
+    })
+    .await;
+
+    let context = ToolContext {
+        client: Arc::new(Mutex::new(Some(connect_client(port).await))),
+        config: Arc::new(test_config()),
+        pdf_program: None,
+    };
+    let output = call("disassemble", &context, json!({}))
+        .await
+        .expect("disassemble must succeed");
+    assert_eq!(
+        json_output(output),
+        json!({
+            "count": 2,
+            "cpu": "\"Cortex-M4\"",
+            "instructions": [
+                {"address": "0x5f014", "hex": "1f2003d5"},
+                {"address": "0x5f018", "hex": "c0035fd6"},
+            ],
+            "note": DISASSEMBLE_NOTE,
+            "start_address": "0x5f014",
+        })
+    );
+
+    let mut client = disconnect(&context).await;
+    client.disconnect().await.unwrap();
+    server.await.unwrap();
+}
 
 #[tokio::test]
 async fn read_string_evaluates_the_data_string_and_truncates_scalars() {
