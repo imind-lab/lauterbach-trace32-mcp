@@ -15,9 +15,12 @@ use capstone::arch::BuildsCapstone;
 /// trace32-agent client's `_AARCH64_TAGS`. Decoding a 32-bit ARM or other
 /// architecture as A64 would produce an entire wrong instruction stream, so
 /// the list deliberately excludes 32-bit ARMv7 tags such as `a8`/`a9`/`a15`.
+/// A32 is excluded although it is an ARMv8-A name: Cortex-A32/A320 are
+/// AArch32-only cores, and decoding them as A64 would produce an entirely
+/// wrong instruction stream.
 const AARCH64_TAGS: &[&str] = &[
-    "a32", "a34", "a35", "a53", "a55", "a57", "a65", "a72", "a75", "a76", "a78", "a510", "a520",
-    "a710", "a720", "arm64", "aarch64",
+    "a34", "a35", "a53", "a55", "a57", "a65", "a72", "a75", "a76", "a78", "a510", "a520", "a710",
+    "a720", "arm64", "aarch64",
 ];
 
 /// Whether a `CPU()` result names an AArch64 (A64) core.

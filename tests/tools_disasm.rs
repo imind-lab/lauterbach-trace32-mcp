@@ -31,6 +31,8 @@ fn is_aarch64_cpu_rejects_other_families_and_junk() {
         "x86",
         "PowerPC",
         "Cortex-A8", // 32-bit ARMv7-A: decoding it as A64 would be wrong
+        "Cortex-A32",
+        "Cortex-A320", // ARMv8-A but AArch32-only, not A64
     ] {
         assert!(!is_aarch64_cpu(name), "{name} must not match");
     }
