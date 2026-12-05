@@ -1147,3 +1147,760 @@ async fn get_message_returns_text_type_and_breakpoint_note() {
     client.cancel().await.expect("cancel client");
     server.await.unwrap();
 }
+
+// ---------------------------------------------------------------------------
+// Tests: composite / docs / peripheral tools
+// ---------------------------------------------------------------------------
+
+/// Halt-location answers keyed to the PC `0x5f180` (see [`location_responses`]).
+fn composite_location(request: &Request) -> Option<(u8, Vec<u8>)> {
+    match request.text.as_str() {
+        "Register(PC)" => Some((0, function_payload(0x0008, "389504"))),
+        "Register(SP)" => Some((90, function_payload(0, "unknown register name"))),
+        "Register(LR)" => Some((0, function_payload(0x0008, "389376"))),
+        "CPU()" => Some((0, function_payload(0, "Cortex-A53"))),
+        text if text.starts_with("sYmbol.FUNCTION(") => Some((0, function_payload(0, "main"))),
+        text if text.starts_with("sYmbol.SOURCEFILE(") => Some((0, function_payload(0, "main.c"))),
+        text if text.starts_with("sYmbol.SOURCELINE(") => Some((0, function_payload(0x0008, "42"))),
+        _ => None,
+    }
+}
+
+#[tokio::test]
+async fn get_context_returns_state_location_fields() {
+    let (client, server, _connected) = setup(move |request| {
+        if let Some(response) = composite_location(request) {
+            return response;
+        }
+        match (request.command, request.option) {
+            (0x74, 0x10) => (0, vec![2]),
+            _ => (90, b"unexpected request".to_vec()),
+        }
+    })
+    .await;
+
+    let value = call(&client, "get_context", json!({})).await;
+    assert_eq!(
+        value,
+        json!({
+            "cpu": "Cortex-A53",
+            "function": "main",
+            "lr": "0x5f100",
+            "pc": "0x5f180",
+            "source_file": "main.c",
+            "source_line": 42,
+            "sp": null,
+            "state": 2,
+            "state_name": "halted",
+        })
+    );
+
+    client.cancel().await.expect("cancel client");
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn get_source_location_resolves_a_given_address() {
+    let (client, server, _connected) = setup(move |request| {
+        if let Some(response) = composite_location(request) {
+            return response;
+        }
+        (90, b"unexpected request".to_vec())
+    })
+    .await;
+
+    let value = call(&client, "get_source_location", json!({"address": "0x1000"})).await;
+    assert_eq!(
+        value,
+        json!({"address": "0x1000", "function": "main", "source_file": "main.c", "source_line": 42})
+    );
+
+    client.cancel().await.expect("cancel client");
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn evaluate_expression_reports_success_without_error_key() {
+    let (client, server, _connected) = setup(|request| match request.text.as_str() {
+        "Var.VALUE(v.f)" => (0, function_payload(0x0008, "42")),
+        "Var.TYPEOF(v.f)" => (0, function_payload(0, "int")),
+        _ => (90, b"unexpected request".to_vec()),
+    })
+    .await;
+
+    let value = call(&client, "evaluate_expression", json!({"expression": "v.f"})).await;
+    assert_eq!(
+        value,
+        json!({"expression": "v.f", "type": "int", "value": 42})
+    );
+    assert!(value.get("error").is_none());
+    assert!(value.get("hex").is_none(), "decimal format adds no hex key");
+
+    client.cancel().await.expect("cancel client");
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn get_system_info_degrades_nulls_and_fills_fields() {
+    let (client, server, _connected) = setup(|request| match request.text.as_str() {
+        "CPU()" => (0, function_payload(0, "Cortex-A53")),
+        "CPUFAMILY()" => (90, function_payload(0, "family failed")),
+        "SYSTEM.BIGENDIAN()" => (0, function_payload(0x0001, "FALSE()")),
+        _ => (90, b"unexpected request".to_vec()),
+    })
+    .await;
+
+    let value = call(&client, "get_system_info", json!({})).await;
+    assert_eq!(
+        value,
+        json!({"big_endian": false, "cpu": "Cortex-A53", "cpu_family": null})
+    );
+
+    client.cancel().await.expect("cancel client");
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn read_string_truncates_by_scalars() {
+    let (client, server, _connected) = setup(|request| match request.text.as_str() {
+        "Data.STRing(D:0x20000000)" => (0, function_payload(0, "héllo")),
+        _ => (90, b"unexpected request".to_vec()),
+    })
+    .await;
+
+    let value = call(
+        &client,
+        "read_string",
+        json!({"address": "D:0x20000000", "max_length": 4}),
+    )
+    .await;
+    // "héllo" truncated to 4 chars is "héll"; the length counts UTF-8 bytes (5).
+    assert_eq!(
+        value,
+        json!({"address": "D:0x20000000", "length": 5, "string": "héll"})
+    );
+
+    client.cancel().await.expect("cancel client");
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn dump_memory_formatted_renders_rows() {
+    let (client, server, _connected) =
+        setup(move |request| match (request.command, request.option) {
+            (0x74, 0x30) => {
+                assert_eq!(request.address, 0x1000);
+                assert_eq!(request.size, 20);
+                (0, b"0123456789abcdefwxyz".to_vec())
+            }
+            _ => (90, b"unexpected request".to_vec()),
+        })
+        .await;
+
+    let value = call(
+        &client,
+        "dump_memory_formatted",
+        json!({"address": "0x1000", "length": 20}),
+    )
+    .await;
+    assert_eq!(value["address"], json!("0x1000"));
+    assert_eq!(value["length"], json!(20));
+
+    // The dump shape is pinned by tools_composite.rs:96; assert the two rows
+    // structurally instead of retyping the full string.
+    let dump = value["dump"].as_str().expect("dump must be a string");
+    let lines: Vec<&str> = dump.split('\n').collect();
+    assert_eq!(lines.len(), 2, "20 bytes need two rows: {dump:?}");
+    assert!(lines[0].starts_with("00001000  "));
+    assert!(lines[0].ends_with("|0123456789abcdef|"));
+    assert_eq!(lines[0].find("  |").unwrap(), 8 + 2 + 48);
+    assert!(lines[1].starts_with("00001010  "));
+    assert!(lines[1].ends_with("|wxyz|"));
+    assert_eq!(lines[1].find("  |").unwrap(), 8 + 2 + 48);
+
+    client.cancel().await.expect("cancel client");
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn backtrace_walks_one_frame_and_stops_on_frame_up_failure() {
+    let (client, server, _connected) = setup(move |request| {
+        if let Some(response) = composite_location(request) {
+            return response;
+        }
+        match request.text.as_str() {
+            "Frame.Up" => (90, function_payload(0, "no more frames")),
+            _ => (90, b"unexpected request".to_vec()),
+        }
+    })
+    .await;
+
+    let value = call(&client, "backtrace", json!({})).await;
+    assert_eq!(
+        value,
+        json!({
+            "depth": 1,
+            "frames": [{
+                "address": "0x5f180",
+                "frame": 0,
+                "function": "main",
+                "source_file": "main.c",
+                "source_line": 42,
+            }],
+            "truncated": false,
+        })
+    );
+
+    client.cancel().await.expect("cancel client");
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn disassemble_decodes_aarch64_with_text() {
+    use lauterbach_trace32_mcp::tools::composite::DISASSEMBLE_NOTE;
+
+    let (client, server, _connected) =
+        setup(move |request| match (request.command, request.option) {
+            (0x74, 0x30) => {
+                assert_eq!(request.address, 389140);
+                assert_eq!(request.size, 40);
+                (0, vec![0x1f, 0x20, 0x03, 0xd5, 0xc0, 0x03, 0x5f, 0xd6])
+            }
+            _ => match request.text.as_str() {
+                "Register(PC)" => (0, function_payload(0x0008, "389140")),
+                "CPU()" => (0, function_payload(0, "Cortex-A53")),
+                _ => (90, b"unexpected request".to_vec()),
+            },
+        })
+        .await;
+
+    let value = call(&client, "disassemble", json!({})).await;
+    assert_eq!(
+        value,
+        json!({
+            "count": 2,
+            "cpu": "\"Cortex-A53\"",
+            "instructions": [
+                {"address": "0x5f014", "hex": "1f2003d5", "text": "nop"},
+                {"address": "0x5f018", "hex": "c0035fd6", "text": "ret"},
+            ],
+            "note": DISASSEMBLE_NOTE,
+            "start_address": "0x5f014",
+        })
+    );
+
+    client.cancel().await.expect("cancel client");
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn run_until_reaches_target_on_the_first_poll() {
+    let (client, server, _connected) = setup(move |request| {
+        if let Some(response) = composite_location(request) {
+            return response;
+        }
+        match (request.command, request.option) {
+            (0x72, 0x04) if request.text == "Go.direct 0x1000" => (0, Vec::new()),
+            (0x74, 0x10) => (0, vec![2]), // first poll: halted
+            _ => (90, b"unexpected request".to_vec()),
+        }
+    })
+    .await;
+
+    let value = call(&client, "run_until", json!({"target": "0x1000"})).await;
+    assert_eq!(
+        value,
+        json!({
+            "function": "main",
+            "pc": "0x5f180",
+            "reached": true,
+            "source_file": "main.c",
+            "source_line": 42,
+            "target": "0x1000",
+        })
+    );
+
+    client.cancel().await.expect("cancel client");
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn snapshot_composites_four_sections() {
+    let (client, server, _connected) = setup(move |request| {
+        if let Some(response) = composite_location(request) {
+            return response;
+        }
+        match (request.command, request.option) {
+            (0x74, 0x10) => (0, vec![2]),
+            (0x74, 0x64) => (90, b"list failed".to_vec()),
+            (0x74, 0x25) => (92, b"not found\0".to_vec()),
+            (0x72, 0x05) if request.text == r#"Register.LIST("")"# => {
+                (0, function_payload(0x8000, ""))
+            }
+            (0x72, 0x04) if request.text == "Frame.Up" => {
+                (90, function_payload(0, "no more frames"))
+            }
+            (0x72, 0x05) if request.text == "CPUFAMILY()" => (0, function_payload(0, "ARM")),
+            (0x72, 0x05) if request.text == "SYSTEM.BIGENDIAN()" => {
+                (0, function_payload(0x0001, "FALSE()"))
+            }
+            _ => (90, b"unexpected request".to_vec()),
+        }
+    })
+    .await;
+
+    let value = call(&client, "snapshot", json!({"include_registers": true})).await;
+    assert_eq!(value["breakpoints"], json!(null));
+    assert_eq!(value["context"]["pc"], json!("0x5f180"));
+    assert_eq!(value["context"]["state"], json!(2));
+    assert_eq!(value["backtrace"]["depth"], json!(1));
+    assert_eq!(value["backtrace"]["truncated"], json!(false));
+    assert_eq!(value["system_info"]["cpu"], json!("Cortex-A53"));
+    assert_eq!(value["system_info"]["cpu_family"], json!("ARM"));
+    assert_eq!(value["system_info"]["big_endian"], json!(false));
+    assert_eq!(value["registers"], json!([]));
+
+    client.cancel().await.expect("cancel client");
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn list_functions_counts_and_carries_the_note() {
+    use lauterbach_trace32_mcp::tools::composite::symbol_count_note;
+
+    let (client, server, _connected) = setup(|request| match (request.command, request.option) {
+        (0x72, 0x05) if request.text == "sYmbol.COUNT('g_*')" => (0, function_payload(0x0008, "5")),
+        _ => (90, b"unexpected request".to_vec()),
+    })
+    .await;
+
+    let value = call(&client, "list_functions", json!({"filter": "g_*"})).await;
+    assert_eq!(
+        value,
+        json!({
+            "count": 5,
+            "filter": "g_*",
+            "items": [],
+            "note": symbol_count_note("g_*", "functions"),
+        })
+    );
+
+    client.cancel().await.expect("cancel client");
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn list_global_variables_uses_the_variable_kind() {
+    use lauterbach_trace32_mcp::tools::composite::symbol_count_note;
+
+    let (client, server, _connected) = setup(|request| match (request.command, request.option) {
+        (0x72, 0x05) if request.text == "sYmbol.COUNT('g_*')" => (0, function_payload(0x0008, "5")),
+        _ => (90, b"unexpected request".to_vec()),
+    })
+    .await;
+
+    let value = call(&client, "list_global_variables", json!({"filter": "g_*"})).await;
+    assert_eq!(
+        value,
+        json!({
+            "count": 5,
+            "filter": "g_*",
+            "items": [],
+            "note": symbol_count_note("g_*", "global variables"),
+        })
+    );
+
+    client.cancel().await.expect("cancel client");
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn search_memory_finds_the_pattern_in_one_chunk() {
+    let mut chunk = vec![0u8; 14];
+    chunk.extend_from_slice(&[0xca, 0xfe]);
+    let (client, server, _connected) =
+        setup(move |request| match (request.command, request.option) {
+            (0x74, 0x30) => {
+                assert_eq!(request.address, 0x1000);
+                assert_eq!(request.size, 16);
+                (0, chunk.clone())
+            }
+            _ => (90, b"unexpected request".to_vec()),
+        })
+        .await;
+
+    let value = call(
+        &client,
+        "search_memory",
+        json!({"start_address": "0x1000", "end_address": "0x1010", "pattern": "cafe"}),
+    )
+    .await;
+    assert_eq!(
+        value,
+        json!({
+            "address": "0x100e",
+            "found": true,
+            "pattern": "cafe",
+            "search_range": "0x1000--0x1010",
+        })
+    );
+
+    client.cancel().await.expect("cancel client");
+    server.await.unwrap();
+}
+
+// ---------------------------------------------------------------------------
+// Tests: docs / peripheral tools (fixture directories)
+// ---------------------------------------------------------------------------
+
+/// A unique temp directory removed on drop (tools_docs.rs shape).
+struct TempDir(std::path::PathBuf);
+
+impl TempDir {
+    fn new(label: &str) -> Self {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let unique = NEXT.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "lauterbach-trace32-mcp-e2e-{label}-{}-{unique}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&path).expect("create temp dir");
+        Self(path)
+    }
+
+    fn path(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A shell script that cats `$2` — a fake `pdftotext` whose "extraction" is
+/// the PDF file content itself (tools_docs.rs:68 pattern).
+fn fake_pdftotext(dir: &std::path::Path) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+
+    let path = dir.join("fake-pdftotext");
+    std::fs::write(&path, "#!/bin/sh\ncat \"$2\"\n").expect("write fake pdftotext");
+    let mut permissions = std::fs::metadata(&path)
+        .expect("stat fake pdftotext")
+        .permissions();
+    permissions.set_mode(0o755);
+    std::fs::set_permissions(&path, permissions).expect("make fake pdftotext executable");
+    path
+}
+
+/// A [`connect_server`] variant whose server carries a custom `pdftotext`.
+async fn connect_server_with_pdftotext(
+    config: Config,
+    program: std::path::PathBuf,
+) -> RunningService<RoleClient, ClientConfig> {
+    let (server_transport, client_transport) = tokio::io::duplex(4096);
+    tokio::spawn(async move {
+        let server = T32Server::new(config).with_pdftotext(program);
+        if let Ok(server) = rmcp::serve_server(server, server_transport).await {
+            let _ = server.waiting().await;
+        }
+    });
+    ClientConfig::default()
+        .serve(client_transport)
+        .await
+        .expect("client should initialize")
+}
+
+#[tokio::test]
+async fn list_trace32_docs_lists_and_filters() {
+    let temp = TempDir::new("docs");
+    let pdf_dir = temp.path().join("pdf");
+    std::fs::create_dir_all(&pdf_dir).expect("create pdf dir");
+    std::fs::write(pdf_dir.join("api_remote_c.pdf"), vec![b'x'; 30]).expect("write pdf");
+
+    let (listener, port) = bind_mock().await;
+    let server = spawn_mock(listener, |request| {
+        match (request.command, request.option) {
+            (0x73, 0x00) => (0, Vec::new()),
+            _ => (90, b"unexpected request".to_vec()),
+        }
+    })
+    .await;
+    let config = e2e_config(port, temp.path().to_path_buf());
+    let client = connect_server(config).await;
+    connect_via_tool(&client, port).await;
+
+    let value = call(&client, "list_trace32_docs", json!({"category": "api"})).await;
+    assert_eq!(
+        value,
+        json!({
+            "docs": [{
+                "category": "api",
+                "name": "api_remote_c.pdf",
+                "pdf_path": pdf_dir.join("api_remote_c.pdf").to_string_lossy().into_owned(),
+                "size_kb": 0,
+            }],
+            "total": 1,
+        })
+    );
+
+    client.cancel().await.expect("cancel client");
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn search_trace32_docs_returns_snippets() {
+    let temp = TempDir::new("docs-search");
+    let pdf_dir = temp.path().join("pdf");
+    std::fs::create_dir_all(&pdf_dir).expect("create pdf dir");
+    let pdf = pdf_dir.join("api_remote_c.pdf");
+    std::fs::write(&pdf, "The breakpoint command reference.\nSecond line.\n").expect("write pdf");
+
+    let (listener, port) = bind_mock().await;
+    let server = spawn_mock(listener, |request| {
+        match (request.command, request.option) {
+            (0x73, 0x00) => (0, Vec::new()),
+            _ => (90, b"unexpected request".to_vec()),
+        }
+    })
+    .await;
+    let config = e2e_config(port, temp.path().to_path_buf());
+    let client = connect_server_with_pdftotext(config, fake_pdftotext(temp.path())).await;
+    connect_via_tool(&client, port).await;
+
+    let value = call(
+        &client,
+        "search_trace32_docs",
+        json!({"query": "breakpoint"}),
+    )
+    .await;
+    assert_eq!(value["total"], json!(1));
+    assert_eq!(value["docs"].as_array().map_or(0, Vec::len), 0);
+    let results = value["results"].as_array().expect("results array");
+    assert_eq!(results.len(), 1);
+    assert_eq!(results[0]["name"], json!("api_remote_c.pdf"));
+    let snippets = results[0]["snippets"].as_array().expect("snippets array");
+    assert!(
+        !snippets.is_empty()
+            && snippets.iter().all(|snippet| snippet
+                .as_str()
+                .is_some_and(|text| text.contains("breakpoint"))),
+        "snippets must be non-empty strings containing the query: {snippets:?}"
+    );
+
+    client.cancel().await.expect("cancel client");
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn list_per_files_finds_and_filters_per_files() {
+    let temp = TempDir::new("per");
+    let demo = temp.path().join("demo");
+    std::fs::create_dir_all(&demo).expect("create demo dir");
+    std::fs::write(demo.join("lauterbach.per"), b"PER content").expect("write per");
+
+    let (listener, port) = bind_mock().await;
+    let server = spawn_mock(listener, |request| {
+        match (request.command, request.option) {
+            (0x73, 0x00) => (0, Vec::new()),
+            _ => (90, b"unexpected request".to_vec()),
+        }
+    })
+    .await;
+    let config = e2e_config(port, temp.path().to_path_buf());
+    let client = connect_server(config).await;
+    connect_via_tool(&client, port).await;
+
+    let value = call(&client, "list_per_files", json!({"filter": "lauterbach"})).await;
+    assert_eq!(
+        value,
+        json!({
+            "files": [{
+                "name": "lauterbach.per",
+                "path": demo.join("lauterbach.per").to_string_lossy().into_owned(),
+                "size_kb": 0,
+                "title": "",
+            }],
+            "total": 1,
+        })
+    );
+
+    client.cancel().await.expect("cancel client");
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn load_per_file_loads_an_existing_file() {
+    let temp = TempDir::new("per-load");
+    let demo = temp.path().join("demo");
+    std::fs::create_dir_all(&demo).expect("create demo dir");
+    let per = demo.join("lauterbach.per");
+    std::fs::write(&per, b"PER content").expect("write per");
+
+    let expected = format!("PER.Program {}", per.display());
+    let (client, server, _connected) = setup_in(
+        |_| temp.path().to_path_buf(),
+        move |request| match (request.command, request.option) {
+            (0x72, 0x04) => {
+                assert_eq!(request.text, expected);
+                (0, Vec::new())
+            }
+            _ => (90, b"unexpected request".to_vec()),
+        },
+    )
+    .await;
+
+    let value = call(
+        &client,
+        "load_per_file",
+        json!({"file_path": "demo/lauterbach.per"}),
+    )
+    .await;
+    assert_eq!(
+        value,
+        json!({"file": per.to_string_lossy().into_owned(), "loaded": true})
+    );
+
+    client.cancel().await.expect("cancel client");
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn per_read_register_reads_one_long() {
+    let (client, server, _connected) =
+        setup(move |request| match (request.command, request.option) {
+            (0x74, 0x30) => {
+                assert_eq!(request.address, 0x40000000);
+                assert_eq!(request.size, 4);
+                (0, vec![0x78, 0x56, 0x34, 0x12])
+            }
+            _ => (90, b"unexpected request".to_vec()),
+        })
+        .await;
+
+    let value = call(
+        &client,
+        "per_read_register",
+        json!({"address": "P:0x40000000"}),
+    )
+    .await;
+    assert_eq!(
+        value,
+        json!({"access_width": "long", "address": "P:0x40000000", "hex": "0x12345678", "value": 305419896})
+    );
+
+    client.cancel().await.expect("cancel client");
+    server.await.unwrap();
+}
+
+// ---------------------------------------------------------------------------
+// Tests: isError error envelopes
+// ---------------------------------------------------------------------------
+
+/// Call a tool expected to fail and parse its `isError` JSON envelope.
+async fn call_err(
+    client: &RunningService<RoleClient, ClientConfig>,
+    name: &str,
+    args: Value,
+) -> Value {
+    let result = call_raw(client, name, args).await;
+    assert_eq!(result.is_error, Some(true), "tool call must be an error");
+    serde_json::from_str(&text_of(&result)).expect("error result must be valid JSON")
+}
+
+#[tokio::test]
+async fn not_connected_error_carries_the_runtimeerror_envelope() {
+    // A client whose config points at a closed port and never connected.
+    let (server_transport, client_transport) = tokio::io::duplex(4096);
+    tokio::spawn(async move {
+        if let Ok(server) = rmcp::serve_server(
+            T32Server::new(e2e_config(1, scratch_dir(1))),
+            server_transport,
+        )
+        .await
+        {
+            let _ = server.waiting().await;
+        }
+    });
+    let client = ClientConfig::default()
+        .serve(client_transport)
+        .await
+        .expect("client should initialize");
+
+    let value = call_err(&client, "ping", json!({})).await;
+    assert_eq!(
+        value,
+        json!({
+            "error": "RuntimeError",
+            "message": "Not connected to a TRACE32 debugger. Call the 'connect' tool first.",
+            "suggestion": "Call the 'connect' tool first.",
+        })
+    );
+
+    client.cancel().await.expect("cancel client");
+}
+
+#[tokio::test]
+async fn invalid_argument_yields_valueerror_envelope() {
+    let (client, server, _connected) = setup(|request| match (request.command, request.option) {
+        (0x73, 0x00) => (0, Vec::new()),
+        _ => (90, b"unexpected request".to_vec()),
+    })
+    .await;
+
+    let value = call_err(&client, "read_memory", json!({"address": "0x1000"})).await;
+    assert_eq!(value["error"], json!("ValueError"));
+    // InvalidArgument Display wraps the detail with "Invalid arguments: ".
+    assert_eq!(
+        value["message"],
+        json!("Invalid arguments: read_memory requires integer 'length'")
+    );
+    assert_eq!(
+        value["suggestion"],
+        json!("Check the tool's input schema and retry.")
+    );
+
+    let value = call_err(
+        &client,
+        "set_breakpoint",
+        json!({"address": "0x1000", "type": "EXEC"}),
+    )
+    .await;
+    assert_eq!(value["error"], json!("ValueError"));
+    let message = value["message"].as_str().expect("message string");
+    assert!(
+        message.contains("invalid breakpoint type 'EXEC'"),
+        "message must carry the frozen invalid-type text: {message}"
+    );
+
+    client.cancel().await.expect("cancel client");
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn target_running_rejection_carries_the_structured_suggestion() {
+    let (client, server, _connected) = setup(|request| match (request.command, request.option) {
+        (0x72, 0x04) if request.text == "Go" => (90, function_payload(0, "target running")),
+        _ => (90, b"unexpected request".to_vec()),
+    })
+    .await;
+
+    let value = call_err(&client, "go", json!({})).await;
+    assert_eq!(value["error"], json!("CommandError"));
+    let message = value["message"].as_str().expect("message string");
+    assert!(
+        message.contains("target running"),
+        "message must carry the target detail: {message}"
+    );
+    assert_eq!(
+        value["suggestion"],
+        json!(
+            "The target is already running. Call 'break_' first (run_until now stops a running target automatically)."
+        )
+    );
+
+    client.cancel().await.expect("cancel client");
+    server.await.unwrap();
+}
