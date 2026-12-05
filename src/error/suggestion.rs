@@ -1,0 +1,143 @@
+//! Actionable suggestions for tool error payloads.
+//!
+//! Matching is ASCII-case-insensitive and substring based. The input is only
+//! ever inspected through `contains`, so arbitrary UTF-8 (including very long
+//! or NUL-containing strings) is handled without slicing or panicking.
+//!
+//! Rule order is significant. `symbol not found` has the highest priority,
+//! and the SPR bus-error rule must run before the generic bus-error rule
+//! because `bus error at address SPR:` also matches the generic phrase.
+//! The suggestion texts are part of the frozen external contract.
+
+use crate::error::Error;
+
+/// Return the suggestion for a fully typed error.
+pub fn for_error(err: &Error) -> String {
+    let message = err.to_string();
+    let lower = message.to_lowercase();
+
+    if lower.contains("symbol not found") {
+        return "Symbol not found. Load debug symbols first with run_command(\"Data.LOAD.ELF \
+                <path/to/file.elf> /nocode\")."
+            .to_owned();
+    }
+    if let Some(text) = from_message(&message) {
+        return text.to_owned();
+    }
+    default_for(err).to_owned()
+}
+
+/// Match a rendered TRACE32 message to targeted advice.
+///
+/// Returns `None` when no specific rule applies; callers then fall back to the
+/// category default.
+pub fn from_message(message: &str) -> Option<&'static str> {
+    let lower = message.to_lowercase();
+
+    if lower.contains("bus error at address spr:") {
+        return Some(
+            "The SPR address is not defined in the loaded per file or is inaccessible in the \
+             current debug state. This is not a halt problem: retrying after 'break_' gives the \
+             same bus error. Do not guess other SPR addresses; read ESR_EL1 / FAR_EL1 / ELR_EL1 \
+             or consult the per file.",
+        );
+    }
+    if lower.contains("wrong parameter type") && lower.contains("address") {
+        return Some(
+            "PRACTICE arguments are type-classed: a bare 0x... literal is INTEGER and \
+             ADDRESS-class parameters reject it. Use P:0x... (program space) or D:0x... (data \
+             space), or a symbol name; ADDRESS() is not a PRACTICE function. To look up the \
+             symbol at an address use the query_symbol_by_address tool.",
+        );
+    }
+    if lower.contains("unknown register name") {
+        return Some(
+            "TRACE32's register window only exposes CPU/FPU/VPU registers. On AArch64 targets, \
+             system registers (ESR_EL1, SCTLR_EL1, ...) use the SPR access class: \
+             evaluate_function(\"d.l(spr:0x...)\") for 32-bit or \"d.q(spr:0x...)\" for 64-bit; \
+             SPR address = MRS encoding op0<<16|op1<<12|CRn<<8|CRm<<4|op2. FP is the alias of \
+             X29.",
+        );
+    }
+    if lower.contains("register not found") {
+        return Some(
+            "TRACE32's register window only exposes CPU/FPU/VPU registers. On AArch64 targets, \
+             system registers are read through the SPR access class (read_register falls back \
+             automatically for known names; otherwise use evaluate_function(\
+             \"d.l/d.q(spr:0x...)\")). FP is the alias of X29. Use read_all_registers to see the \
+             names this core exposes.",
+        );
+    }
+    if lower.contains("unknown command") {
+        return Some(
+            "TRACE32 does not recognize this command name — this is not a syntax/parameter \
+             error. Check the exact command spelling in the TRACE32 documentation. Window \
+             commands such as List.Asm / Data.View only refresh PowerView and do not return \
+             data.",
+        );
+    }
+    if lower.contains("bus error at address") {
+        return Some(
+            "The target rejected this memory access (unmapped/read-only/protected region or \
+             wrong access class), not a command syntax error. Verify the address and access \
+             class (D:/P:) and whether the target is halted. If the command was Data.load.elf, \
+             it writes PT_LOAD segments to target memory — add /Nocode to load symbols only.",
+        );
+    }
+    if lower.contains("target running") || lower.contains("err_std_running") {
+        return Some(
+            "The target is already running. Call 'break_' first (run_until now stops a running \
+             target automatically).",
+        );
+    }
+    if lower.contains("no breakpoint exists") {
+        return Some(
+            "The breakpoint was not present before the delete; nothing was deleted. Use \
+             list_breakpoints to see the real breakpoints and delete by a listed address.",
+        );
+    }
+    if lower.contains("still listed") && lower.contains("breakpoint") {
+        return Some(
+            "The breakpoint is still present after the delete command. Retry \
+             delete_breakpoint, or use run_command(\"Break.Delete <address>\").",
+        );
+    }
+    None
+}
+
+/// Category-level advice used when no message pattern matches.
+fn default_for(err: &Error) -> &'static str {
+    match err {
+        Error::NotConnected => "Call the 'connect' tool first.",
+        Error::Connection(_) => "Connection lost. Try calling 'connect' again.",
+        Error::Command(_) => "Check command syntax. Use 'run_command' help for examples.",
+        Error::Function(_) => {
+            "Function may not exist or target not halted. Halt with 'break_' first."
+        }
+        Error::MemoryRead(_) => {
+            "Cannot read memory. Halt target with 'break_' and check address/access class."
+        }
+        Error::MemoryWrite(_) => "Cannot write memory. Region may be read-only or protected.",
+        Error::Register(_) | Error::RegisterNotFound(_) | Error::RegisterParameter(_) => {
+            "Register access failed. Halt target with 'break_' and check register name."
+        }
+        Error::Breakpoint(_) | Error::BreakpointAddress(_) => {
+            "Breakpoint operation failed. Check address and breakpoint type."
+        }
+        Error::Symbol(_) => "Symbol not found. Ensure debug symbols are loaded.",
+        Error::Variable(_) => {
+            "Variable access failed. Ensure debug symbols are loaded and target is halted."
+        }
+        Error::Practice(_) => "Check script path and PRACTICE syntax.",
+        Error::Api { .. } | Error::Desync => {
+            "Connection state may be stale. Try calling 'ping' or reconnecting."
+        }
+        Error::Timeout(_) => {
+            "The operation did not finish in time; check whether the target is halted."
+        }
+        Error::InvalidArgument(_) => "Check the tool's input schema and retry.",
+        Error::Unsupported(_) => {
+            "This operation is not implemented by the server or unsupported by the target."
+        }
+    }
+}

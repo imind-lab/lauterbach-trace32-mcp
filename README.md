@@ -1,0 +1,896 @@
+# lauterbach-trace32-mcp
+
+This repository contains an independent Rust implementation of an MCP server
+for the Lauterbach TRACE32 debugger. MCP — the
+[Model Context Protocol](https://modelcontextprotocol.io) — lets AI assistants
+call the server's 51 tools and read its 2 resources. The server speaks the
+TRACE32 Remote API (RCL) directly, so no extra language runtime is involved.
+
+With an active TRACE32 session, an assistant can set breakpoints, inspect
+registers and memory, step through code, evaluate expressions, run PRACTICE
+scripts, and browse peripheral registers without leaving the conversation.
+
+---
+
+## Features
+
+**The server exposes 51 tools:**
+
+| Area | Tools |
+|---|---|
+| Connection and state | `connect`, `disconnect`, `ping`, `get_state`, `get_message` |
+| Execution control | Run/halt: `go`, `break_`. Stepping: `step`, `step_asm`, `step_hll`, `step_over`. Return: `go_up`, `go_return` |
+| PRACTICE commands | `run_command`, `evaluate_function`, `run_practice_script` |
+| Memory access | `read_memory`, `read_memory_typed`, `write_memory_typed` |
+| Register access | `read_register`, `read_all_registers`, `write_register` |
+| Breakpoint management | `set_breakpoint`, `list_breakpoints`, `delete_breakpoint` |
+| Source variables | `read_variable`, `write_variable` |
+| Symbol lookup | `query_symbol_by_name`, `query_symbol_by_address` |
+| Global macros | `get_practice_macro`, `set_practice_macro` |
+| Composite / high-level | Context and source: `snapshot`, `get_context`, `get_source_location`, `evaluate_expression`. Stack and code: `backtrace`, `disassemble`, `set_breakpoint_at_symbol`, `run_until`. Symbols and search: `list_functions`, `list_global_variables`, `search_memory`. Memory and system: `read_string`, `dump_memory_formatted`, `write_memory`, `get_system_info` |
+| Official manuals | `list_trace32_docs`, `search_trace32_docs` |
+| Peripheral descriptions | `list_per_files`, `load_per_file`, `per_read_register` |
+
+**Available resources:**
+
+- `trace32://docs/<filename>` — a PDF manual from the TRACE32 `pdf/` directory,
+  with cached `pdftotext` text extraction.
+- `trace32://hints` — debugging notes supplied by the user, also appended to
+  the server instructions at startup.
+
+**Structured failures.** Every failed tool call returns an `isError` result
+whose text is `{error, message, suggestion}` JSON. Suggestions are derived from
+the typed error and, when the TRACE32 message matches a known pattern, from
+that message (for example `wrong parameter type`, `unknown command`, a bus
+error, or an AArch64 system-register lookup).
+
+**LLM-oriented instructions.** The server instructions explain target states,
+address access classes, when debug symbols are required, which composite tools
+to prefer, and how errors are shaped.
+
+**Non-blocking startup.** The MCP client is served immediately. A background
+task tries to reach TRACE32 every 5 seconds; if the debugger is unavailable the
+server stays up and the `connect` tool can open a session later.
+
+**Defensive behavior.** Breakpoint deletion is verified instead of trusting
+TRACE32's success reply, AArch64 system registers fall back to the SPR access
+class, `run_until` halts an already-running target first, and common TRACE32
+failures produce actionable suggestions.
+
+---
+
+## Prerequisites
+
+- **Rust 1.100 or newer** (the crate uses edition 2024 and `rust-version =
+  "1.100"`).
+- Lauterbach TRACE32 with the Remote API enabled.
+- Optional: `pdftotext` from Poppler for documentation text extraction. Without
+  it, PDF resources return an error explaining how to install it.
+
+The RCL protocol is implemented in Rust, so no Python, C, or other runtime is
+required next to the binary.
+
+### Enable the TRACE32 Remote API
+
+Add these lines to the TRACE32 startup configuration (`config.t32` or the
+equivalent file used by your installation):
+
+```
+RCL=NETASSIST
+PACKLEN=1024
+PORT=20000
+```
+
+Restart TRACE32 afterwards.
+
+---
+
+## Build and install
+
+```bash
+# Debug build
+cargo build
+
+# Optimized release build
+cargo build --release
+
+# Optional: install the executable into ~/.cargo/bin
+cargo install --path .
+```
+
+The release binary is `target/release/lauterbach-trace32-mcp` (with `.exe` on
+Windows). The rest of this document refers to it as `lauterbach-trace32-mcp`.
+
+---
+
+## Usage
+
+### Run the server
+
+```bash
+# Defaults: localhost, TCP port 20000
+lauterbach-trace32-mcp
+
+# Explicit endpoint
+lauterbach-trace32-mcp --host 192.168.1.100 --port 20000
+
+# TRACE32 installation directory and user hints
+lauterbach-trace32-mcp --t32-dir ~/t32 --hints ~/.trace32-hints.md
+
+# Verbose logging; repeat the flag for more detail
+lauterbach-trace32-mcp -v
+lauterbach-trace32-mcp -vv
+```
+
+It can also be launched through Cargo:
+
+```bash
+cargo run --release -- --host localhost --port 20000
+```
+
+Diagnostics go to **stderr**; stdout carries only the MCP JSON-RPC stream.
+
+### CLI options
+
+| Option | Short | Environment variable | Default | Purpose |
+|---|---|---|---|---|
+| `--host` | `-H` | `T32_HOST` | `localhost` | TRACE32 host name or IP address |
+| `--protocol` | | `T32_PROTOCOL` | `TCP` | Transport selection (`TCP`/`UDP`) |
+| `--port` | `-p` | `T32_PORT` | `20000` | Port exposed by the Remote API |
+| `--timeout` | | `T32_TIMEOUT` | `60.0` | Connect timeout, in seconds |
+| `--t32-dir` | | `T32SYS` | `~/t32` | TRACE32 installation root (holds `pdf/` and `*.per`; usually `C:\T32` on Windows) |
+| `--hints` | | `T32_HINTS` | none | Hints file or directory (see [User hints](#user-hints)) |
+| `--cache-dir` | | `T32_CACHE_DIR` | `~/.cache/lauterbach-trace32-mcp` | Directory for cached PDF text |
+| `--verbose` | `-v` | | off | Verbosity; repeat the flag for more detail |
+
+Command-line values take precedence over environment variables, which take
+precedence over defaults. The `connect` tool can override host, port, protocol,
+and timeout for one call.
+
+---
+
+## Client configuration
+
+### Claude Code
+
+```bash
+claude mcp add --transport stdio lauterbach-trace32 \
+  --env T32_HOST=localhost \
+  --env T32_PORT=20000 \
+  --env T32SYS=~/t32 \
+  --env T32_HINTS=/path/to/hints \
+  -- /absolute/path/to/lauterbach-trace32-mcp
+```
+
+Or, without installing, through Cargo:
+
+```bash
+claude mcp add --transport stdio lauterbach-trace32 \
+  --env T32_HOST=localhost \
+  --env T32_PORT=20000 \
+  -- cargo run --release --manifest-path /path/to/lauterbach-trace32-mcp/Cargo.toml
+```
+
+### Claude Desktop
+
+On macOS the configuration file is
+`~/Library/Application Support/Claude/claude_desktop_config.json`; on Windows it
+is `%APPDATA%\Claude\claude_desktop_config.json`.
+```json
+{
+  "mcpServers": {
+    "lauterbach-trace32": {
+      "command": "/absolute/path/to/lauterbach-trace32-mcp",
+      "env": {
+        "T32_HOST": "localhost",
+        "T32_PORT": "20000",
+        "T32_PROTOCOL": "TCP",
+        "T32SYS": "~/t32",
+        "T32_HINTS": "/path/to/hints"
+      }
+    }
+  }
+}
+```
+
+### VS Code / Cursor / Windsurf
+
+Add this to `.vscode/mcp.json` (either workspace or user scope):
+
+```json
+{
+  "servers": {
+    "lauterbach-trace32": {
+      "type": "stdio",
+      "command": "/absolute/path/to/lauterbach-trace32-mcp",
+      "env": {
+        "T32_HOST": "localhost",
+        "T32_PORT": "20000",
+        "T32SYS": "~/t32",
+        "T32_HINTS": "/path/to/hints"
+      }
+    }
+  }
+}
+```
+
+### OpenAI Agents SDK
+
+Any stdio-capable MCP client can launch the server; only the command differs:
+
+```python
+from agents import Agent, MCPServerStdio
+import asyncio
+
+async def main():
+    async with MCPServerStdio(
+        command="/absolute/path/to/lauterbach-trace32-mcp",
+        env={"T32_HOST": "localhost", "T32_PORT": "20000"},
+    ) as server:
+        agent = Agent(name="debugger", mcp_servers=[server])
+        # The agent can now call the TRACE32 tools.
+
+asyncio.run(main())
+```
+
+---
+
+## Tool reference
+
+Tools return either one JSON text block or, for commands with no data result,
+a short confirmation text. Execution-related tools also report the current PC
+and, when symbols are loaded, the function and source location.
+
+### Connection
+
+#### `connect`
+
+Open a Remote API session, replacing any existing one only after the new
+connection succeeds.
+
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `node` | string | configured host | Host name or IP |
+| `port` | integer | configured port | Remote API port |
+| `protocol` | `TCP`\|`UDP` | configured protocol | Transport |
+| `timeout` | number | configured timeout | Connect timeout; clamped to 0.1–3600 seconds |
+
+Invalid or missing values fall back to the server configuration instead of
+failing the call.
+
+#### `disconnect`
+
+Close the active session. Returns `"Disconnected from TRACE32 debugger."`, or
+`"No active connection."` when nothing was open; both are success results.
+
+#### `ping`
+
+Probe the debugger and return `"Ping successful — debugger is reachable."`.
+
+#### `get_state`
+
+Return `{state, state_name}`:
+
+| Code | Name | Meaning |
+|---|---|---|
+| 0 | `stopped` | Target stopped |
+| 1 | `running` | Executing |
+| 2 | `halted` | Stopped at a breakpoint |
+| 3 | `background_running` | Executing in background mode |
+
+Other codes are returned as `state_<n>`.
+
+#### `get_message`
+
+Return `{text, type}` for the most recent TRACE32 message-line entry. If the
+text mentions `breakpoint configuration invalid`, a `note` explains that the
+breakpoint cannot be armed at that address/core and that retrying other
+breakpoint implementations will not help.
+
+---
+
+### Execution control
+
+| Tool | Behavior |
+|---|---|
+| `go` | Resume execution; returns `{action: "go", status: "running"}` |
+| `break_` | Halt the target |
+| `step` | Step according to the current HLL/assembly mode |
+| `step_asm` | Step one assembly instruction |
+| `step_hll` | Step one high-level source line |
+| `step_over` | Step over the current call |
+| `go_up` | Run until the current function returns |
+| `go_return` | Return immediately from the current function |
+
+Except for `go`, these tools return `action`, `status`, `pc`, `function`,
+`source_file`, and `source_line`; symbol-derived fields are `null` when they
+cannot be resolved. `go_return` retries as `Go.Up` when TRACE32 cannot find a
+return point (no return points, too many return points, or not inside a
+function); the result then carries `"fallback": "go_up"` and an explanatory
+`note`.
+
+---
+
+### PRACTICE commands and scripts
+
+#### `run_command`
+
+Execute a PRACTICE command exactly as supplied:
+
+```
+run_command("SYStem.Up")
+run_command("Data.dump 0x20000000")
+run_command("Register.Set PC 0x0")
+```
+
+#### `evaluate_function`
+
+Run a PRACTICE function expression; the result is `{function, result}`:
+
+```
+evaluate_function("STATE.RUN()")
+evaluate_function("Register(PC)")
+evaluate_function("Var.VALUE(myVar)")
+```
+
+PRACTICE arguments are type-classed: a bare `0x...` literal is an INTEGER, so
+address-class parameters need `P:0x...`, `D:0x...`, or a symbol name.
+`ADDRESS()` is not a PRACTICE function.
+
+On AArch64, `Register(NAME)` for a system register such as `ESR_EL1` retries
+through the SPR access class; the response then adds `spr` and a `note`.
+`Register(FP)` is retried as `Register(X29)` and reports `alias_of`.
+
+#### `run_practice_script`
+
+Run a CMM script and wait for it to finish.
+
+| Argument | Type | Required? | Description |
+|---|---|---|---|
+| `script_path` | string | yes | Path of the CMM script, optionally followed by arguments (`C:/init.cmm arg1`) |
+| `timeout` | number | no | Wait limit in seconds; if omitted, wait forever |
+
+---
+
+### Memory
+
+#### `read_memory`
+
+Return raw bytes as `hex` plus `ascii`, with the echoed `address` and the
+actual `length`.
+
+| Parameter | Type | Description |
+|---|---|---|
+| `length` | integer | How many bytes to return |
+| `address` | string | Target address, e.g. `D:0x1000` |
+
+`length` is the number of bytes actually returned, which can be smaller than
+the requested count.
+
+#### `read_memory_typed`
+
+Read one typed scalar and return `{address, type, value}`.
+
+| Parameter | Type | Description |
+|---|---|---|
+| `type` | string | One of `int8`, `uint8`, `int16`, `uint16`, `int32`, `uint32`, `int64`, `uint64`, `float`, `double` |
+| `byteorder` | string | `little` (default) or `big` |
+| `address` | string | Target address |
+
+A short target read is zero-padded to the type width before decoding.
+
+#### `write_memory_typed`
+
+Encode and store one scalar; returns `{address, status, type, value}`. Integer
+values are range-checked for the selected type, and non-integer values are
+rejected rather than truncated.
+
+---
+
+### Registers
+
+#### `read_register`
+
+Read one register and return an object with `name`, `unit` (`CPU`, `FPU`,
+`VPU`, or `SPR`), and either `value` (integer) or `fvalue` (float). `core` is
+echoed when supplied.
+
+| Parameter | Type | Description |
+|---|---|---|
+| `core` | integer | Optional core number |
+| `name` | string | Register such as `PC`, `SP`, `LR`, or `R0` |
+
+On AArch64, a failed read triggers the fallbacks:
+
+- `FP` is read as `X29` and the result includes `alias_of: "X29"`.
+- Known system registers (`ESR_EL1`, `FAR_EL1`, `SCTLR_EL1`, `VBAR_EL1`,
+  `TTBR0_EL1`, `TCR_EL1`, `MAIR_EL1`, EL2/EL3 variants, and EL0 counters) are
+  read with `d.l(spr:0x...)` or `d.q(spr:0x...)`; the result includes `spr`,
+  `width`, and a `note`.
+- `CurrentEL` returns a specific explanation because neither access path
+  exposes it.
+- Other unknown names keep the original `Register not found` error.
+
+#### `read_all_registers`
+
+Enumerate registers through `Register.LIST` and return an array of register
+objects. Optional `core` and `unit` (`CPU`, `FPU`, `VPU`) arguments filter the
+result.
+
+#### `write_register`
+
+Write a register and return the resulting register object.
+
+| Parameter | Type | Description |
+|---|---|---|
+| `name` | string | Register name, e.g. `PC`, `R0` |
+| `value` | integer or number | Integer for CPU/VPU/SPR; number for FPU |
+| `core` | integer | Optional core number |
+
+Writes wider than 64 bits are rejected.
+
+---
+
+### Breakpoints
+
+#### `set_breakpoint`
+
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `impl` | string | `AUTO` (default) | `AUTO` `SOFT` `ONCHIP` `HARD` `MARK` |
+| `type` | string | `PROGRAM` (default) | `PROGRAM` `READ` `WRITE` `RW` |
+| `address` | string | — | Breakpoint address, e.g. `0x08000100` |
+| `size` | integer | — | Size of the breakpoint in bytes |
+| `core` | integer | — | Core number |
+| `enabled` | boolean | `true` | Enable or disable it |
+
+The result contains the encoded breakpoint text plus best-effort `function`,
+`source_file`, and `source_line` fields.
+
+#### `list_breakpoints`
+
+Return an array; each item contains the breakpoint description and the symbol
+location resolved at its address.
+
+#### `delete_breakpoint`
+
+Delete the breakpoint at `address`. The handler lists breakpoints first and
+reports an error if none matches, then deletes and re-reads the list; a
+breakpoint that is still present is reported as a failure. If the initial list
+fails, the delete proceeds unverified.
+
+---
+
+### Variables
+
+#### `read_variable`
+
+Read one source-level scalar variable and return `{name, value}`. Debug symbols
+must be loaded and the target halted.
+
+```
+read_variable("myGlobalVar")
+read_variable("myModule\\myStaticVar")
+read_variable("flags[0]")
+```
+
+This tool reads a single value. For arrays or memory ranges, use
+`read_memory` or `dump_memory_formatted`.
+
+#### `write_variable`
+
+Write one scalar variable and return the normalized `{name, value}`. Numeric
+strings are converted to integers or finite floats before assignment; strings
+that do not parse are passed through as text. Arrays and structs are not
+supported.
+
+---
+
+### Symbols
+
+#### `query_symbol_by_name`
+
+Resolve a function, variable, or label by name. The result is
+`{address, name, path, size}`; a missing symbol is a `SymbolError`.
+
+#### `query_symbol_by_address`
+
+Resolve the symbol that starts at an address and return
+`{address, name, path, size}`; `path` and `size` are null for this query. An
+empty `name` means the address is not a symbol start, not that the lookup
+failed; the result then includes a `client_note` explaining how to identify the
+containing function.
+
+---
+
+### PRACTICE macros
+
+#### `get_practice_macro`
+
+Read a global PRACTICE macro and return `{name, value}`. Pass the name without
+the leading `&`.
+
+#### `set_practice_macro`
+
+Assign a string to a global PRACTICE macro and return `{name, value}`. Embedded
+double quotes are escaped by doubling them.
+
+---
+
+### Composite / high-level tools
+
+These tools combine several debugger operations in one call. Most degrade
+gracefully: a failed sub-operation becomes `null` or an empty collection
+instead of failing the whole call.
+
+#### `get_context`
+
+Return `state`, `state_name`, `pc`, `function`, `source_file`, `source_line`,
+`sp`, `lr`, and `cpu`. The schema accepts `core`, but registers are read from
+TRACE32's current core focus.
+
+#### `get_source_location`
+
+Resolve `function`, `source_file`, and `source_line` for an address, defaulting
+to the current PC. Returns `address` plus the location fields.
+
+#### `evaluate_expression`
+
+Evaluate a C/C++ expression with `Var.VALUE()` or `Var.STRing()` and return
+`expression`, `value`, `type`, and, for `format="hex"`, `hex`.
+
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `expression` | string | — | e.g. `myVar`, `myStruct.field` |
+| `format` | string | `decimal` | `decimal`, `hex`, or `string` |
+
+If evaluation fails, `value` is `null` and the result also carries an `error`
+field with the underlying TRACE32 failure.
+
+#### `get_system_info`
+
+Return `{cpu, cpu_family, big_endian}` from three PRACTICE queries; individual
+fields are null when a query fails.
+
+#### `read_string`
+
+Read a NUL-terminated C string with `Data.STRing` and return
+`{address, string, length}`. Optional `max_length` (default 256) limits the
+number of characters kept; `length` is the resulting byte count.
+
+#### `dump_memory_formatted`
+
+Return `{address, length, dump}` where `dump` is a 16-bytes-per-row hex and
+ASCII rendering. Optional `length` defaults to 256.
+
+#### `write_memory`
+
+Write hexadecimal bytes and return `{address, length, data_written}`.
+
+| Parameter | Type | Description |
+|---|---|---|
+| `address` | string | Target address |
+| `data` | string | Hex string, e.g. `DEADBEEF` |
+
+#### `backtrace`
+
+Walk up to `depth` frames (default 20) and return
+`{frames, depth, truncated}`. Each frame has `frame`, `address`, `function`,
+`source_file`, and `source_line`. The original frame position is restored after
+the walk.
+
+#### `disassemble`
+
+Read raw instruction bytes and return `{start_address, cpu, instructions,
+count, note}`. Each instruction block contains `address` and `hex`. Optional
+`address` defaults to the current PC and `count` defaults to 10 instructions of
+4 bytes each.
+
+PRACTICE exposes no disassembly-text function through the Remote API, so this
+tool returns bytes plus the CPU name rather than decoded mnemonics. If PC
+cannot be read, the address falls back to `0x0` and the result includes
+`pc_fallback: true` and a `warning`.
+
+#### `set_breakpoint_at_symbol`
+
+Set a typed breakpoint at a function/label name or an address literal.
+
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `symbol` | string | — | Symbol name such as `main`, or an address literal |
+| `impl` | string | `AUTO` (default) | `AUTO` `SOFT` `ONCHIP` `HARD` `MARK` |
+| `type` | string | `PROGRAM` (default) | `PROGRAM` `READ` `WRITE` `RW` |
+
+The symbol is resolved before the breakpoint is created; an unresolvable symbol
+fails instead of leaving a fake breakpoint.
+
+#### `run_until`
+
+Run to an address or symbol using `Go.direct`, which lets TRACE32 manage the
+temporary breakpoint. Blocks until halted or until the timeout (default 10
+seconds) expires. If TRACE32 says the target is already running, the handler
+sends `Break` and retries once.
+
+A timeout is a normal result: it includes `reached: false`,
+`status: "timeout"`, the current PC/function/source location when the target
+could be halted, and a note about whether execution appears to have reached the
+target.
+
+#### `snapshot`
+
+Capture `context`, `backtrace`, `breakpoints`, and `system_info` in one call.
+Optional `include_registers` (default false) adds a `registers` array. A failed
+section becomes null.
+
+#### `list_functions`
+
+Count symbols matching a wildcard filter with `sYmbol.COUNT()`. Optional
+`filter` (default `*`) and `limit` (default 100; accepted for schema
+compatibility but unused because no items are returned). The result is
+`{count, filter, items, note}`.
+
+`items` is always empty because PRACTICE has no indexed symbol iterator, and
+`count` includes every symbol type matching the filter — functions, variables,
+and labels alike. Use `query_symbol_by_name` for individual lookups.
+
+#### `list_global_variables`
+
+Same behavior as `list_functions`, with the note phrased for global variables;
+set `filter` to a variable pattern such as `g_*`.
+
+#### `search_memory`
+
+Search a range for a hexadecimal byte pattern and return
+`{found, address, pattern, search_range}`.
+
+| Parameter | Type | Description |
+|---|---|---|
+| `start_address` | string | Start of the range |
+| `end_address` | string | End of the range (exclusive) |
+| `pattern` | string | Hex bytes, e.g. `DEADBEEF` |
+
+Memory is read in chunks, carrying the tail of each chunk into the next read so
+patterns that straddle a chunk boundary are still found.
+
+---
+
+### TRACE32 documentation tools
+
+Both tools read the installation's `pdf/` directory. Like every other
+non-connection tool they first check for an active session, even though they do
+not use the wire protocol.
+
+#### `list_trace32_docs`
+
+Return `{docs, total}`. Each entry has `name`, `category`, `size_kb`,
+`pdf_path`, and, when a cached extraction exists, `txt_path`. The category is
+the filename prefix before the first `_`, or `other` when the name has no
+underscore. Optional `category` filters by case-insensitive prefix.
+
+#### `search_trace32_docs`
+
+Search extracted PDF text (not filenames) for a case-insensitive substring and
+return `{results, query, total}`. Each matching document includes its metadata
+and up to five text snippets. Documents whose text cannot be extracted are
+skipped. An empty query reports every extractable document with an empty
+snippet list.
+
+| Parameter | Type | Required | Description |
+|---|---|---|---|
+| `query` | string | yes | Search keyword |
+
+---
+
+### Peripheral register tools
+
+#### `list_per_files`
+
+Recursively list `.per` files under the TRACE32 installation and return
+`{files, total}`. Each entry has `name`, `path`, `size_kb`, and `title`; the
+current contract reports `title` as an empty string. Optional `filter` matches
+a case-insensitive substring of the filename.
+
+#### `load_per_file`
+
+Resolve a path (`~` is expanded; relative paths are joined to the TRACE32
+installation directory) and run `PER.Program`. Returns `{loaded: true, file}`,
+or the successful result `{loaded: false, error}` when the file does not exist.
+
+#### `per_read_register`
+
+Read a peripheral register and return `{address, access_width, value, hex}`.
+
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `access_width` | string | `long` | Reads 1 byte (`byte`), 2 bytes (`word`), or 4 bytes (`long`) |
+| `address` | string | — | Peripheral register address |
+
+The value is assembled from the raw little-endian bytes. This tool does not
+decode PER bitfields; use TRACE32's PowerView/PER view for field-level
+inspection.
+
+---
+
+## MCP resource endpoints
+
+### PDF manuals (`trace32://docs/<filename>`)
+
+Every regular PDF in `<t32-dir>/pdf` is exposed as a resource. Reading one
+extracts text with `pdftotext` (blocking work runs on a dedicated thread) and
+caches it under `<cache-dir>/<stem>.txt` together with a `<stem>.md5` checksum
+sidecar. The cache is reused only while the checksum still matches the PDF;
+writes are atomic. Resource names are validated and canonicalized so a request
+cannot escape the `pdf/` directory.
+
+### User hints
+
+Resource URI: `trace32://hints`. Hints are configured with `--hints` or
+`T32_HINTS`:
+
+- a **file** contributes its contents verbatim;
+- a **directory** contributes the file `AGENTS.md` inside it (an unreadable
+  path is reported when the resource is read; a missing `AGENTS.md` yields
+  empty text).
+
+At startup the server appends the hints to its instructions text, so the model
+sees them immediately; the resource re-reads the configured path on every
+request, which makes mid-session edits visible.
+
+#### Example hints file
+
+```markdown
+# My TRACE32 Debugging Tips
+
+## I2C bring-up
+Check the pull-up configuration first and use PER.view with the I2C
+peripheral file to verify SCL/SDA pin muxing.
+
+## Flash programming workflow
+1. Run SYStem.Up to connect
+2. Create the flash algorithm with FLASH.Create ...
+3. Program with FLASH.Program ALL /Erase
+4. Verify with Data.LOAD.ELF <file> /ComPare
+```
+
+Point the server at a hints file or a directory containing `AGENTS.md`:
+
+```bash
+lauterbach-trace32-mcp --hints ~/.trace32-hints.md
+lauterbach-trace32-mcp --hints ~/.trace32-hints/   # uses ~/.trace32-hints/AGENTS.md
+```
+
+---
+
+## Error handling
+
+A failed call returns `isError=true` with one JSON text block:
+
+```json
+{
+  "error": "FunctionError",
+  "message": "TRACE32 function evaluation failed: wrong parameter type",
+  "suggestion": "PRACTICE arguments are type-classed: a bare 0x... literal is INTEGER and ADDRESS-class parameters reject it. Use P:0x... (program space) or D:0x... (data space), or a symbol name; ..."
+}
+```
+
+The stable error categories are:
+
+| Error type | Typical cause | Default suggestion |
+|---|---|---|
+| `RuntimeError` | Not connected | Call the `connect` tool first |
+| `ApiConnectionError` | Connection lost or transport failure | Call `connect` again |
+| `CommandError` | PRACTICE command rejected | Check the command; specific messages get targeted advice |
+| `FunctionError` | PRACTICE function evaluation failed | The function may not exist or the target may not be halted; try `break_` |
+| `MemoryReadAccessError` | Memory read failed | Halt the target and check address/access class |
+| `MemoryWriteAccessError` | Memory write failed | The region may be read-only or protected |
+| `RegisterError` | Register access failed or name unknown | Halt the target and check the name; AArch64 SPR advice is added for known messages |
+| `BreakpointError` | Set/delete/verify failed | Check the address and breakpoint type |
+| `SymbolError` | Symbol lookup failed | Load debug symbols first |
+| `VariableError` | Variable access failed | Load symbols and halt the target |
+| `PracticeError` | CMM script failure | Check the script path and PRACTICE syntax |
+| `ApiError` | Unmapped TRACE32 status / desynchronized response | Try `ping` or reconnect |
+| `TimeoutError` | Operation deadline exceeded | Check whether the target is halted |
+| `ValueError` | Missing, malformed, or out-of-range argument | Check the tool's input schema |
+| `NotImplementedError` | Unsupported operation | No suggestion is added |
+
+Message patterns replace the default suggestion:
+
+- `symbol not found` → load symbols with
+  `run_command("Data.LOAD.ELF <path> /nocode")`.
+- `wrong parameter type` plus `address` → use `P:0x...`, `D:0x...`, or a
+  symbol; use `query_symbol_by_address` for reverse lookup.
+- `unknown register name` / `register not found` → use the AArch64 SPR access
+  class; `FP` is `X29`.
+- `bus error at address SPR:` → the SPR is not defined in the loaded PER file
+  or is inaccessible in the current debug state; do not guess other SPR
+  addresses.
+- `unknown command` → the command name does not exist (not a syntax error);
+  window commands such as `List.Asm`/`Data.View` only refresh PowerView.
+- `bus error at address` → the target rejected the access (unmapped,
+  read-only, protected, or wrong access class); for `Data.load.elf`, consider
+  `/Nocode` to load symbols only.
+- `target running` → call `break_` first; `run_until` already handles this.
+- `no breakpoint exists` / `still listed` → the delete did not happen or did
+  not take effect; inspect `list_breakpoints` and retry.
+
+---
+
+## Behavior notes and design choices
+
+| Area | Behavior |
+|---|---|
+| Transport | Native Rust RCL implementation; TCP and UDP are supported |
+| `set_breakpoint_at_symbol` | Resolves a symbol (or accepts an address literal), then uses the typed breakpoint object API; unresolvable symbols fail |
+| `delete_breakpoint` | Verifies existence before deleting and disappearance afterwards; TRACE32's fake success is not trusted |
+| `go_return` | Falls back to `Go.Up` when TRACE32 cannot compute a return point (`fallback: "go_up"`) |
+| `run_until` | Stops an already-running target and retries; timeout responses include the current PC/function/source context |
+| AArch64 registers | `FP` maps to `X29`; known system registers use the SPR access class; `evaluate_function("Register(...)")` follows the same rules |
+| `evaluate_expression` | Keeps `value: null` on failure but adds an `error` field |
+| `query_symbol_by_address` | Adds `client_note` when the address is not a symbol start |
+| `list_functions` / `list_global_variables` | `count` comes from `sYmbol.COUNT()` over all symbol types; `items` is always empty |
+| `disassemble` | Returns raw instruction bytes plus the CPU name, not decoded text |
+| `run_command` | Passes commands through unchanged; no automatic `/Nocode` or window-command rewriting |
+| Address literals | `0x...` is hexadecimal, bare digits are decimal, and JSON numbers are used as their numeric value |
+| Typed writes | Integer values are range-checked; fractional values, strings, and booleans are rejected |
+| `read_variable` / `write_variable` | Scalar-only; use `read_memory` for arrays and ranges |
+
+---
+
+## Development
+
+```bash
+# Build
+cargo build
+
+# Unit and integration tests; no debugger required
+cargo test
+
+# Static checks required before committing
+cargo clippy --all-targets -- -D warnings
+cargo fmt --check
+
+# Run the server with verbose logs
+cargo run -- -v
+```
+
+The automated suite covers the wire codecs, RCL loopback behavior, model
+codecs, argument parsing, error mapping, the frozen 51-tool contract, the MCP
+server/resources surface, all tool handlers (through pure helpers and loopback
+peers), and binary/stdio smoke tests. Code paths that need a real TRACE32
+(connection handshake against hardware, live register/memory access) are not
+part of the default suite; `tests/integration_t32.rs` is an `#[ignore]` test
+that additionally requires `T32_INTEGRATION=1`:
+
+```bash
+T32_INTEGRATION=1 T32_HOST=localhost T32_PORT=20000 \
+  cargo test --test integration_t32 -- --ignored --nocapture
+```
+
+### Project layout
+
+| Path | Contents |
+|---|---|
+| `src/main.rs` | CLI entry point: configuration, stderr logging, stdio MCP server |
+| `src/lib.rs` | Library target exports used by integration tests |
+| `src/config.rs` | CLI/environment configuration and defaults |
+| `src/wire/` | Remote API codecs: byte cursor, TCP frames, request/response packets, UDP fragments |
+| `src/rcl/` | Typed RCL client: TCP/UDP transports, request operations, target-state mapping |
+| `src/model/` | Address, register, breakpoint, symbol, variable, PRACTICE result, and AArch64 SPR models |
+| `src/error/` | Typed `Error` hierarchy, status mapping, and actionable suggestions |
+| `src/util/` | Hex/ASCII helpers, typed memory conversion, cached PDF extraction |
+| `src/schema/` | JSON declarations for all 51 tools, grouped by category |
+| `src/tools/` | Tool handlers and the dispatch registry, grouped by category |
+| `src/mcp/` | `ServerHandler`, resources, hints loading, and server instructions |
+| `tests/` | Wire/RCL/model/util contract tests, tool and MCP contract tests, CLI and stdio smoke tests, opt-in `integration_t32` |
+| `docs/protocol-spec.md` | Remote API wire protocol specification |
+| `docs/tool-spec.md` | Tool behavior contract (inputs, result shapes, errors, fixed texts) |
+| `docs/spec.md` | Architecture index and test strategy |
+| `docs/provenance.md` | Sources, clean-room process, and similarity-audit record |
+
+---
+
+## License
+
+Licensed under the [Apache License, Version 2.0](LICENSE).
+
+Copyright 2026 Daniel Song.

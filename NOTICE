@@ -1,0 +1,24 @@
+lauterbach-trace32-mcp
+Copyright 2026 Daniel Song
+
+This project is an independent implementation of a Model Context Protocol
+server for the Lauterbach TRACE32 debugger. Its behavior is based on
+Lauterbach's official documentation and publicly available Remote API
+material, including:
+
+  - help.t32
+  - api_remote_c.pdf
+  - ide_func.pdf
+  - app_remote_control.pdf
+  - general_ref_*.pdf
+  - hremote.c and the other official C API sources under demo/api/capi/src/
+
+The protocol and tool implementations were written for this project from the
+documented behavior. The official materials were used as behavioral references
+only: no source code from them, and no code from any third-party
+implementation, was copied into or translated line by line for this project.
+Protocol constants, official error codes, and the few fixed user-visible
+strings required for compatibility are functional facts, not copied
+implementation expression.
+
+The project is licensed under the Apache License, Version 2.0. See LICENSE.

@@ -1,0 +1,76 @@
+//! Server instructions sent to MCP clients during initialization.
+//!
+//! The text is written for a model that has not inspected any tool schema yet:
+//! it explains the connection model, target states, address syntax, when to
+//! prefer the composite tools, and how tool errors are reported. User-supplied
+//! hints are appended verbatim so project-specific guidance is never rewritten.
+
+/// Baseline guidance independent of the configured hints.
+const BASE: &str = "\
+This server controls a Lauterbach TRACE32 debugger through its Remote API (RCL).
+
+Connection
+- Every debugger tool needs an active connection. After startup the server tries
+  to connect automatically in the background every 5 seconds, so the first
+  attempts may still be pending when a client starts. If a tool reports
+  RuntimeError (not connected), either wait a few seconds or call `connect`
+  with explicit host/port/protocol/timeout arguments.
+- `connect` may be called at any time and replaces an existing session.
+  `disconnect` also succeeds when no session is open, so it is safe in cleanup.
+- `list_trace32_docs` and `search_trace32_docs` only read local files but still
+  require a connection, matching the rest of the tool surface.
+
+Target state
+- `get_state` returns a numeric code and its name: 0 = stopped, 1 = running,
+  2 = halted, 3 = background_running. Any other value is returned as
+  `state_<n>`.
+- Read or write memory and registers only while the target is halted. If the
+  state is running, call `break_` before inspecting the target; stepping may
+  change the state, so re-check with `get_state`.
+- `run_until` treats a timeout as a successful `reached=false` result, not an
+  error.
+
+Addresses and values
+- Address arguments accept an access class: `D:` selects data space (for
+  example `D:0x20000000`) and `P:` selects program space (for example
+  `P:0x8000`). A bare `0x...` literal is an integer and is rejected where a
+  tool requires an address; use a `D:`/`P:` address or a symbol name.
+- `evaluate_expression` and `evaluate_function` evaluate PRACTICE syntax;
+  `run_command` executes an arbitrary PRACTICE command.
+- The target state is not implied by a previous call: check it with
+  `get_state` when the outcome depends on whether the core is running.
+
+Prefer composite tools
+- Use the composite tools before chaining primitive calls: `get_context`,
+  `snapshot`, `backtrace`, `get_source_location`, `evaluate_expression`,
+  `get_system_info`, `disassemble`, `dump_memory_formatted`, `read_string`,
+  `list_functions`, and `list_global_variables` collect related data in one
+  round trip.
+- Composite tools degrade gracefully: when a sub-query fails, the affected
+  field becomes null or an empty collection instead of failing the whole call.
+  Use `snapshot` for a broad first look and `get_context` around the current PC.
+
+Errors
+- A failed tool call sets `isError` and returns one text block containing
+  compact JSON: {\"error\": \"<category>\", \"message\": \"<details>\",
+  \"suggestion\": \"<next step>\"}. The `suggestion` field is omitted when no
+  advice applies.
+- Read the suggestion before retrying: it names the usual fix (halt the target,
+  load symbols, check the address access class, reconnect, ...). Category names
+  such as RuntimeError, ValueError, and MemoryReadAccessError are stable.
+
+Symbols
+- Debug symbols may be loaded with `Data.LOAD.ELF <file> /Nocode` when only
+  symbols are wanted; `/Nocode` avoids writing the ELF code to target memory.
+  Leave it out when the code itself should be loaded as well.";
+
+/// Build the full server instructions, appending non-empty user hints after a
+/// blank line.
+pub fn instructions(hints: Option<&str>) -> String {
+    let mut text = BASE.to_owned();
+    if let Some(hints) = hints.filter(|hints| !hints.is_empty()) {
+        text.push_str("\n\n");
+        text.push_str(hints);
+    }
+    text
+}

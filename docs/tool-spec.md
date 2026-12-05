@@ -1,0 +1,2264 @@
+# TRACE32 MCP 服务器工具行为规范
+
+本文件定义 51 个 MCP 工具的外部行为契约：入参、成功结果 JSON 形状、错误语义、副作用、依赖条件与复合工具的降级规则。工具名、参数名、参数类型、默认值与枚举值以 `docs/baseline/contract.json` 为冻结基线；结果形状、固定文本与错误类别以本文件为准。
+
+不在本文件范围内：MCP resources（`trace32://docs/<filename>`、`trace32://hints`）、server instructions、CLI/环境变量、线协议字节格式。这些由独立文档或实现规范覆盖。
+
+文中“T32”指 Lauterbach TRACE32 调试器；“RCL”指 TRACE32 Remote API（`RCL=NETASSIST`）。
+
+## 通用约定
+
+#### 结果信封与 isError
+
+- 成功：`CallToolResult.content` 仅含一个 `text` 内容块，`isError = false`。
+- 纯文本结果：`text` 原文输出，不额外加引号。
+- JSON 结果：`text` 为紧凑 JSON 序列化（无空格、无换行）。
+- 失败：`content` 仅含一个 `text` 内容块，内容为结构化错误 JSON，`isError = true`：
+
+```json
+{"error":"<类别名>","message":"<人类可读消息>","suggestion":"<可操作建议>"}
+```
+
+`suggestion` 在无建议时省略（当前仅 `NotImplementedError` 且未命中消息模式覆盖时会出现）。错误对象按键序 `error` → `message` → `suggestion`（结构体字段声明序，非字典序）。
+
+#### JSON 键序与数值表示
+
+- 所有成功 JSON 对象按**键名字典序**（ASCII 升序）输出。本文件每个条目的字段都按该顺序列出。
+- JSON 数组保持业务顺序（如寄存器枚举序、调用栈帧序、文档文件名升序）。
+- 整数以 JSON integer 表示；浮点以 JSON number 表示；`NaN`/`±Inf` 无法用 JSON 表示，落入 `json!` 时变为 `null`。
+- 字符串中的十六进制：
+  - 原始字节串（`read_memory.hex`、`write_memory.data_written`、`disassemble.instructions[].hex`）：小写、每字节两位、无分隔。
+  - 数值型 hex（`evaluate_expression.hex`、`per_read_register.hex`、`search_memory.address`、`pc` 等）：`0x` + 最小长度小写十六进制。
+  - 地址模型（符号地址、断点 Display 中的地址）：访问类前缀（若有）+ `0x` + **至少 8 位**小写十六进制零填充。
+
+#### 连接前置条件
+
+- 除 `connect`、`disconnect` 外，所有工具都要求服务器持有活动连接；未连接时统一返回 `RuntimeError`（`isError=true`）。
+- `connect` 可在任意时刻调用；`disconnect` 未连接时也成功。
+- 文档工具（`list_trace32_docs`、`search_trace32_docs`）与 PER 文件工具虽只做本地文件操作，同样要求活动连接。
+
+#### 成功/失败判定的特殊工具
+
+- `disconnect`：从不返回错误。
+- `get_context`、`get_source_location`、`evaluate_expression`、`get_system_info`、`backtrace`、`list_functions`、`list_global_variables`：除未连接/入参错误外不返回错误，子查询失败降级为 `null` 或空集合。
+- `run_until`：超时**不是**错误；返回 `reached=false` 的成功结果。
+- `evaluate_expression`：表达式求值失败**不是**工具错误；成功结果中带 `error` 字段。
+- `load_per_file`：文件不存在**不是**工具错误；返回 `loaded=false` 的成功结果。
+
+## 错误类别与映射
+
+#### 错误信封字段
+
+| `error` 类别名 | 来源错误变体 | `message` 模板 | 基础 `suggestion` |
+|---|---|---|---|
+| `RuntimeError` | 未连接 | 固定文本（见 §稳定文本） | 固定文本 |
+| `ApiConnectionError` | 连接/传输失败、文档检索任务失败 | `TRACE32 connection error: {0}` | 固定文本 |
+| `CommandError` | PRACTICE 命令失败 | `{0}` | 固定文本 |
+| `FunctionError` | PRACTICE 函数求值失败；状态码 2/3/113/255 | `TRACE32 function evaluation failed: {0}` | 固定文本 |
+| `MemoryReadAccessError` | 内存读失败；状态码 6 | `TRACE32 memory read failed: {0}` | 固定文本 |
+| `MemoryWriteAccessError` | 内存写失败 | `TRACE32 memory write failed: {0}` | 固定文本 |
+| `RegisterError` | 寄存器访问失败/未找到/参数错（三种变体统一为该类别） | `TRACE32 register access failed: {0}` / `Register not found: {0}` / `Register parameter error: {0}` | 固定文本 |
+| `BreakpointError` | 断点操作失败、断点地址错 | `TRACE32 breakpoint operation failed: {0}` / `Breakpoint address error: {0}` | 固定文本 |
+| `SymbolError` | 符号查询失败 | `TRACE32 symbol query failed: {0}` | 固定文本 |
+| `VariableError` | 变量访问失败 | `TRACE32 variable access failed: {0}` | 固定文本 |
+| `PracticeError` | PRACTICE 宏/CMM 失败 | `TRACE32 PRACTICE error: {0}` | 固定文本 |
+| `ApiError` | 通用 API 错误、协议失步 | `TRACE32 API error {code}: {msg}` / `TRACE32 messages out of sync, connection broken` | 固定文本 |
+| `TimeoutError` | 阻塞操作超时 | `TRACE32 operation timed out: {0}` | 固定文本 |
+| `ValueError` | 工具入参错误 | `Invalid arguments: {0}` | 固定文本 |
+| `NotImplementedError` | 未实现协议变体 | `{0}` | 无（省略） |
+
+完整 `message`/`suggestion` 原文见 §稳定文本。
+
+#### T32 状态码映射
+
+客户端把每次 RCL 调用的状态字节转为上述类别；状态码优先于操作族：
+
+| 状态码 | 结果 |
+|---|---|
+| `0` | 成功 |
+| `2` | `FunctionError`，默认消息 `target running (T32_ERR_STD_RUNNING)` |
+| `3` | `FunctionError`，默认消息 `target not running (T32_ERR_STD_NOTRUNNING)` |
+| `6` | `MemoryReadAccessError`，默认消息 `access timeout, target running` |
+| `90`–`93` | 按操作族（FN1–FN4）映射，见下表 |
+| `113` | `FunctionError`，默认消息 `T32_ERR_STD_FAILED` |
+| `255` | `FunctionError`，默认消息 `T32_ERR_STD_FATAL` |
+| 其他 | `ApiError`，携带原始 code 与消息 |
+
+操作族与 FN1–FN4 的映射（无匹配时回落到 `ApiError`）：
+
+| 操作族 | FN1(90) | FN2(91) | FN3(92) | FN4(93) |
+|---|---|---|---|---|
+| Command | `CommandError` | `ApiError` | `ApiError` | `ApiError` |
+| Function | `FunctionError` | `ApiError` | `ApiError` | `ApiError` |
+| MemoryRead | `MemoryReadAccessError` | `ApiError` | `ApiError` | `ApiError` |
+| MemoryWrite | `MemoryWriteAccessError` | `ApiError` | `ApiError` | `ApiError` |
+| Register | `RegisterError`（参数） | `RegisterError` | `RegisterError`（未找到） | `RegisterError` |
+| BreakpointWrite | `BreakpointError` | `BreakpointError` | `BreakpointError`（地址） | `BreakpointError` |
+| BreakpointRead | `BreakpointError` | `BreakpointError` | `BreakpointError` | `ApiError` |
+| Symbol | `SymbolError` | `VariableError` | `ApiError` | `ApiError` |
+| Variable | `VariableError` | `VariableError` | `ApiError` | `ApiError` |
+| Ping / State / Message / GetMessage / 其他 | `ApiError` | `ApiError` | `ApiError` | `ApiError` |
+
+操作族对应关系：`ping`→Ping；`get_state`→State；`get_message`→Message/GetMessage；`db.cmd`→Command；`db.fnc`→Function；内存读→MemoryRead；内存写→MemoryWrite；寄存器→Register；断点设置/删除→BreakpointWrite；断点列举→BreakpointRead；符号查询→Symbol；变量→Variable。`step`/`step_mode`/`cmm` 与 PRACTICE 宏操作的族无法从允许来源确认，见 §待确认项。
+
+#### 消息模式覆盖
+
+在得到基础 `suggestion` 后，按 `message` 的小写文本依次检查；命中则替换建议：
+
+1. 含 `symbol not found` → 符号加载建议（优先级最高）。
+2. 含 `bus error at address spr:` → SPR 地址建议。
+3. 含 `wrong parameter type` 且含 `address` → PRACTICE 类型类建议。
+4. 含 `unknown register name` → SPR 访问类建议。
+5. 含 `register not found` → 寄存器窗口/SPR 建议。
+6. 含 `unknown command` → 命令拼写建议。
+7. 含 `bus error at address` → 内存访问/`/Nocode` 建议。
+8. 含 `target running` 或 `err_std_running` → 先 `break_` 的建议。
+9. 含 `no breakpoint exists` → 断点不存在的建议。
+10. 含 `still listed` 且含 `breakpoint` → 删除未生效的建议。
+
+所有建议原文见 §稳定文本。
+
+## 参数校验约定
+
+服务器不依赖 JSON Schema 做服务端校验；`inputSchema` 仅用于客户端展示。handler 的实际解析规则如下。
+
+#### 缺失与类型
+
+- 参数缺失、`null`、对象、数组在可选参数上等同于“未提供”，使用默认值；在必填参数上返回 `ValueError`：
+  - 必填字符串缺失：`Invalid arguments: tool '<tool>' requires a string argument '<key>'`
+  - 部分工具有专用消息（如 `read_memory requires integer 'length'`），见 §稳定文本。
+- 字符串参数（`Args::s`）接受：
+  - JSON string：原样；
+  - JSON number：规范十进制文本（`5` → `"5"`，`5.0` → `"5.0"`）；
+  - JSON bool：`"true"` / `"false"`；
+  - `null`/object/array：视为缺失。
+- 整数参数（`Args::i64`/`u64`）接受：
+  - 整数值 JSON number（i64/u64 范围内）；
+  - 数字字符串，经 `parse_int` 解析；
+  - 小数 JSON number（如 `5.0`）、bool、非数字字符串 → 视为缺失（可选参数用默认值，必填参数报 `ValueError`）。
+- 数值参数（`Args::f64`）接受 JSON number，或 `trim()` 后能被 Rust `f64` 解析的字符串（含 `"NaN"`、`"inf"`）；十六进制字符串不接受。
+- 布尔参数（`Args::b`）只接受 JSON `true`/`false`；其他类型视为缺失（可选参数走默认值）。
+
+#### 整数文本解析（`parse_int`）
+
+- 先去首尾空白。
+- 支持可选符号 `+`/`-`，符号可位于进制前缀之前或之后（如 `+0x10`、`0x-1` 均解析为整数）。
+- 前缀：`0x`/`0X` 十六进制、`0b` 二进制、`0o` 八进制；无前缀为十进制。
+- 不接受下划线分隔（`1_000` 报错）。
+- 失败返回 `ValueError`，消息 `not an integer: '<输入>'`。
+
+#### 十六进制字节串（`hex_decode`）
+
+- 忽略任意空白（空格、制表、换行）；十六进制数字大小写均可。
+- 去掉空白后字符数必须为偶数，否则 `ValueError`：`hex string must have an even number of digits, got <n>`。
+- 非法字符返回 `ValueError`：`invalid hex digit at position <i> in '<原串>'`。
+- 不接受 `0x` 前缀。
+- 空串/纯空白解码为空字节序列（长度 0）。
+
+#### 地址形式（`Address::from_string`）
+
+- 语法：`[<访问类>:][<machine>:::][<space>::]<数值>`；各段按下面顺序剥离。
+- 访问类：自首个 `:` 起、且该 `:` 后不是第二个 `:` 时，`:` 前的文本为访问类
+  （可空），原样保留、大小写不转换，如 `D`、`P`、`ND`、`A`；`:0x100` 得到空
+  访问类。
+- machine：剩余文本中首个 `:::` 前的文本（可空）。
+- space：剩余文本中首个 `::` 前的文本（可空）。因此 `D::0x100` 是
+  space=`D`，不是访问类 `D`。
+- `<数值>` 按 `parse_int` 解析，但必须是非负且不超过 `u64::MAX`；负值与溢出均拒绝。
+- 裸地址（无任何前缀）允许，如 `0x20000000`、`4096`。
+- 常见有效形式：`D:0x1000`、`P:0x8000`、`cpu0:::0x8000`、`D:cpu0:::0x8000`、
+  `myspace::0x100`。
+- 失败：`D:0x1000:0x0`（剥掉访问类后数值仍含 `:`）、空串、非数字串。
+- 失败消息固定：`cannot parse address '<输入>': expected e.g. '0x20000000' or 'D:0x1000'`（`ValueError`）。
+- 地址只做语法解析，不做目标地址范围/可访问性检查。
+- 地址回显（`address` 字段）通常是**入参原样字符串**；由地址模型规范化输出的字段（符号地址、断点 Display）使用“访问类前缀 + `0x` + 至少 8 位小写十六进制”，machine/space 不参与 Display。
+- 注意：`read_memory`、`read_memory_typed`、`write_memory_typed`、`write_memory`、`per_read_register`、`search_memory`（经 `parse_int`）对访问类的处理各不相同，见各条目。
+
+#### 数值转换细节
+
+- `core`：寄存器工具转换为 `i16`，`set_breakpoint` 转换为 `u32`；超出范围按 Rust `as` 截断（不回绕检查）。
+- `size`：`u64`；`0` 合法。
+- `length`：`u64` 后转 `usize`。
+- `read_memory_typed`/`write_memory_typed` 的类型/字节序在 handler 内再次校验，非法值返回 `ValueError`（即使 schema 已限定）。
+
+## 结果字段总表
+
+| 字段 | 类型 | 出现位置与含义 |
+|---|---|---|
+| `action` | string | 执行控制工具：`go`、`break`、`step`、`step_asm`、`step_hll`、`step_over`、`go_up`、`go_return` |
+| `address` | string | 回显入参地址、规范化地址（至少 8 位 hex）、或搜索结果地址（最小 hex）；各工具语义见条目 |
+| `alias_of` | string | AArch64 `FP` 回退：`"X29"` |
+| `ascii` | string | `read_memory`：不可打印字节显示为 `.`；可打印范围 `0x20..=0x7e` |
+| `big_endian` | bool/null | `get_system_info`：`SYSTEM.BIGENDIAN()` 原始结果 |
+| `breakpoint` | string | 断点 Display 文本（格式见 §稳定文本） |
+| `client_note` | string | `query_symbol_by_address`：name 为空时的说明 |
+| `context` | object/null | `snapshot`：`get_context` 结果 |
+| `count` | integer | `disassemble`：实际返回的 4 字节指令块数；`list_functions`/`list_global_variables`：`sYmbol.COUNT` 结果 |
+| `cpu` | string/null | `get_system_info`：`CPU()` 结果文本；`disassemble`：`CPU()` 的 JSON 文本表示 |
+| `cpu_family` | string/null | `get_system_info`：`CPUFAMILY()` 原始结果 |
+| `data_written` | string | `write_memory`：入参十六进制串原样 |
+| `depth` | integer | `backtrace`：返回帧数 |
+| `docs` | array | `list_trace32_docs`：文档对象数组 |
+| `dump` | string | `dump_memory_formatted`：hexdump 文本 |
+| `enabled` | bool | `set_breakpoint_at_symbol`：恒为 `true` |
+| `error` | string | `evaluate_expression`：求值失败原因（成功结果内字段） |
+| `fallback` | string | `go_return` 退化时：`"go_up"` |
+| `files` | array | `list_per_files`：PER 文件对象数组 |
+| `filter` | string | `list_functions`/`list_global_variables`：实际过滤串 |
+| `found` | bool | `search_memory`：是否找到 |
+| `frame` | integer | `backtrace`：0 起始帧号 |
+| `frames` | array | `backtrace`：帧对象数组 |
+| `function` | string/null 或原始 JSON | 当前函数名；`evaluate_function` 中输入表达式回显 |
+| `hex` | string/null | 原始字节小写 hex 或 `0x…` 数值 hex |
+| `impl` | string | 断点实现枚举：`AUTO`/`SOFT`/`ONCHIP`/`HARD`/`MARK` |
+| `instructions` | array | `disassemble`：`{address,hex}` 数组 |
+| `items` | array | `list_functions`/`list_global_variables`：恒为 `[]` |
+| `length` | integer | 实际字节数/字符字节数 |
+| `loaded` | bool | `load_per_file`：是否加载 |
+| `lr` | string/null | `get_context`：`Register(LR)` 的 `0x…` 最小 hex |
+| `name` | string/null | 符号名、变量名、宏名、寄存器名、PER/文档文件名 |
+| `note` | string | 各工具的固定说明（原文见 §稳定文本） |
+| `path` | string/null | 符号路径 |
+| `pattern` | string | `search_memory`：入参 pattern 原样 |
+| `pc` | string/null | 当前 PC 的 `0x…` 最小 hex |
+| `pc_fallback` | bool | `disassemble`：PC 读取失败并用 `0x0` 时为 `true` |
+| `query` | string | `search_trace32_docs`：入参 query 原样 |
+| `reached` | bool | `run_until`：是否在超时前观测到 halted |
+| `registers` | array/null | `snapshot`：`include_registers=true` 时存在 |
+| `result` | 任意 JSON | `evaluate_function`：函数求值结果 |
+| `search_range` | string | `search_memory`：`"<start>--<end>"` 原样拼接 |
+| `size` | integer/null | 符号大小（字节） |
+| `size_kb` | integer | 文档/PER 文件大小，`字节数 / 1024` 取整 |
+| `snippets` | array of string | `search_trace32_docs`：命中摘录，仅在有摘录时出现 |
+| `source_file` | string/null | 源码文件名 |
+| `source_line` | integer/null | 源码行号 |
+| `sp` | string/null | `get_context`：`Register(SP)` 的 `0x…` 最小 hex |
+| `spr` | string | AArch64 SPR 回退：`0x` + 5 位大写十六进制 |
+| `start_address` | string | `disassemble`：起始地址回显 |
+| `state` | integer/null | 目标状态码：0 stopped、1 running、2 halted、3 background_running，其他为 `state_<n>` |
+| `state_name` | string/null | 状态名，见 §稳定文本 |
+| `status` | string | `running`/`halted`/`completed`/`written`/`timeout` |
+| `string` | string | `read_string`：解码后的 C 字符串 |
+| `symbol` | string | `set_breakpoint_at_symbol`：入参原样 |
+| `target` | string | `run_until`：入参原样 |
+| `total` | integer | 文档/PER 列表或搜索结果数量 |
+| `truncated` | bool | `backtrace`：`帧数 >= depth` |
+| `type` | string 或整数 | 断点类型/内存类型回显；`get_message` 消息类型码 |
+| `txt_path` | string | 文档文本缓存文件路径；仅当扫描时缓存已存在 |
+| `unit` | string | 寄存器单元：`CPU`/`FPU`/`VPU`/`SPR` |
+| `value` | 任意 JSON | 变量/宏/寄存器/内存标量/PER 寄存器值 |
+| `warning` | string | `disassemble`：PC 读取失败说明 |
+| `width` | integer | SPR 回退：`bytes * 8` |
+
+## 稳定文本
+
+以下字符串按字节冻结；`{...}` 为运行时插值，其余字符（含空格、标点、破折号、反引号）不得改动。
+
+#### 纯文本成功结果
+
+| 工具 | 文本 |
+|---|---|
+| `connect` | `Connected to TRACE32 debugger.` |
+| `disconnect`（存在连接） | `Disconnected from TRACE32 debugger.` |
+| `disconnect`（无连接） | `No active connection.` |
+| `ping` | `Ping successful — debugger is reachable.` |
+| `run_command` | `Command executed: {command}` |
+| `run_practice_script` | `Script completed: {script_path}` |
+| `delete_breakpoint` | `Breakpoint at {addr_text} deleted.` |
+
+#### 状态与动作枚举
+
+| 名称 | 取值 |
+|---|---|
+| `state_name`（0–3） | `stopped`、`running`、`halted`、`background_running` |
+| `state_name`（其他 n） | `state_<n>` |
+| `action` | `go`、`break`、`step`、`step_asm`、`step_hll`、`step_over`、`go_up`、`go_return` |
+| `status` | `running`、`halted`、`completed`、`written`、`timeout` |
+| `fallback` | `go_up` |
+
+#### 结果内固定说明文本（`note` / `client_note` / `warning` / `error`）
+
+`get_message`（仅当消息文本小写包含 `breakpoint configuration invalid`）：
+
+```text
+Breakpoint configuration invalid: the breakpoint cannot be armed at this address on this core (outside the hardware breakpoint range or an invalid configuration). Do not retry different breakpoint implementations — confirm the target state/PC and that the ELF load addresses match the running firmware first.
+```
+
+`go_return` 退化：
+
+```text
+Go.Return was rejected by TRACE32 (no/too many return points in this function); fell back to Go.Up (leave the current function and return to its caller).
+```
+
+`read_register` 的 `FP` 别名回退：
+
+```text
+{name} is the AArch64 alias of {real} ({human}) — the same physical register; the T32 register window only lists {real}.
+```
+
+其中 `{real}`=`X29`，`{human}`=`frame pointer`，`{name}` 为用户请求名。
+
+`read_register` 的 SPR 回退：
+
+```text
+AArch64 system registers are not in the T32 register window (CPU/FPU/VPU only); read via the SPR access class: {expr} (SPR address = MRS encoding op0<<16|op1<<12|CRn<<8|CRm<<4|op2). The SPR read follows PowerView's current core focus; `core` is echoed only.
+```
+
+`read_register` 的 CurrentEL 不可读消息：
+
+```text
+{canonical} is not exposed by this TRACE32/per through either the register window or the SPR access class (architecture MRS encoding {encoding}). Read ESR_EL1 / FAR_EL1 / ELR_EL1 / SPSR_EL1, or the CPSR.M field, to determine the exception level.
+```
+
+其中 `{canonical}`=`CurrentEL`，`{encoding}`=`S3_0_C4_C2_2 = 0x30422`。
+
+`read_register` 回退失败消息：
+
+```text
+register '{name}' not found; alias read '{real}' also failed: {err}
+register '{name}' not found; SPR fallback '{expr}' also failed: {err}
+```
+
+`evaluate_function` 的 `FP` 别名回退：
+
+```text
+{name} is the AArch64 alias of {real} ({human}); read as '{expr}'.
+```
+
+`evaluate_function` 的 SPR 回退：
+
+```text
+Register({name}) is not in the T32 register window (CPU/FPU/VPU only); read via the SPR access class '{expr}' (MRS encoding).
+```
+
+`delete_breakpoint` 的两条错误消息：
+
+```text
+No breakpoint exists at {addr_text}; nothing to delete (T32 would report a fake success here). Use list_breakpoints to see the real breakpoints.
+TRACE32 reported success but the breakpoint at {addr_text} is still listed; deletion did not take effect.
+```
+
+`query_symbol_by_address` 的 `client_note`（name 缺失/为 null/trim 后为空时）：
+
+```text
+An empty name means the address is not at a symbol's start address (TRACE32 only names exact symbol starts), not that the lookup failed. Use get_context or query_symbol_by_name to identify the containing function.
+```
+
+`disassemble`：
+
+```text
+Raw instruction bytes. TRACE32 PRACTICE does not expose a disassembly text function. Use the cpu field to decode.
+```
+
+PC 回退警告（仅当地址省略且 `Register(PC)` 读取失败）：
+
+```text
+Could not read PC register; address defaulted to 0x0. Halt the target before disassembling.
+```
+
+`run_until` 超时且成功 halt：
+
+```text
+run_until timed out; the target was halted and the current pc/function is shown above. If pc is not near the target address, execution did not reach it (often stuck in a wait/poll loop): analyze the current location instead of blindly retrying or resetting the target.
+```
+
+`run_until` 超时且 `break_` 失败：
+
+```text
+run_until timed out and the follow-up break_ failed, so the target may still be running. Check get_state and call break_ before reading registers/memory.
+```
+
+`set_breakpoint_at_symbol` 的地址字面量说明：
+
+```text
+The 'symbol' argument is an address literal; it was used directly as the breakpoint address.
+```
+
+`list_functions` / `list_global_variables`：
+
+```text
+TRACE32 PRACTICE provides no indexed symbol iteration, so `items` is always empty. `count` = sYmbol.COUNT('{filter}') counts ALL symbol types matching the filter (functions, variables and labels alike), not the number of {kind}. Use query_symbol_by_name to look up individual symbols.
+```
+
+其中 `{kind}` 分别为 `functions` 与 `global variables`。
+
+`load_per_file` 文件不存在（作为成功结果的 `error` 字段）：
+
+```text
+File not found: {resolved_path}
+```
+
+#### 参数/解析错误消息
+
+```text
+tool '{tool}' requires a string argument '{key}'
+read_memory requires integer 'length'
+write_memory_typed requires 'value'
+write_register requires 'value'
+write_variable requires 'value'
+cannot parse address '{input}': expected e.g. '0x20000000' or 'D:0x1000'
+not an integer: '{input}'
+hex string must have an even number of digits, got {n}
+invalid hex digit at position {i} in '{input}'
+unsupported data type '{type}'
+invalid byteorder '{value}' (expected 'little' or 'big')
+value {value} is not an integer
+expected an integer
+expected a float
+value {value} out of range for '{dtype}' ({min}..={max})
+value out of range for 'float' (±3.4028235e38)
+count too large
+invalid protocol '{value}' (expected TCP or UDP)
+invalid breakpoint type '{value}' (expected PROGRAM, READ, WRITE or RW)
+invalid breakpoint implementation '{value}' (expected AUTO, SOFT, ONCHIP, HARD or MARK)
+invalid register unit '{value}' (expected CPU, FPU or VPU)
+register serialization failed: {error}
+cannot resolve symbol '{symbol}': {err}
+symbol '{symbol}' resolved without an address
+unknown tool: '{name}'
+document search task failed: {error}
+```
+
+#### 错误 `message` 原文
+
+```text
+Not connected to a TRACE32 debugger. Call the 'connect' tool first.
+TRACE32 connection error: {detail}
+{detail}
+TRACE32 function evaluation failed: {detail}
+TRACE32 memory read failed: {detail}
+TRACE32 memory write failed: {detail}
+TRACE32 register access failed: {detail}
+Register not found: {detail}
+Register parameter error: {detail}
+TRACE32 breakpoint operation failed: {detail}
+Breakpoint address error: {detail}
+TRACE32 symbol query failed: {detail}
+TRACE32 variable access failed: {detail}
+TRACE32 PRACTICE error: {detail}
+TRACE32 API error {code}: {detail}
+TRACE32 operation timed out: {detail}
+Invalid arguments: {detail}
+TRACE32 messages out of sync, connection broken
+target running (T32_ERR_STD_RUNNING)
+target not running (T32_ERR_STD_NOTRUNNING)
+access timeout, target running
+T32_ERR_STD_FAILED
+T32_ERR_STD_FATAL
+```
+
+#### 错误 `suggestion` 原文
+
+基础建议：
+
+```text
+Call the 'connect' tool first.
+Connection lost. Try calling 'connect' again.
+Check command syntax. Use 'run_command' help for examples.
+Function may not exist or target not halted. Halt with 'break_' first.
+Cannot read memory. Halt target with 'break_' and check address/access class.
+Cannot write memory. Region may be read-only or protected.
+Register access failed. Halt target with 'break_' and check register name.
+Breakpoint operation failed. Check address and breakpoint type.
+Symbol not found. Ensure debug symbols are loaded.
+Variable access failed. Ensure debug symbols are loaded and target is halted.
+Check script path and PRACTICE syntax.
+Connection state may be stale. Try calling 'ping' or reconnecting.
+The operation did not finish in time; check whether the target is halted.
+Check the tool's input schema and retry.
+```
+
+消息模式覆盖建议：
+
+```text
+Symbol not found. Load debug symbols first with run_command("Data.LOAD.ELF <path/to/file.elf> /nocode").
+```
+
+```text
+The SPR address is not defined in the loaded per file or is inaccessible in the current debug state. This is not a halt problem: retrying after 'break_' gives the same bus error. Do not guess other SPR addresses; read ESR_EL1 / FAR_EL1 / ELR_EL1 or consult the per file.
+```
+
+```text
+PRACTICE arguments are type-classed: a bare 0x... literal is INTEGER and ADDRESS-class parameters reject it. Use P:0x... (program space) or D:0x... (data space), or a symbol name; ADDRESS() is not a PRACTICE function. To look up the symbol at an address use the query_symbol_by_address tool.
+```
+
+```text
+TRACE32's register window only exposes CPU/FPU/VPU registers. On AArch64 targets, system registers (ESR_EL1, SCTLR_EL1, ...) use the SPR access class: evaluate_function("d.l(spr:0x...)") for 32-bit or "d.q(spr:0x...)" for 64-bit; SPR address = MRS encoding op0<<16|op1<<12|CRn<<8|CRm<<4|op2. FP is the alias of X29.
+```
+
+```text
+TRACE32's register window only exposes CPU/FPU/VPU registers. On AArch64 targets, system registers are read through the SPR access class (read_register falls back automatically for known names; otherwise use evaluate_function("d.l/d.q(spr:0x...)")). FP is the alias of X29. Use read_all_registers to see the names this core exposes.
+```
+
+```text
+TRACE32 does not recognize this command name — this is not a syntax/parameter error. Check the exact command spelling in the TRACE32 documentation. Window commands such as List.Asm / Data.View only refresh PowerView and do not return data.
+```
+
+```text
+The target rejected this memory access (unmapped/read-only/protected region or wrong access class), not a command syntax error. Verify the address and access class (D:/P:) and whether the target is halted. If the command was Data.load.elf, it writes PT_LOAD segments to target memory — add /Nocode to load symbols only.
+```
+
+```text
+The target is already running. Call 'break_' first (run_until now stops a running target automatically).
+```
+
+```text
+The breakpoint was not present before the delete; nothing was deleted. Use list_breakpoints to see the real breakpoints and delete by a listed address.
+```
+
+```text
+The breakpoint is still present after the delete command. Retry delete_breakpoint, or use run_command("Break.Delete <address>").
+```
+
+#### 固定格式
+
+断点 Display（`set_breakpoint`、`list_breakpoints`、`set_breakpoint_at_symbol` 的 `breakpoint` 字段）：
+
+```text
+address: {address}, size: {size|None}, type_: {PROGRAM|READ|WRITE|RW|None}, impl: {AUTO|SOFT|ONCHIP|HARD|MARK|None}, action: NONE, core: {core|None}, enabled: {True|False}
+```
+
+- 逗号后一个空格；`enabled` 使用 Rust 布尔拼写 `True`/`False`；`action` 在实测取值 0–4 时均渲染为 `NONE`（其他取值见 §待确认项）。
+
+hexdump（`dump_memory_formatted.dump`）：
+
+```text
+{addr:08x}  {hex:<48}  |{ascii}|
+```
+
+- 每行 16 字节；地址至少 8 位小写十六进制；hex 字节以单空格分隔并左对齐到 48 字符；行间以 `\n` 连接；空数据输出空字符串。
+
+AArch64 SPR 表达式：`d.l(spr:0x{05X})`（4 字节）或 `d.q(spr:0x{05X})`（8 字节）。
+
+地址模型输出：`[<access>:]0x` + 至少 8 位小写十六进制。
+
+## AArch64 SPR 表
+
+`read_register` 在寄存器窗口报 `Register not found`、且名字命中下表时，自动改用 SPR 访问类读取。查找大小写不敏感、忽略首尾空白。SPR 地址为 MRS 编码：
+
+```text
+op0<<16 | op1<<12 | CRn<<8 | CRm<<4 | op2
+```
+
+32 位寄存器用 `d.l(spr:0x…)`，64 位用 `d.q(spr:0x…)`。
+
+| 名称 | SPR 地址 | 字节 | 宽度 | 访问表达式 |
+|---|---|---|---|---|
+| `ESR_EL1` | 0x30520 | 4 | 32 | `d.l(spr:0x30520)` |
+| `FAR_EL1` | 0x30600 | 8 | 64 | `d.q(spr:0x30600)` |
+| `SCTLR_EL1` | 0x30100 | 4 | 32 | `d.l(spr:0x30100)` |
+| `AFSR0_EL1` | 0x30510 | 8 | 64 | `d.q(spr:0x30510)` |
+| `AFSR1_EL1` | 0x30511 | 8 | 64 | `d.q(spr:0x30511)` |
+| `VBAR_EL1` | 0x30C00 | 8 | 64 | `d.q(spr:0x30C00)` |
+| `TTBR0_EL1` | 0x30200 | 8 | 64 | `d.q(spr:0x30200)` |
+| `TTBR1_EL1` | 0x30201 | 8 | 64 | `d.q(spr:0x30201)` |
+| `TCR_EL1` | 0x30202 | 8 | 64 | `d.q(spr:0x30202)` |
+| `MAIR_EL1` | 0x30A20 | 8 | 64 | `d.q(spr:0x30A20)` |
+| `PAR_EL1` | 0x30740 | 8 | 64 | `d.q(spr:0x30740)` |
+| `CONTEXTIDR_EL1` | 0x30D01 | 8 | 64 | `d.q(spr:0x30D01)` |
+| `MIDR_EL1` | 0x30000 | 4 | 32 | `d.l(spr:0x30000)` |
+| `MPIDR_EL1` | 0x30005 | 8 | 64 | `d.q(spr:0x30005)` |
+| `CPACR_EL1` | 0x30102 | 4 | 32 | `d.l(spr:0x30102)` |
+| `CNTKCTL_EL1` | 0x30E10 | 4 | 32 | `d.l(spr:0x30E10)` |
+| `ESR_EL2` | 0x34520 | 4 | 32 | `d.l(spr:0x34520)` |
+| `FAR_EL2` | 0x34600 | 8 | 64 | `d.q(spr:0x34600)` |
+| `SCTLR_EL2` | 0x34100 | 4 | 32 | `d.l(spr:0x34100)` |
+| `VBAR_EL2` | 0x34C00 | 8 | 64 | `d.q(spr:0x34C00)` |
+| `TTBR0_EL2` | 0x34200 | 8 | 64 | `d.q(spr:0x34200)` |
+| `TTBR1_EL2` | 0x34201 | 8 | 64 | `d.q(spr:0x34201)` |
+| `TCR_EL2` | 0x34202 | 8 | 64 | `d.q(spr:0x34202)` |
+| `MAIR_EL2` | 0x34A20 | 8 | 64 | `d.q(spr:0x34A20)` |
+| `ESR_EL3` | 0x36520 | 4 | 32 | `d.l(spr:0x36520)` |
+| `FAR_EL3` | 0x36600 | 8 | 64 | `d.q(spr:0x36600)` |
+| `SCTLR_EL3` | 0x36100 | 4 | 32 | `d.l(spr:0x36100)` |
+| `VBAR_EL3` | 0x36C00 | 8 | 64 | `d.q(spr:0x36C00)` |
+| `TTBR0_EL3` | 0x36200 | 8 | 64 | `d.q(spr:0x36200)` |
+| `TTBR1_EL3` | 0x36201 | 8 | 64 | `d.q(spr:0x36201)` |
+| `TCR_EL3` | 0x36202 | 8 | 64 | `d.q(spr:0x36202)` |
+| `MAIR_EL3` | 0x36A20 | 8 | 64 | `d.q(spr:0x36A20)` |
+| `CNTPCT_EL0` | 0x33E01 | 8 | 64 | `d.q(spr:0x33E01)` |
+| `CNTVCT_EL0` | 0x33E02 | 8 | 64 | `d.q(spr:0x33E02)` |
+| `CNTFRQ_EL0` | 0x33E00 | 8 | 64 | `d.q(spr:0x33E00)` |
+| `CNTP_CTL_EL0` | 0x33E21 | 4 | 32 | `d.l(spr:0x33E21)` |
+| `CNTV_CTL_EL0` | 0x33E22 | 4 | 32 | `d.l(spr:0x33E22)` |
+| `CNTP_TVAL_EL0` | 0x33E20 | 4 | 32 | `d.l(spr:0x33E20)` |
+| `CNTV_TVAL_EL0` | 0x33E23 | 4 | 32 | `d.l(spr:0x33E23)` |
+
+别名规则：`FP`（大小写不敏感、忽略首尾空白）是 `X29` 的 ABI 别名，指同一物理寄存器；`FP` 不作为 SPR 查询，回退时按真名 `X29` 读取，并附加 `alias_of: "X29"` 与说明文本。`X29` 本身不是别名。
+
+不可读名单：`CurrentEL`（架构 MRS 编码 `S3_0_C4_C2_2 = 0x30422`）在寄存器窗口与 SPR 访问类均不可读，`read_register` 返回带结论的 `RegisterError`（见 §稳定文本）。除表内名称与 `FP`/`CurrentEL` 外，其他未知名字保留原始错误，不猜测 SPR 地址。
+
+## 1. 连接
+
+### `connect`
+
+**用途**：建立到 TRACE32 Remote API 的连接，并在成功时以新连接替换已有连接。
+
+**参数**
+
+| 参数 | 类型 | 必填 | 默认 | 允许值 / 说明 |
+|---|---|---|---|---|
+| `node` | string | 否 | `"localhost"` | 任意主机名/IP；缺失或类型不符时回落到服务器 CLI 配置的 host |
+| `port` | integer | 否 | `20000` | 任意整数；不在 `u16` 范围或类型不符时回落到服务器 CLI 配置的 port |
+| `protocol` | string | 否 | `"TCP"` | `TCP`、`UDP`（大小写不敏感）；非法值回落到服务器 CLI 配置的 protocol |
+| `timeout` | number | 否 | `60.0` | 任意数值；实际取值收窄到 `[0.1, 3600]` 秒，`NaN` 回落到服务器 CLI 配置的 timeout |
+
+**成功结果**
+
+纯文本：`Connected to TRACE32 debugger.`
+
+**错误**
+
+以下失败均置 `isError=true`：
+
+- 连接/传输失败 → `ApiConnectionError`
+- 连接超时 → `TimeoutError`
+- RCL 握手返回非零状态 → `ApiError`（状态 2/3/113/255 按映射表为 `FunctionError`）
+- 参数不会产生错误：非法/缺失值一律回落默认。
+
+**副作用**：打开 TCP 或 UDP 连接；成功后关闭并替换旧连接。失败时保留原连接不变。
+
+**依赖**：TRACE32 已启动并启用 `RCL=NETASSIST`，端口可达。
+
+**降级**：无。
+
+### `disconnect`
+
+**用途**：关闭当前 TRACE32 连接并释放资源；无连接时也安全返回。
+
+**参数**
+
+无参数。
+
+**成功结果**
+
+- 存在连接：纯文本 `Disconnected from TRACE32 debugger.`
+- 无连接：纯文本 `No active connection.`
+
+两种分支均为成功（`isError=false`）。
+
+**错误**
+
+无工具级错误（传输层异常不属于本工具返回值）。
+
+**副作用**：丢弃并关闭共享连接。
+
+**依赖**：无。
+
+**降级**：无。
+
+### `ping`
+
+**用途**：向 TRACE32 发送连通性探测，确认连接仍可用。
+
+**参数**
+
+无参数。
+
+**成功结果**
+
+纯文本：`Ping successful — debugger is reachable.`
+
+**错误**
+
+- 未连接 → `RuntimeError`
+- T32 侧非零状态：按 §错误类别与映射；Ping 族常见为 `ApiError`，状态 2/3/113/255 为 `FunctionError`
+- 连接丢失/超时 → `ApiConnectionError` / `TimeoutError`
+
+**副作用**：无（只发探测请求）。
+
+**依赖**：活动连接。
+
+**降级**：无。
+
+### `get_state`
+
+**用途**：读取目标当前调试状态码及状态名。
+
+**参数**
+
+无参数。
+
+**成功结果**
+
+```json
+{"state":2,"state_name":"halted"}
+```
+
+- `state`（integer）：0 stopped、1 running、2 halted、3 background_running；其他值原样返回。
+- `state_name`（string）：上表名称；其他值为 `state_<n>`。
+
+**错误**
+
+- 未连接 → `RuntimeError`
+- T32 侧：按 §错误类别与映射；State 族的状态 90–93 为 `ApiError`，2/3/113/255 为 `FunctionError`，6 为 `MemoryReadAccessError`
+- 传输失败 → `ApiConnectionError` / `TimeoutError`
+
+**副作用**：无。
+
+**依赖**：活动连接；目标状态可查询。
+
+**降级**：无。
+
+### `get_message`
+
+**用途**：读取 TRACE32 消息行最近一次输出及其消息类型码。
+
+**参数**
+
+无参数。
+
+**成功结果**
+
+```json
+{"text":"Breakpoint configuration invalid","type":1}
+```
+
+- `text`（string）：消息行文本。
+- `type`（integer）：T32 消息类型码（精确数值域见 §待确认项）。
+- `note`（string，可选）：当 `text` 小写包含 `breakpoint configuration invalid` 时出现，原文见 §稳定文本。
+
+**错误**
+
+- 未连接 → `RuntimeError`
+- T32 侧：按 §错误类别与映射（Message/GetMessage 族均为 `ApiError`/`FunctionError` 等状态映射）
+
+**副作用**：无。
+
+**依赖**：活动连接。
+
+**降级**：无。
+
+## 2. 执行控制
+
+### `go`
+
+**用途**：启动或恢复目标程序执行。
+
+**参数**
+
+无参数。
+
+**成功结果**
+
+```json
+{"action":"go","status":"running"}
+```
+
+**错误**
+
+- 未连接 → `RuntimeError`
+- T32 拒绝（族推断 Command）：FN1 → `CommandError`；状态 2（target running）→ `FunctionError`；其他按 §错误类别与映射
+- 传输失败 → `ApiConnectionError` / `TimeoutError`
+
+**副作用**：目标从 halted/stopped 进入 running。
+
+**依赖**：活动连接；目标已加载可运行程序。
+
+**降级**：无。
+
+### `break_`
+
+**用途**：暂停目标执行，并返回暂停位置（PC 与符号信息）。
+
+**参数**
+
+无参数。
+
+**成功结果**
+
+```json
+{"action":"break","function":"main","pc":"0x5f180","source_file":"main.c","source_line":42,"status":"halted"}
+```
+
+- `action`（string）：`break`；`status`（string）：`halted`。
+- `pc`（string|null）：`Register(PC)` 的 `0x…` 最小 hex；读取失败为 `null`。
+- `function`/`source_file`/`source_line`：基于 PC 的符号解析结果，任一失败为 `null`。
+
+**错误**
+
+- 未连接 → `RuntimeError`
+- T32 拒绝（族推断 Command）：按 §错误类别与映射（FN1 → `CommandError` 等）
+- 传输失败 → `ApiConnectionError` / `TimeoutError`
+
+**副作用**：目标停止执行。上下文读取失败不影响成功返回。
+
+**依赖**：活动连接；符号加载仅影响 `function`/`source_*` 是否有值。
+
+**降级**：PC/符号子查询失败时对应字段为 `null`，工具仍成功。
+
+### `step`
+
+**用途**：按当前调试上下文执行一步（HLL 或 ASM）。
+
+**参数**
+
+无参数。
+
+**成功结果**
+
+```json
+{"action":"step","function":"main","pc":"0x5f180","source_file":"main.c","source_line":42,"status":"completed"}
+```
+
+字段同 `break_`，`action` 为 `step`、`status` 为 `completed`；PC/符号字段可降级为 `null`。
+
+**错误**
+
+- 未连接 → `RuntimeError`
+- T32 侧：按 §错误类别与映射；该操作的操作族待确认（见 §待确认项）
+- 传输失败 → `ApiConnectionError` / `TimeoutError`
+
+**副作用**：目标执行一条指令/一行源码。
+
+**依赖**：活动连接；目标 halted；源码级步进需要调试符号。
+
+**降级**：PC/符号子查询失败时为 `null`，工具仍成功。
+
+### `step_asm`
+
+**用途**：执行一条汇编指令步进。
+
+**参数**
+
+无参数。
+
+**成功结果**
+
+同 `step`，`action` 为 `step_asm`，`status` 为 `completed`。
+
+**错误**
+
+同 `step`（操作族待确认）。
+
+**副作用**：目标执行一条汇编指令。
+
+**依赖**：活动连接；目标 halted。
+
+**降级**：同 `step`。
+
+### `step_hll`
+
+**用途**：执行一行高级语言源码步进。
+
+**参数**
+
+无参数。
+
+**成功结果**
+
+同 `step`，`action` 为 `step_hll`，`status` 为 `completed`。
+
+**错误**
+
+同 `step`（操作族待确认）。
+
+**副作用**：目标执行一行源码。
+
+**依赖**：活动连接；目标 halted；调试符号。
+
+**降级**：同 `step`。
+
+### `step_over`
+
+**用途**：单步跨过当前函数调用（`Step.Over`）。
+
+**参数**
+
+无参数。
+
+**成功结果**
+
+同 `step`，`action` 为 `step_over`，`status` 为 `completed`。
+
+**错误**
+
+- 未连接 → `RuntimeError`
+- T32 拒绝（族 Command）→ `CommandError`（FN1）；其他状态按映射
+- 传输失败 → `ApiConnectionError` / `TimeoutError`
+
+**副作用**：向 T32 发送 `Step.Over`，目标跨过当前调用。
+
+**依赖**：活动连接；目标 halted；调试符号。
+
+**降级**：PC/符号字段可为 `null`。
+
+### `go_up`
+
+**用途**：运行至当前函数返回（`Go.Up`）。
+
+**参数**
+
+无参数。
+
+**成功结果**
+
+```json
+{"action":"go_up","function":"caller","pc":"0x5f200","source_file":"main.c","source_line":50,"status":"completed"}
+```
+
+**错误**
+
+- 未连接 → `RuntimeError`
+- T32 拒绝（族 Command）→ `CommandError`（FN1）；其他状态按映射
+- 传输失败 → `ApiConnectionError` / `TimeoutError`
+
+**副作用**：发送 `Go.Up`；目标运行并停在调用者处。
+
+**依赖**：活动连接；目标 halted；调试符号。
+
+**降级**：PC/符号字段可为 `null`。
+
+### `go_return`
+
+**用途**：立即从当前函数返回（`Go.Return`）；T32 无法确定返回点时自动退化为 `Go.Up`。
+
+**参数**
+
+无参数。
+
+**成功结果**
+
+普通：
+
+```json
+{"action":"go_return","function":"caller","pc":"0x5f200","source_file":"main.c","source_line":50,"status":"completed"}
+```
+
+退化：
+
+```json
+{"action":"go_return","fallback":"go_up","function":"caller","note":"Go.Return was rejected by TRACE32 (no/too many return points in this function); fell back to Go.Up (leave the current function and return to its caller).","pc":"0x5f200","source_file":"main.c","source_line":50,"status":"completed"}
+```
+
+- 退化条件：`Go.Return` 错误消息小写包含 `no return points`、`too many return points` 或 `not in function`。
+- 其他错误原样返回，不退化；`Go.Up` 也失败时返回该错误。
+
+**错误**
+
+- 未连接 → `RuntimeError`
+- T32 拒绝（族 Command）→ `CommandError`（FN1）；其他状态按映射
+- 传输失败 → `ApiConnectionError` / `TimeoutError`
+
+**副作用**：发送 `Go.Return`；退化时额外发送 `Go.Up`。
+
+**依赖**：活动连接；目标 halted；调试符号。
+
+**降级**：仅在上述三类返回点错误上退化为 `Go.Up`，并在结果中加入 `fallback`/`note`。
+
+## 3. PRACTICE
+
+### `run_command`
+
+**用途**：执行任意 TRACE32 PRACTICE 命令字符串。
+
+**参数**
+
+| 参数 | 类型 | 必填 | 默认 | 允许值 / 说明 |
+|---|---|---|---|---|
+| `command` | string | 是 | — | 任意 PRACTICE 命令文本 |
+
+**成功结果**
+
+纯文本：`Command executed: {command}`（`{command}` 为入参原样）。
+
+**错误**
+
+- 未连接 → `RuntimeError`
+- `command` 缺失/类型不符 → `ValueError`
+- T32 命令失败（族 Command）：FN1 → `CommandError`；状态 2/3/113/255 → `FunctionError`；其他按映射
+- 传输失败 → `ApiConnectionError` / `TimeoutError`
+
+**副作用**：执行任意 PRACTICE 命令，可能改变目标、断点、窗口或文件系统状态。
+
+**依赖**：活动连接。
+
+**降级**：无。
+
+### `evaluate_function`
+
+**用途**：求值一个 PRACTICE 函数表达式并返回结果；对 `Register(NAME)` 提供 AArch64 别名/SPR 回退。
+
+**参数**
+
+| 参数 | 类型 | 必填 | 默认 | 允许值 / 说明 |
+|---|---|---|---|---|
+| `function` | string | 是 | — | 任意 PRACTICE 函数表达式 |
+
+**成功结果**
+
+普通：
+
+```json
+{"function":"Register(PC)","result":389504}
+```
+
+`result` 为函数返回值的 JSON 解码结果：bool、整数、浮点、字符串、`null`（空结果）或 `[a,b]`（时间区间）。解码由 RCL 响应中的结果类型码与结果文本共同决定（线协议见 `docs/protocol-spec.md` §3.3.1），冻结规则：
+
+| 类型码 | 结果文本处理 | JSON |
+|---:|---|---|
+| `0x0001` | 去空白后为 `TRUE()` / `FALSE()` | bool；其他文本 → 去空白后的字符串 |
+| `0x0002` | 可带 `0b` 前缀，按二进制解析为 i64 | 整数；解析失败 → 原始文本字符串 |
+| `0x0004` | 可带 `0x` 前缀，按十六进制解析为 i64 | 整数；解析失败 → 原始文本字符串 |
+| `0x0008` | 去掉末尾 `.`，按十进制解析为 i64（再试 u64） | 整数；解析失败 → 原始文本字符串 |
+| `0x0010` | 去空白后按 f64 解析 | 有限值 → 浮点；NaN/inf → `null`；`SNAN`/`-SNAN`/`NAN`/`NaN` → `null`；其他失败 → 去空白后的字符串 |
+| `0x0400` | 去掉最后一个字符（时间单位，按 UTF-8 字符边界），按 f64 解析 | 浮点；解析失败 → 原始文本字符串 |
+| `0x0800` | 先把 `--` 替换为 `..`，按 `..` 分段；每段去掉最后一个字符后按 f64 解析 | 只保留解析成功的数值，组成数组（可能为空数组） |
+| `0x8000` | 忽略文本 | `null` |
+| 其他（含 `0x0000`、`0x0020`、`0x0040`、`0x0080`、`0x0100`、`0x0200`、`0x4000`） | 原样文本 | 字符串 |
+
+AArch64 `FP` 别名回退：
+
+```json
+{"alias_of":"X29","function":"Register(FP)","note":"FP is the AArch64 alias of X29 (frame pointer); read as 'Register(X29)'.","result":389504}
+```
+
+AArch64 SPR 回退：
+
+```json
+{"function":"Register(ESR_EL1)","note":"Register(ESR_EL1) is not in the T32 register window (CPU/FPU/VPU only); read via the SPR access class 'd.l(spr:0x30520)' (MRS encoding).","result":0,"spr":"0x30520"}
+```
+
+- 回退仅当错误消息小写包含 `unknown register name`，且表达式形如 `Register(NAME)`（忽略大小写与空格）时触发。
+- 别名/SPR 读取也失败时返回**原始**错误。
+
+**错误**
+
+- 未连接 → `RuntimeError`
+- `function` 缺失/类型不符 → `ValueError`
+- 函数求值失败（族 Function）：FN1 → `FunctionError`；状态 2/3/113/255 → `FunctionError`；6 → `MemoryReadAccessError`；其他按映射
+
+**副作用**：执行 PRACTICE 函数；若函数有副作用（如 `Register.Set`）则生效。
+
+**依赖**：活动连接；目标 halted（多数函数要求）。
+
+**降级**：仅对 `Register(NAME)` 的未知寄存器错误做别名/SPR 回退；失败保留原错误。
+
+### `run_practice_script`
+
+**用途**：阻塞执行一个 TRACE32 PRACTICE CMM 脚本文件。
+
+**参数**
+
+| 参数 | 类型 | 必填 | 默认 | 允许值 / 说明 |
+|---|---|---|---|---|
+| `script_path` | string | 是 | — | CMM 路径，可含脚本参数 |
+| `timeout` | number | 否 | —（无限等待） | 任意数值；仅 JSON number 生效；≤0/NaN → 0 超时（不等待完成）；极大值 → 最长可表示时长 |
+
+**成功结果**
+
+纯文本：`Script completed: {script_path}`。
+
+**错误**
+
+- 未连接 → `RuntimeError`
+- `script_path` 缺失/类型不符 → `ValueError`
+- T32 侧：脚本失败/超时；具体类别取决于操作族（通常 `PracticeError` 或 `CommandError`，超时为 `TimeoutError`；见 §待确认项）
+- 传输失败 → `ApiConnectionError`
+
+**副作用**：在 T32 侧执行脚本，可能产生任意目标/文件/环境副作用。
+
+**依赖**：活动连接；脚本路径对 T32 宿主机可见。
+
+**降级**：无。
+
+## 4. 内存
+
+### `read_memory`
+
+**用途**：从目标内存读取原始字节，并同时返回十六进制串与 ASCII 文本。
+
+**参数**
+
+| 参数 | 类型 | 必填 | 默认 | 允许值 / 说明 |
+|---|---|---|---|---|
+| `address` | string | 是 | — | 地址形式见 §参数校验；可带 `D:`/`P:` 访问类 |
+| `length` | integer | 是 | — | 字节数；非整数/负数/类型不符 → `ValueError` |
+
+**成功结果**
+
+```json
+{"address":"0x20000000","ascii":"....","hex":"deadbeef","length":4}
+```
+
+- `address`（string）：入参原样回显。
+- `length`（integer）：实际返回字节数（可能小于请求值）。
+- `hex`（string）：小写十六进制，每字节两位，无分隔。
+- `ascii`（string）：可打印字节（`0x20..=0x7e`）原样，其余为 `.`。
+
+**错误**
+
+- 未连接 → `RuntimeError`
+- `address` 解析失败或 `length` 缺失/非法 → `ValueError`
+- 内存读失败（族 MemoryRead）→ `MemoryReadAccessError`；状态 2/3 → `FunctionError`；其他按映射
+- 传输失败 → `ApiConnectionError` / `TimeoutError`
+
+**副作用**：无（只读）。
+
+**依赖**：活动连接；目标 halted 时读取最可靠。
+
+**降级**：无。
+
+### `read_memory_typed`
+
+**用途**：按指定标量类型与字节序从目标内存读取一个值。
+
+**参数**
+
+| 参数 | 类型 | 必填 | 默认 | 允许值 / 说明 |
+|---|---|---|---|---|
+| `address` | string | 是 | — | 地址形式见 §参数校验 |
+| `byteorder` | string | 否 | `"little"` | `little`、`big` |
+| `type` | string | 是 | — | `int8`、`uint8`、`int16`、`uint16`、`int32`、`uint32`、`int64`、`uint64`、`float`、`double` |
+
+**成功结果**
+
+```json
+{"address":"0x20000000","type":"uint32","value":3735928559}
+```
+
+- `address`：入参原样；`type`：入参原样。
+- `value`（number|null）：按类型/字节序解码的值。若 T32 返回字节不足，右侧补 0 后解码；非有限浮点结果为 `null`（JSON 无法表示）。
+
+**错误**
+
+- 未连接 → `RuntimeError`
+- `address`/`type`/`byteorder` 非法 → `ValueError`（`unsupported data type ...` / `invalid byteorder ...`）
+- 内存读失败（族 MemoryRead）→ `MemoryReadAccessError`；其他状态按映射
+
+**副作用**：无。
+
+**依赖**：活动连接；目标 halted。
+
+**降级**：无。
+
+### `write_memory_typed`
+
+**用途**：按指定标量类型与字节序向目标内存写入一个值。
+
+**参数**
+
+| 参数 | 类型 | 必填 | 默认 | 允许值 / 说明 |
+|---|---|---|---|---|
+| `address` | string | 是 | — | 地址形式见 §参数校验 |
+| `byteorder` | string | 否 | `"little"` | `little`、`big` |
+| `type` | string | 是 | — | `int8`、`uint8`、`int16`、`uint16`、`int32`、`uint32`、`int64`、`uint64`、`float`、`double` |
+| `value` | 无 JSON type 约束 | 是 | — | 整数类型：整数值 JSON number（整数值浮点可用，`3.9`/`"5"` 拒绝），且须在对应 dtype 范围内；`float`/`double`：JSON number |
+
+**成功结果**
+
+```json
+{"address":"0x20000000","status":"written","type":"uint32","value":3735928559}
+```
+
+- `value`（任意 JSON）：入参**原样回显**（不规范化）。
+- `status`：固定 `written`。
+
+**错误**
+
+- 未连接 → `RuntimeError`
+- `value` 缺失 → `ValueError`（`write_memory_typed requires 'value'`）
+- 类型/字节序非法、整数越界或非整数、`float` 超范围 → `ValueError`
+- 内存写失败（族 MemoryWrite）→ `MemoryWriteAccessError`；其他状态按映射
+
+**副作用**：按类型宽度修改目标内存；只写指定字节数，不做读改写。
+
+**依赖**：活动连接；目标 halted；目标内存可写。
+
+**降级**：无。
+
+## 5. 寄存器
+
+### `read_register`
+
+**用途**：按名称读取一个 CPU/FPU/VPU 寄存器；对 AArch64 提供 `FP`→`X29` 与系统寄存器 SPR 回退。
+
+**参数**
+
+| 参数 | 类型 | 必填 | 默认 | 允许值 / 说明 |
+|---|---|---|---|---|
+| `name` | string | 是 | — | 寄存器名，如 `PC`、`SP`、`R0` |
+| `core` | integer | 否 | — | 目标核号；转换为 i16 |
+
+**成功结果**
+
+普通（字段中 `None` 的项省略）：
+
+```json
+{"core":0,"name":"PC","unit":"CPU","value":389504}
+```
+
+- `core`（integer，可选）：核号；缺失则省略。
+- `fvalue`（number，可选）或 `value`（integer，可选）：浮点或整型寄存器值；另一项省略。
+- `name`（string）、`unit`（string）：寄存器名与单元；客户端未返回时省略。
+
+`FP` 别名回退（在普通结果上追加）：
+
+```json
+{"alias_of":"X29","core":0,"name":"FP","note":"FP is the AArch64 alias of X29 (frame pointer) — the same physical register; the T32 register window only lists X29.","unit":"CPU","value":389504}
+```
+
+SPR 回退：
+
+```json
+{"core":0,"name":"ESR_EL1","note":"AArch64 system registers are not in the T32 register window (CPU/FPU/VPU only); read via the SPR access class: d.l(spr:0x30520) (SPR address = MRS encoding op0<<16|op1<<12|CRn<<8|CRm<<4|op2). The SPR read follows PowerView's current core focus; `core` is echoed only.","spr":"0x30520","unit":"SPR","value":0,"width":32}
+```
+
+- 回退仅当寄存器窗口错误消息小写包含 `register not found`。
+- `CurrentEL` 走不可读分支，返回 `RegisterError`。
+
+**错误**
+
+- 未连接 → `RuntimeError`
+- `name` 缺失/类型不符 → `ValueError`
+- 寄存器失败（族 Register）：状态 90/91/93 → `RegisterError`；92 → `RegisterError`（未找到），并可能进入 AArch64 回退
+- 回退失败 → `RegisterError`（见 §稳定文本）
+- 传输失败 → `ApiConnectionError` / `TimeoutError`
+
+**副作用**：无。
+
+**依赖**：活动连接；目标 halted；AArch64 系统寄存器依赖目标 `per` 定义。
+
+**降级**：寄存器未找到时尝试 `FP` 别名与已知 SPR；仍失败则返回 `RegisterError` 或原始错误。
+
+### `read_all_registers`
+
+**用途**：枚举读取寄存器列表，可按核与单元过滤。
+
+**参数**
+
+| 参数 | 类型 | 必填 | 默认 | 允许值 / 说明 |
+|---|---|---|---|---|
+| `core` | integer | 否 | — | 目标核号；转换为 i16 |
+| `unit` | string | 否 | — | `CPU`、`FPU`、`VPU`（大小写不敏感） |
+
+**成功结果**
+
+JSON 数组，每项为 `read_register` 的寄存器对象（字段可省略）：
+
+```json
+[{"core":0,"name":"PC","unit":"CPU","value":389504},{"fvalue":1.5,"name":"F0","unit":"FPU"}]
+```
+
+**错误**
+
+- 未连接 → `RuntimeError`
+- `unit` 非法 → `ValueError`（`invalid register unit ...`）
+- 寄存器枚举失败（族 Register）→ `RegisterError`；其他状态按映射
+
+**副作用**：无。
+
+**依赖**：活动连接；目标 halted。
+
+**降级**：无（单个寄存器序列化失败时该元素为 `null`，实际不会发生）。
+
+### `write_register`
+
+**用途**：按名称向 CPU/FPU/VPU 寄存器写入数值。
+
+**参数**
+
+| 参数 | 类型 | 必填 | 默认 | 允许值 / 说明 |
+|---|---|---|---|---|
+| `name` | string | 是 | — | 寄存器名 |
+| `value` | 无 JSON type 约束 | 是 | — | 整数（CPU/VPU）或浮点（FPU）；原样传给客户端 |
+| `core` | integer | 否 | — | 目标核号；转换为 i16 |
+
+**成功结果**
+
+寄存器对象，形状同 `read_register` 普通结果（字段可省略）：
+
+```json
+{"core":0,"name":"PC","unit":"CPU","value":389504}
+```
+
+**错误**
+
+- 未连接 → `RuntimeError`
+- `name` 缺失、`value` 缺失 → `ValueError`
+- 寄存器写失败（族 Register）→ `RegisterError`；其他状态按映射
+
+**副作用**：修改目标寄存器；可能影响程序执行（如写 PC）。
+
+**依赖**：活动连接；目标 halted。
+
+**降级**：无。
+
+## 6. 断点
+
+### `set_breakpoint`
+
+**用途**：在目标地址设置一个类型化断点。
+
+**参数**
+
+| 参数 | 类型 | 必填 | 默认 | 允许值 / 说明 |
+|---|---|---|---|---|
+| `address` | string | 是 | — | 地址形式见 §参数校验 |
+| `core` | integer | 否 | — | 目标核号；转换为 u32 |
+| `enabled` | boolean | 否 | `true` | 仅 JSON bool 生效；其他类型按 `true` |
+| `impl` | string | 否 | `"AUTO"` | `AUTO`、`SOFT`、`ONCHIP`、`HARD`、`MARK`（大小写不敏感） |
+| `size` | integer | 否 | — | 断点大小（字节） |
+| `type` | string | 否 | `"PROGRAM"` | `PROGRAM`、`READ`、`WRITE`、`RW`（大小写不敏感） |
+
+**成功结果**
+
+```json
+{"address":"0x08000100","breakpoint":"address: 0x08000100, size: None, type_: PROGRAM, impl: AUTO, action: NONE, core: None, enabled: True","function":"main","impl":"AUTO","source_file":"main.c","source_line":42,"type":"PROGRAM"}
+```
+
+- `address`（string）：入参原样。
+- `breakpoint`（string）：断点 Display 文本，格式见 §稳定文本。
+- `type`/`impl`（string）：入参原样，缺失时为默认值。
+- `function`/`source_file`/`source_line`：对 `address` 原样拼成 `D:<address>` 做符号解析；失败为 `null`。若地址已带访问类，可能解析失败但断点仍设置成功。
+
+**错误**
+
+- 未连接 → `RuntimeError`
+- `address` 解析失败、`type`/`impl` 非法 → `ValueError`
+- 断点设置失败（族 BreakpointWrite）→ `BreakpointError`（含地址错误）
+- 传输失败 → `ApiConnectionError` / `TimeoutError`
+
+**副作用**：通过类型化断点 API 创建断点（非 `Break.Set` 文本命令）。
+
+**依赖**：活动连接；符号加载仅影响 `function`/`source_*` 是否有值。
+
+**降级**：符号解析失败时三个符号字段为 `null`，断点仍成功。
+
+### `list_breakpoints`
+
+**用途**：列出当前所有断点，并尽力附加每个断点的符号位置。
+
+**参数**
+
+无参数。
+
+**成功结果**
+
+JSON 数组；每项：
+
+```json
+[{"breakpoint":"address: 0x0005f180, size: 1, type_: PROGRAM, impl: AUTO, action: NONE, core: None, enabled: True","function":"main","source_file":"main.c","source_line":42}]
+```
+
+- 每项恒有 `breakpoint`（Display 文本）。
+- 仅当断点带地址时，追加 `function`/`source_file`/`source_line`（失败为 `null`）；无地址时仅 `breakpoint`。
+
+**错误**
+
+- 未连接 → `RuntimeError`
+- 断点枚举失败（族 BreakpointRead）→ `BreakpointError`；其他状态按映射
+
+**副作用**：无。
+
+**依赖**：活动连接。
+
+**降级**：每个断点的符号解析失败只影响该字段（`null`）。
+
+### `delete_breakpoint`
+
+**用途**：删除指定地址的断点，并验证删除确实生效。
+
+**参数**
+
+| 参数 | 类型 | 必填 | 默认 | 允许值 / 说明 |
+|---|---|---|---|---|
+| `address` | string | 是 | — | 地址形式见 §参数校验 |
+
+**成功结果**
+
+纯文本：`Breakpoint at {address} deleted.`（`{address}` 为入参原样）。
+
+**错误**
+
+- 未连接 → `RuntimeError`
+- `address` 解析失败 → `ValueError`
+- 删除前列举成功且不存在数值相等的断点 → `BreakpointError`（消息见 §稳定文本；建议被模式覆盖）
+- 删除后回读仍存在 → `BreakpointError`（消息见 §稳定文本）
+- 删除命令失败（族 BreakpointWrite）→ `BreakpointError`
+- 传输失败 → `ApiConnectionError` / `TimeoutError`
+
+**副作用**：删除匹配地址的断点。删除前会列举一次断点；列举失败时跳过存在性校验（降级），仍执行删除；删除后仅在“删除前存在”且回读成功时校验消失。
+
+**依赖**：活动连接；列举能力（仅用于验真，失败不阻断删除）。
+
+**降级**：`list_breakpoints` 失败时不报错、不阻断删除（无法验证时按原行为删除）。
+
+## 7. 变量
+
+### `read_variable`
+
+**用途**：按源码级名称读取一个标量程序变量。
+
+**参数**
+
+| 参数 | 类型 | 必填 | 默认 | 允许值 / 说明 |
+|---|---|---|---|---|
+| `name` | string | 是 | — | 源码变量名，可含模块路径 |
+
+**成功结果**
+
+```json
+{"name":"myVar","value":42}
+```
+
+`value` 为解码结果：bool、整数、浮点、字符串、`null`（空）或 `[a,b]`（时间区间）。
+
+**错误**
+
+- 未连接 → `RuntimeError`
+- `name` 缺失/类型不符 → `ValueError`
+- 变量读取失败（族 Variable）→ `VariableError`；其他状态按映射
+
+**副作用**：无。
+
+**依赖**：活动连接；调试符号已加载；目标 halted。
+
+**降级**：无。
+
+### `write_variable`
+
+**用途**：按源码级名称向一个标量程序变量写值。
+
+**参数**
+
+| 参数 | 类型 | 必填 | 默认 | 允许值 / 说明 |
+|---|---|---|---|---|
+| `name` | string | 是 | — | 源码变量名 |
+| `value` | 无 JSON type 约束 | 是 | — | 整数或浮点；字符串会尝试解析为整数/浮点，失败则按原字符串传递 |
+
+**成功结果**
+
+```json
+{"name":"myVar","value":42}
+```
+
+`value` 为**规范化后**的值：JSON number 原样；字符串先 `parse_int`（i64/u64），失败再解析 f64，仍失败保留原字符串；其他 JSON 类型原样。
+
+**错误**
+
+- 未连接 → `RuntimeError`
+- `name` 缺失、`value` 缺失 → `ValueError`
+- 变量写失败（族 Variable）→ `VariableError`；其他状态按映射
+
+**副作用**：修改目标程序变量值。
+
+**依赖**：活动连接；调试符号已加载；目标 halted。
+
+**降级**：无。
+
+## 8. 符号
+
+### `query_symbol_by_name`
+
+**用途**：按名称查询调试符号（函数、变量、标签）。
+
+**参数**
+
+| 参数 | 类型 | 必填 | 默认 | 允许值 / 说明 |
+|---|---|---|---|---|
+| `name` | string | 是 | — | 符号名，可含模块路径 |
+
+**成功结果**
+
+```json
+{"address":"0x0005f180","name":"main","path":"main.c","size":64}
+```
+
+- `address`（string|null）：地址模型输出（至少 8 位 hex）；无地址为 `null`。
+- `name`（string|null）、`path`（string|null）、`size`（integer|null）。
+
+**错误**
+
+- 未连接 → `RuntimeError`
+- `name` 缺失/类型不符 → `ValueError`
+- 符号查询失败（族 Symbol）：FN1 → `SymbolError`；FN2（状态 91）→ `VariableError`（映射表既有行为）；其他按映射
+
+**副作用**：无。
+
+**依赖**：活动连接；调试符号已加载。
+
+**降级**：无。
+
+### `query_symbol_by_address`
+
+**用途**：查询给定目标地址处的调试符号。
+
+**参数**
+
+| 参数 | 类型 | 必填 | 默认 | 允许值 / 说明 |
+|---|---|---|---|---|
+| `address` | string | 是 | — | 地址形式见 §参数校验 |
+
+**成功结果**
+
+```json
+{"address":"0x0005f184","name":"main","path":"main.c","size":64}
+```
+
+当 `name` 缺失、为 `null` 或 trim 后为空时，追加：
+
+```json
+{"address":"0x0005f184","client_note":"An empty name means the address is not at a symbol's start address (TRACE32 only names exact symbol starts), not that the lookup failed. Use get_context or query_symbol_by_name to identify the containing function.","name":"","path":null,"size":null}
+```
+
+**错误**
+
+- 未连接 → `RuntimeError`
+- `address` 解析失败 → `ValueError`
+- 符号查询失败（族 Symbol）→ 同 `query_symbol_by_name` 的映射
+- 空 name 不是错误。
+
+**副作用**：无。
+
+**依赖**：活动连接；调试符号已加载。
+
+**降级**：无（空 name 通过 `client_note` 说明）。
+
+## 9. PRACTICE 宏
+
+### `get_practice_macro`
+
+**用途**：读取一个全局 PRACTICE 宏的当前值。
+
+**参数**
+
+| 参数 | 类型 | 必填 | 默认 | 允许值 / 说明 |
+|---|---|---|---|---|
+| `name` | string | 是 | — | 宏名（不带前导 `&`） |
+
+**成功结果**
+
+```json
+{"name":"myMacro","value":"hello"}
+```
+
+- `name`（string）：客户端返回的宏名（规范化规则见 §待确认项）。
+- `value`：解码结果（bool/整数/浮点/字符串/null/区间数组）。
+
+**错误**
+
+- 未连接 → `RuntimeError`
+- `name` 缺失/类型不符 → `ValueError`
+- 宏读取失败 → 通常为 `PracticeError`（操作族待确认）；其他状态按映射
+
+**副作用**：无。
+
+**依赖**：活动连接。
+
+**降级**：无。
+
+### `set_practice_macro`
+
+**用途**：设置一个全局 PRACTICE 宏的值。
+
+**参数**
+
+| 参数 | 类型 | 必填 | 默认 | 允许值 / 说明 |
+|---|---|---|---|---|
+| `name` | string | 是 | — | 宏名（不带前导 `&`） |
+| `value` | string | 是 | — | 宏值；PRACTICE 中始终按字符串处理；数字/bool 会转为字符串 |
+
+**成功结果**
+
+```json
+{"name":"myMacro","value":"hello"}
+```
+
+两字段均为入参（经字符串化后）原样回显。
+
+**错误**
+
+- 未连接 → `RuntimeError`
+- `name`/`value` 缺失或类型不符 → `ValueError`
+- 宏设置失败 → 通常为 `PracticeError`（操作族待确认）；其他状态按映射
+
+**副作用**：修改 PRACTICE 全局宏，可能影响后续脚本/命令。
+
+**依赖**：活动连接。
+
+**降级**：无。
+
+## 10. 复合工具
+
+### `get_context`
+
+**用途**：一次性返回目标上下文：状态、PC/SP/LR、当前函数与源码位置、CPU 名称。
+
+**参数**
+
+| 参数 | 类型 | 必填 | 默认 | 允许值 / 说明 |
+|---|---|---|---|---|
+| `core` | integer | 否 | — | 接受但**被忽略**（handler 不使用） |
+
+**成功结果**
+
+```json
+{"cpu":"Cortex-A53","function":"main","lr":"0x5f100","pc":"0x5f180","source_file":"main.c","source_line":42,"sp":"0x8000","state":2,"state_name":"halted"}
+```
+
+- `state`/`state_name`：同 `get_state`；失败为 `null`。
+- `pc`/`sp`/`lr`：`Register(...)` 的 `0x…` 最小 hex；失败为 `null`。
+- `function`/`source_file`/`source_line`：基于 PC 的符号解析；PC 不可用或解析失败为 `null`。
+- `cpu`：`CPU()` 原始结果；失败为 `null`。
+
+**错误**
+
+- 仅未连接 → `RuntimeError`。所有子查询失败均降级为 `null`。
+
+**副作用**：无（只读查询）。
+
+**依赖**：活动连接；符号加载仅影响函数/源码字段。
+
+**降级**：每个字段独立降级为 `null`；工具始终成功（除未连接）。
+
+### `get_source_location`
+
+**用途**：查询地址对应的源码文件与行号；省略地址时使用当前 PC。
+
+**参数**
+
+| 参数 | 类型 | 必填 | 默认 | 允许值 / 说明 |
+|---|---|---|---|---|
+| `address` | string | 否 | 当前 PC | 地址文本；原样拼入 `D:` 前缀 |
+
+**成功结果**
+
+```json
+{"address":"0x5f180","function":"main","source_file":"main.c","source_line":42}
+```
+
+- `address`：入参原样；省略时为 `Register(PC)` 的最小 hex；PC 也读取失败时为 `"0x0"`。
+- 其余字段为符号解析结果，失败为 `null`。
+
+**错误**
+
+- 仅未连接 → `RuntimeError`。地址不解析、不校验；无效地址只导致符号字段为 `null`。
+
+**副作用**：无。
+
+**依赖**：活动连接；调试符号已加载（否则符号字段为 `null`）。
+
+**降级**：所有符号字段独立降级为 `null`。
+
+### `evaluate_expression`
+
+**用途**：求值 C/C++ 表达式，返回值和类型，可按需给出十六进制表示。
+
+**参数**
+
+| 参数 | 类型 | 必填 | 默认 | 允许值 / 说明 |
+|---|---|---|---|---|
+| `expression` | string | 是 | — | C/C++ 表达式 |
+| `format` | string | 否 | `"decimal"` | `decimal`、`hex`、`string`；其他值按 decimal 处理 |
+
+**成功结果**
+
+```json
+{"expression":"myVar","type":"int","value":42}
+```
+
+- `expression`（string）：入参原样。
+- `value`：求值结果（bool/整数/浮点/字符串/null/区间数组）；求值失败时为 `null`。
+- `type`：`Var.TYPEOF(expr)` 结果；失败为 `null`。
+- `hex`（string|null）：仅 `format=="hex"` 时出现；可转整数时为 `0x…`，否则 `null`。
+- `error`（string）：仅 `value` 求值失败时出现，内容为该次求值的错误文本。
+- 求值函数：`format=="string"` 时使用 `Var.STRing(expr)`；`decimal`/`hex` 及其他值使用 `Var.VALUE(expr)`；`type` 恒用 `Var.TYPEOF(expr)`。
+
+**错误**
+
+- 未连接 → `RuntimeError`
+- `expression` 缺失/类型不符 → `ValueError`
+- 求值失败**不**置 `isError`；以成功结果中的 `value:null` + `error` 表达。
+
+**副作用**：无（除非表达式本身有副作用）。
+
+**依赖**：活动连接；符号加载/目标 halted 影响求值成功与否。
+
+**降级**：`value`/`type` 独立降级为 `null`；`error` 保留失败原因。
+
+### `get_system_info`
+
+**用途**：返回目标 CPU 名称、CPU 家族与字节序。
+
+**参数**
+
+无参数。
+
+**成功结果**
+
+```json
+{"big_endian":false,"cpu":"Cortex-A53","cpu_family":"ARM"}
+```
+
+- 三个字段分别为 `CPU()`、`CPUFAMILY()`、`SYSTEM.BIGENDIAN()` 的原始结果；失败为 `null`。
+
+**错误**
+
+- 仅未连接 → `RuntimeError`。
+
+**副作用**：无。
+
+**依赖**：活动连接。
+
+**降级**：每个字段独立降级为 `null`。
+
+### `read_string`
+
+**用途**：从目标内存读取以 NUL 结尾的 C 字符串。
+
+**参数**
+
+| 参数 | 类型 | 必填 | 默认 | 允许值 / 说明 |
+|---|---|---|---|---|
+| `address` | string | 是 | — | 地址形式见 §参数校验 |
+| `max_length` | integer | 否 | `256` | 最大字符数（Unicode 标量数）；非整数用默认值 |
+
+**成功结果**
+
+```json
+{"address":"0x20000000","length":5,"string":"hello"}
+```
+
+- `address`：地址模型输出（访问类前缀 + 至少 8 位 hex）。
+- `string`（string）：`Data.STRing(D:<addr>)` 结果；非字符串结果取其 JSON 文本。
+- `length`（integer）：截断后字符串的**字节数**（`String::len`，非字符数）。
+
+**错误**
+
+- 未连接 → `RuntimeError`
+- `address` 解析失败 → `ValueError`
+- 字符串读取失败（族 Function）→ `FunctionError`；其他状态按映射
+
+**副作用**：无。
+
+**依赖**：活动连接；目标 halted；地址可读。
+
+**降级**：无。
+
+### `dump_memory_formatted`
+
+**用途**：以 hexdump（地址 + 十六进制 + ASCII）形式输出目标内存。
+
+**参数**
+
+| 参数 | 类型 | 必填 | 默认 | 允许值 / 说明 |
+|---|---|---|---|---|
+| `address` | string | 是 | — | 起始地址 |
+| `length` | integer | 否 | `256` | 字节数；非整数用默认值 |
+
+**成功结果**
+
+```json
+{"address":"0x20000000","dump":"20000000  de ad be ef                                       |....|","length":4}
+```
+
+- `address`：入参原样。
+- `length`：实际读取字节数。
+- `dump`：每行 16 字节，格式见 §稳定文本；起始显示地址 = `parse_int(address)`（访问类形式解析失败时为 0）。
+
+**错误**
+
+- 未连接 → `RuntimeError`
+- `address` 解析失败 → `ValueError`
+- 内存读失败（族 MemoryRead）→ `MemoryReadAccessError`；其他状态按映射
+
+**副作用**：无。
+
+**依赖**：活动连接；目标 halted。
+
+**降级**：无。
+
+### `write_memory`
+
+**用途**：把十六进制字节串写入目标内存。
+
+**参数**
+
+| 参数 | 类型 | 必填 | 默认 | 允许值 / 说明 |
+|---|---|---|---|---|
+| `address` | string | 是 | — | 地址形式见 §参数校验 |
+| `data` | string | 是 | — | 十六进制串，允许空白，大小写均可，长度为偶数；不接受 `0x` 前缀 |
+
+**成功结果**
+
+```json
+{"address":"0x20000000","data_written":"DEADBEEF","length":4}
+```
+
+- `address`：入参原样；`data_written`：入参原样；`length`：解码后字节数。
+
+**错误**
+
+- 未连接 → `RuntimeError`
+- `address` 解析失败、`data` 缺失或 hex 非法 → `ValueError`
+- 内存写失败（族 MemoryWrite）→ `MemoryWriteAccessError`；其他状态按映射
+
+**副作用**：修改目标内存。空 `data` 解码为 0 字节（此时 T32 的行为见 §待确认项）。
+
+**依赖**：活动连接；目标 halted；目标内存可写。
+
+**降级**：无。
+
+### `backtrace`
+
+**用途**：沿调用栈向上回溯，返回每帧地址与符号信息，并恢复原始栈帧。
+
+**参数**
+
+| 参数 | 类型 | 必填 | 默认 | 允许值 / 说明 |
+|---|---|---|---|---|
+| `depth` | integer | 否 | `20` | 最大帧数；非整数/负数用默认值 |
+
+**成功结果**
+
+```json
+{"depth":2,"frames":[{"address":"0x5f180","frame":0,"function":"main","source_file":"main.c","source_line":42},{"address":"0x5f200","frame":1,"function":"caller","source_file":"main.c","source_line":50}],"truncated":false}
+```
+
+- `frames`（array）：每帧 `frame`（0 起）、`address`（最小 hex）、`function`/`source_file`/`source_line`（可 `null`）。
+- `depth`（integer）：实际帧数。
+- `truncated`（bool）：`帧数 >= 入参 depth`（`depth=0` 时为 `true`）。
+
+**错误**
+
+- 仅未连接 → `RuntimeError`。PC 读取失败或 `Frame.Up` 失败时提前结束，仍成功。
+
+**副作用**：发送 `Frame.Up` 逐帧上移，最后发送相同次数的 `Frame.Down` 恢复；若 `Frame.Down` 失败则停止恢复。
+
+**依赖**：活动连接；目标 halted；帧指针/调试符号影响可回溯帧数。
+
+**降级**：读取失败时返回已收集的帧（可能为空），不报错。
+
+### `disassemble`
+
+**用途**：读取指定地址的原始指令字节；不提供反汇编文本。
+
+**参数**
+
+| 参数 | 类型 | 必填 | 默认 | 允许值 / 说明 |
+|---|---|---|---|---|
+| `address` | string | 否 | 当前 PC | 起始地址；原样使用 |
+| `count` | integer | 否 | `10` | 指令条数；每条约 4 字节；非整数用默认值 |
+
+**成功结果**
+
+```json
+{"count":2,"cpu":"\"Cortex-A53\"","instructions":[{"address":"0x5f180","hex":"1f2003d5"},{"address":"0x5f184","hex":"c0035fd6"}],"note":"Raw instruction bytes. TRACE32 PRACTICE does not expose a disassembly text function. Use the cpu field to decode.","start_address":"0x5f180"}
+```
+
+- `start_address`：入参地址原样；省略时为 PC 最小 hex。
+- `cpu`（string|null）：`CPU()` 结果的 **JSON 文本**；字符串结果会带首尾双引号（如 `"\"Cortex-A53\""`）；失败为 `null`。
+- `instructions`：按 4 字节切块；`address` 为 `0x` + 最小 hex，`hex` 为该块小写字节串（末块可不足 4 字节）。
+- `count`：`实际字节数 / 4` 向下取整。
+- `note`：固定文本。
+- `pc_fallback`（bool）/`warning`（string）：仅当地址省略且 PC 读取失败时出现；此时 `start_address="0x0"`。
+
+**错误**
+
+- 未连接 → `RuntimeError`
+- `address` 解析失败、`count` 溢出（`count*4` 超出 `usize`）→ `ValueError`
+- 内存读失败（族 MemoryRead）→ `MemoryReadAccessError`；其他状态按映射
+
+**副作用**：无。
+
+**依赖**：活动连接；目标 halted；可读内存。
+
+**降级**：PC 读取失败时回退到 `0x0` 并附加 `pc_fallback`/`warning`，仍尝试读取。
+
+### `set_breakpoint_at_symbol`
+
+**用途**：按函数/标签名（或地址字面量）设置断点；先解析地址，再走类型化断点 API。
+
+**参数**
+
+| 参数 | 类型 | 必填 | 默认 | 允许值 / 说明 |
+|---|---|---|---|---|
+| `impl` | string | 否 | `"AUTO"` | `AUTO`、`SOFT`、`ONCHIP`、`HARD`、`MARK`（大小写不敏感） |
+| `symbol` | string | 是 | — | 符号名或地址字面量 |
+| `type` | string | 否 | `"PROGRAM"` | `PROGRAM`、`READ`、`WRITE`、`RW` |
+
+**成功结果**
+
+```json
+{"address":"0x0005f180","breakpoint":"address: 0x0005f180, size: None, type_: PROGRAM, impl: AUTO, action: NONE, core: None, enabled: True","enabled":true,"impl":"AUTO","symbol":"main","type":"PROGRAM"}
+```
+
+- 若 `symbol` 本身可解析为地址（含 `0x…`、十进制、`D:`/`P:` 形式），直接使用并追加：
+  `note`（原文见 §稳定文本）。
+
+**错误**
+
+- 未连接 → `RuntimeError`
+- `symbol` 缺失、`type`/`impl` 非法 → `ValueError`
+- 符号无法解析 → `SymbolError`（`cannot resolve symbol ...`，可能命中“符号未找到”建议覆盖）
+- 符号无地址 → `SymbolError`（`symbol '...' resolved without an address`）
+- 断点设置失败 → `BreakpointError`
+
+**副作用**：类型化创建断点（`enabled=true`、无 size/core）。
+
+**依赖**：活动连接；非地址字面量需要调试符号。
+
+**降级**：无（解析失败即报错，不设置错误地址）。
+
+### `run_until`
+
+**用途**：运行到目标地址/符号（临时断点语义），阻塞至命中或超时。
+
+**参数**
+
+| 参数 | 类型 | 必填 | 默认 | 允许值 / 说明 |
+|---|---|---|---|---|
+| `target` | string | 是 | — | 目标地址或符号名；原样拼入 `Go.direct` |
+| `timeout` | number | 否 | `10.0` | 秒；≤0/NaN → 零轮询；极大值 → 最长可表示时长 |
+
+**成功结果**
+
+命中：
+
+```json
+{"function":"main","pc":"0x5f180","reached":true,"source_file":"main.c","source_line":42,"target":"main"}
+```
+
+超时且成功 halt：
+
+```json
+{"function":"main","note":"run_until timed out; the target was halted and the current pc/function is shown above. If pc is not near the target address, execution did not reach it (often stuck in a wait/poll loop): analyze the current location instead of blindly retrying or resetting the target.","pc":"0x5f180","reached":false,"source_file":"main.c","source_line":42,"status":"timeout","target":"main"}
+```
+
+超时且 `break_` 失败：
+
+```json
+{"note":"run_until timed out and the follow-up break_ failed, so the target may still be running. Check get_state and call break_ before reading registers/memory.","reached":false,"status":"timeout","target":"main"}
+```
+
+- `reached=true` 的条件：轮询 `get_state` 观测到状态码 2（halted）。
+- 零超时时不轮询，直接进入超时分支（即使目标已 halted）。
+- 超时分支总会尝试 `break_`；成功则附 PC/符号字段，失败则只附说明。
+
+**错误**
+
+- 未连接 → `RuntimeError`
+- 启动运行失败（`Go.direct`/`Go`/`break_`）→ 按操作族映射（通常 `CommandError`/`FunctionError`/`ApiError`）
+- 目标已在运行时：先 `break_` 再重试 `Go.direct`（内部处理，不报错）
+- 超时不是错误。
+
+**副作用**：先发送 `Go.direct <target>`；非“目标运行中”的失败再退化发送 `Go`；若目标已在运行，先 `break_` 再重试 `Go.direct`。超时后发送 `break_` 使目标停止。临时断点由 T32 `Go.direct` 语义管理。
+
+**依赖**：活动连接；目标可运行；符号名需已加载；真实硬件行为需联调。
+
+**降级**：超时返回部分现场；`break_` 失败时如实说明目标可能仍在运行。
+
+### `snapshot`
+
+**用途**：一次调用捕获上下文、调用栈、断点与系统信息，可选包含全部寄存器。
+
+**参数**
+
+| 参数 | 类型 | 必填 | 默认 | 允许值 / 说明 |
+|---|---|---|---|---|
+| `include_registers` | boolean | 否 | `false` | 仅 JSON bool 生效；其他类型按 `false` |
+
+**成功结果**
+
+```json
+{"backtrace":{"depth":1,"frames":[{"address":"0x5f180","frame":0,"function":"main","source_file":"main.c","source_line":42}],"truncated":false},"breakpoints":[],"context":{"cpu":"Cortex-A53","function":"main","lr":"0x5f100","pc":"0x5f180","source_file":"main.c","source_line":42,"sp":"0x8000","state":2,"state_name":"halted"},"system_info":{"big_endian":false,"cpu":"Cortex-A53","cpu_family":"ARM"}}
+```
+
+`include_registers=true` 时额外出现：
+
+```json
+{"registers":[{"core":0,"name":"PC","unit":"CPU","value":389504}]}
+```
+
+- `context`：`get_context` 结果。
+- `backtrace`：固定 `depth=20` 的 `backtrace` 结果；失败为 `null`。
+- `breakpoints`：`list_breakpoints` 结果，失败为 `null`。
+- `system_info`：`get_system_info` 结果，失败为 `null`。
+- `registers`：`read_all_registers(None,None)`，失败为 `null`；`include_registers=false` 时该键不存在。
+
+**错误**
+
+- 仅未连接 → `RuntimeError`。
+
+**副作用**：同各子工具（只读；`backtrace` 会执行 `Frame.Up/Down`）。
+
+**依赖**：活动连接；符号/目标状态影响子字段内容。
+
+**降级**：每个顶层字段独立降级为 `null`；工具始终成功（除未连接）。
+
+### `list_functions`
+
+**用途**：按通配符统计匹配的符号数量；不提供逐项枚举。
+
+**参数**
+
+| 参数 | 类型 | 必填 | 默认 | 允许值 / 说明 |
+|---|---|---|---|---|
+| `filter` | string | 否 | —（handler 使用 `"*"`） | 通配符过滤串，原样传入 `sYmbol.COUNT` |
+| `limit` | integer | 否 | `100` | 接受但**被忽略** |
+
+**成功结果**
+
+```json
+{"count":12,"filter":"main*","items":[],"note":"TRACE32 PRACTICE provides no indexed symbol iteration, so `items` is always empty. `count` = sYmbol.COUNT('main*') counts ALL symbol types matching the filter (functions, variables and labels alike), not the number of functions. Use query_symbol_by_name to look up individual symbols."}
+```
+
+- `count`：`sYmbol.COUNT(filter)` 的整数结果；失败或非整数为 0。
+- `items`：恒为 `[]`。
+- `note`：固定模板，`{kind}`=`functions`。
+
+**错误**
+
+- 仅未连接 → `RuntimeError`；COUNT 失败降级为 `count=0`。
+
+**副作用**：无。
+
+**依赖**：活动连接；调试符号已加载（否则 count 可能为 0）。
+
+**降级**：COUNT 失败时 `count=0`，工具仍成功。
+
+### `list_global_variables`
+
+**用途**：按通配符统计匹配的符号数量；不提供逐项枚举。
+
+**参数**
+
+| 参数 | 类型 | 必填 | 默认 | 允许值 / 说明 |
+|---|---|---|---|---|
+| `filter` | string | 否 | —（handler 使用 `"*"`） | 通配符过滤串 |
+| `limit` | integer | 否 | `100` | 接受但**被忽略** |
+
+**成功结果**
+
+```json
+{"count":12,"filter":"g_*","items":[],"note":"TRACE32 PRACTICE provides no indexed symbol iteration, so `items` is always empty. `count` = sYmbol.COUNT('g_*') counts ALL symbol types matching the filter (functions, variables and labels alike), not the number of global variables. Use query_symbol_by_name to look up individual symbols."}
+```
+
+`note` 中 `{kind}`=`global variables`。
+
+**错误**
+
+- 仅未连接 → `RuntimeError`；COUNT 失败降级为 `count=0`。
+
+**副作用**：无。
+
+**依赖**：活动连接；调试符号已加载。
+
+**降级**：同 `list_functions`。
+
+### `search_memory`
+
+**用途**：在地址区间内分块扫描十六进制字节模式，返回首个命中地址。
+
+**参数**
+
+| 参数 | 类型 | 必填 | 默认 | 允许值 / 说明 |
+|---|---|---|---|---|
+| `end_address` | string | 是 | — | 区间结束地址；`parse_int` 解析，失败按 0，负值按 `u64` 回绕 |
+| `pattern` | string | 是 | — | 十六进制字节串（规则同 §参数校验） |
+| `start_address` | string | 是 | — | 区间起始地址；`parse_int` 解析，失败按 0，负值按 `u64` 回绕 |
+
+**成功结果**
+
+```json
+{"address":"0x20000100","found":true,"pattern":"DEADBEEF","search_range":"0x20000000--0x20001000"}
+```
+
+- `found`（bool）；`address`（string|null，最小 hex）；`pattern`（入参原样）；`search_range`（`"<start>--<end>"` 原样拼接）。
+- 若 `end <= start` 或模式为空：`found=false`、`address=null`，其余字段照常。
+
+**错误**
+
+- 未连接 → `RuntimeError`
+- `pattern` hex 非法 → `ValueError`
+- 扫描期间内存读失败（族 MemoryRead）→ `MemoryReadAccessError`（整个调用失败）；其他状态按映射
+
+**副作用**：无（只读）。
+
+**依赖**：活动连接；目标 halted；区间可读。
+
+**降级**：无（读取失败即整调用失败）。
+
+## 11. TRACE32 文档
+
+### `list_trace32_docs`
+
+**用途**：列出 `<T32SYS>/pdf` 下的官方 PDF 文档及类别。
+
+**参数**
+
+| 参数 | 类型 | 必填 | 默认 | 允许值 / 说明 |
+|---|---|---|---|---|
+| `category` | string | 否 | — | 类别前缀过滤（大小写不敏感） |
+
+**成功结果**
+
+```json
+{"docs":[{"category":"debugger","name":"debugger_user_manual.pdf","pdf_path":"/opt/t32/pdf/debugger_user_manual.pdf","size_kb":1234}],"total":1}
+```
+
+- 文档对象字段：`category`（string）、`name`（string）、`pdf_path`（string）、`size_kb`（integer，字节/1024 向下取整）。
+- `txt_path`（string，可选）：扫描时磁盘上已存在该 PDF 的文本缓存文件时出现，值为缓存 txt 路径。
+- 列表按文件名升序（字节序）；无 `_` 的文件名类别为 `other`，否则为第一个 `_` 前的前缀（保留原大小写）。
+- 过滤规则：`category` 小写后与文件名类别小写后的前缀匹配。
+
+**错误**
+
+- 仅未连接 → `RuntimeError`。目录不存在/无 PDF 时返回空列表。
+
+**副作用**：只读文件系统（可能查询缓存目录是否存在）。
+
+**依赖**：活动连接；`<T32SYS>/pdf` 目录。
+
+**降级**：无。
+
+### `search_trace32_docs`
+
+**用途**：在 PDF 提取文本中做大小写不敏感的子串检索，返回命中文档与摘录。
+
+**参数**
+
+| 参数 | 类型 | 必填 | 默认 | 允许值 / 说明 |
+|---|---|---|---|---|
+| `query` | string | 是 | — | 检索关键词；空串也可（命中所有可提取文本的文档） |
+
+**成功结果**
+
+```json
+{"query":"debugger","results":[{"category":"debugger","name":"debugger_user_manual.pdf","pdf_path":"/opt/t32/pdf/debugger_user_manual.pdf","size_kb":1234,"snippets":["...debugger..."]}],"total":1}
+```
+
+- `results`：命中文档的 Doc 对象（字段同 `list_trace32_docs`，含可选 `txt_path`），并在有摘录时追加 `snippets`（string 数组）。
+- 每个文档最多 5 条摘录；摘录为匹配位置附近的文本窗口，换行以 ` | ` 连接（精确窗口/去重规则见 §待确认项）。
+- 结果顺序与文档扫描顺序一致（文件名升序）。
+
+**错误**
+
+- 未连接 → `RuntimeError`
+- `query` 缺失/类型不符 → `ValueError`
+- 文档检索任务 panic/join 失败 → `ApiConnectionError`（`document search task failed: ...`）
+- pdftotext 不可用或提取失败的文档不会出现在结果中，不报错。
+
+**副作用**：调用 `pdftotext` 读取 PDF；在缓存目录写入/复用文本缓存（阻塞操作在独立线程执行）。
+
+**依赖**：活动连接；`<T32SYS>/pdf`；`pdftotext` 可执行文件；缓存目录可写（可选）。
+
+**降级**：单个文档提取失败时跳过该文档，其余结果照常。
+
+## 12. 外设（PER）
+
+### `list_per_files`
+
+**用途**：递归列出 `<T32SYS>` 下的 PER 外设描述文件。
+
+**参数**
+
+| 参数 | 类型 | 必填 | 默认 | 允许值 / 说明 |
+|---|---|---|---|---|
+| `filter` | string | 否 | — | 文件名子串过滤（大小写不敏感） |
+
+**成功结果**
+
+```json
+{"files":[{"name":"sample.per","path":"/opt/t32/demo/per/sample.per","size_kb":12,"title":""}],"total":1}
+```
+
+- `name`（string）、`path`（string）、`size_kb`（integer）、`title`（string）。
+- 按文件名升序；扫描递归包含子目录；`title` 实测为空字符串（来源见 §待确认项）。
+
+**错误**
+
+- 仅未连接 → `RuntimeError`。目录不存在时返回空列表。
+
+**副作用**：只读文件系统。
+
+**依赖**：活动连接；`<T32SYS>` 目录。
+
+**降级**：无。
+
+### `load_per_file`
+
+**用途**：把一个 PER 文件加载进 TRACE32。
+
+**参数**
+
+| 参数 | 类型 | 必填 | 默认 | 允许值 / 说明 |
+|---|---|---|---|---|
+| `file_path` | string | 是 | — | PER 文件路径；支持 `~` 展开；相对路径相对 `<T32SYS>` |
+
+**成功结果**
+
+加载成功：
+
+```json
+{"file":"/opt/t32/demo/per/sample.per","loaded":true}
+```
+
+文件不存在（**成功结果**，非错误）：
+
+```json
+{"error":"File not found: /opt/t32/demo/per/missing.per","loaded":false}
+```
+
+- 路径解析：`~` 展开；绝对路径原样；相对路径与展开后的 `<T32SYS>` 拼接。不做 canonicalize。
+- 存在性检查使用 `is_file()`。
+
+**错误**
+
+- 未连接 → `RuntimeError`
+- `file_path` 缺失/类型不符 → `ValueError`
+- `PER.Program <resolved>` 执行失败（族 Command）→ `CommandError`；其他状态按映射
+
+**副作用**：向 T32 发送 `PER.Program <resolved-path>`，加载外设描述。
+
+**依赖**：活动连接；文件存在且可读；T32 支持 `PER.Program`。
+
+**降级**：文件不存在时返回 `loaded=false` 的成功结果，不执行 T32 命令。
+
+### `per_read_register`
+
+**用途**：读取外设寄存器地址处的原始值（按选择宽度合成整数）。
+
+**参数**
+
+| 参数 | 类型 | 必填 | 默认 | 允许值 / 说明 |
+|---|---|---|---|---|
+| `access_width` | string | 否 | `"long"` | `byte`（1 字节）、`word`（2 字节）、`long`（4 字节）；其他值按 `long` 处理但仍原样回显 |
+| `address` | string | 是 | — | 寄存器地址，地址形式见 §参数校验 |
+
+**成功结果**
+
+```json
+{"access_width":"long","address":"0x40021000","hex":"0x12345678","value":305419896}
+```
+
+- `address`：入参原样；`access_width`：入参原样。
+- `value`（integer）：按**小端**把读到的字节累加为整数（最多 8 字节）。
+- `hex`：`0x` + 最小长度小写 hex。
+- 实现不做 PER 位域/字段解码，只返回原始数值。
+
+**错误**
+
+- 未连接 → `RuntimeError`
+- `address` 解析失败 → `ValueError`
+- 内存读失败（族 MemoryRead）→ `MemoryReadAccessError`；其他状态按映射
+
+**副作用**：无（只读内存）。
+
+**依赖**：活动连接；目标 halted 时最可靠；PER 文件是否加载只影响 T32 的地址映射语义，不改变本工具的内存读取路径。
+
+**降级**：无。
+
+## 待确认项
+
+以下行为无法在本轮允许读取的范围内完全确认；实现时应以真实 TRACE32 行为或评审结论补齐，不得凭猜测固化：
+
+1. `get_message.type` 的精确数值类型/取值域（JSON 已确认为数字；可能为 u16 消息类型码）。
+2. `step`、`step_asm`、`step_hll` 的 T32 操作族（决定 FN1–FN4 映射的具体错误类别）；`run_practice_script`、`get_practice_macro`、`set_practice_macro` 的操作族同理。
+3. 断点 Display 中 `action` 段在取值 0–4 以外的渲染（实测 0–4 均为 `NONE`）。
+4. `PerFile.title` 的来源与提取规则（实测恒为空字符串）。
+5. `search_trace32_docs` 摘录窗口的精确字符边界、去重规则与“每文档最多 5 条”的实现细节（实测最多 5 条、换行以 ` | ` 连接）。
+6. `write_memory` 传入空 `data` 时对 T32 发起 0 字节写入的结果。
+7. `get_practice_macro` 返回 `name` 的规范化规则（是否去除前导 `&`、是否保留大小写）。
+8. PDF 扩展名匹配是否大小写敏感（当前仅验证 `.pdf` 小写）。

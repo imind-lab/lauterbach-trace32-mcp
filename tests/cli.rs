@@ -1,0 +1,112 @@
+//! CLI/environment precedence and defaults.
+
+use std::time::Duration;
+
+use clap::Parser;
+use lauterbach_trace32_mcp::config::{Config, Protocol};
+
+fn parse(args: &[&str]) -> Config {
+    Config::from_iter(std::iter::once("lauterbach-trace32-mcp").chain(args.iter().copied()))
+        .expect("arguments should parse")
+}
+
+#[test]
+fn defaults_match_contract() {
+    let c = parse(&[]);
+    assert_eq!(c.host, "localhost");
+    assert_eq!(c.port, 20000);
+    assert_eq!(c.protocol, Protocol::Tcp);
+    assert_eq!(c.timeout, Duration::from_secs(60));
+    assert_eq!(c.t32_dir.to_string_lossy(), "~/t32");
+    assert_eq!(c.hints, None);
+    assert_eq!(
+        c.cache_dir.to_string_lossy(),
+        "~/.cache/lauterbach-trace32-mcp"
+    );
+    assert_eq!(c.verbose, 0);
+}
+
+#[test]
+fn cli_overrides_and_repeat_verbose() {
+    let c = parse(&[
+        "-H",
+        "10.0.0.5",
+        "-p",
+        "21000",
+        "--protocol",
+        "UDP",
+        "--timeout",
+        "5",
+        "-vv",
+    ]);
+    assert_eq!(c.host, "10.0.0.5");
+    assert_eq!(c.port, 21000);
+    assert_eq!(c.protocol, Protocol::Udp);
+    assert_eq!(c.timeout, Duration::from_secs(5));
+    assert_eq!(c.verbose, 2);
+}
+
+#[test]
+fn invalid_values_are_errors() {
+    for args in [
+        vec!["--protocol", "SCTP"],
+        vec!["-p", "not-a-port"],
+        vec!["--timeout", "abc"],
+    ] {
+        assert!(Config::from_iter(std::iter::once("lauterbach-trace32-mcp").chain(args)).is_err());
+    }
+}
+
+#[test]
+fn environment_is_used_only_when_cli_is_absent() {
+    let cli = lauterbach_trace32_mcp::config::Cli::try_parse_from([
+        "lauterbach-trace32-mcp",
+        "--host",
+        "cli-host",
+    ])
+    .unwrap();
+    let env = |name: &str| match name {
+        "T32_HOST" => Some("env-host".to_string()),
+        "T32_PORT" => Some("23000".to_string()),
+        "T32_PROTOCOL" => Some("UDP".to_string()),
+        "T32_TIMEOUT" => Some("7".to_string()),
+        "T32SYS" => Some("/opt/t32".to_string()),
+        "T32_HINTS" => Some("/tmp/hints".to_string()),
+        "T32_CACHE_DIR" => Some("/tmp/cache".to_string()),
+        _ => None,
+    };
+    let c = Config::resolve(cli, env).unwrap();
+    assert_eq!(c.host, "cli-host");
+    assert_eq!(c.port, 23000);
+    assert_eq!(c.protocol, Protocol::Udp);
+    assert_eq!(c.timeout, Duration::from_secs(7));
+    assert_eq!(c.t32_dir.to_string_lossy(), "/opt/t32");
+    assert_eq!(c.hints.unwrap().to_string_lossy(), "/tmp/hints");
+    assert_eq!(c.cache_dir.to_string_lossy(), "/tmp/cache");
+}
+
+#[test]
+fn invalid_environment_values_are_errors() {
+    let cli =
+        lauterbach_trace32_mcp::config::Cli::try_parse_from(["lauterbach-trace32-mcp"]).unwrap();
+    assert!(
+        Config::resolve(cli.clone(), |name| {
+            (name == "T32_PORT").then(|| "nope".to_string())
+        })
+        .is_err()
+    );
+    assert!(
+        Config::resolve(cli, |name| {
+            (name == "T32_PROTOCOL").then(|| "SCTP".to_string())
+        })
+        .is_err()
+    );
+}
+
+#[test]
+fn extreme_timeouts_do_not_panic() {
+    for raw in ["inf", "1e300"] {
+        let c = parse(&["--timeout", raw]);
+        assert_eq!(c.timeout, Duration::from_secs(60));
+    }
+}

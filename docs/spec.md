@@ -1,0 +1,121 @@
+# SPEC — lauterbach-trace32-mcp 架构索引
+
+> 版本：2026-12-05
+>
+> 本文件是**架构索引与测试策略**，不再重复逐工具行为条款。行为契约以
+> [`docs/tool-spec.md`](tool-spec.md)（工具层）与
+> [`docs/protocol-spec.md`](protocol-spec.md)（线协议层）为准；两者均以
+> Lauterbach 官方文档与公开 Remote API 资料为依据。项目采用规范驱动 +
+> 测试驱动开发，流程与提交门槛见 `CLAUDE.md`。
+
+## 1. 目的与权威链
+
+用 Rust 实现 Lauterbach TRACE32 调试器的 MCP 服务器，对外提供 51 个工具与
+2 个 MCP Resources。行为依据按优先级：
+
+1. `docs/tool-spec.md` —— 工具入参、成功结果 JSON、错误语义、固定文本、降级规则；
+2. `docs/protocol-spec.md` —— RCL 线协议字节布局、握手、请求/响应、对象编码；
+3. Lauterbach 官方资料（`api_remote_c.pdf`、`app_remote_control.pdf`、`help.t32`、
+   官方 C API 源码，仅作行为参考）与真实 TRACE32 联调结果。
+
+规范有歧义时，先对照官方资料或真实 T32 行为确认，不得凭猜测实现；无法对齐的
+偏差记录在实现注释与 `docs/provenance.md`。
+
+## 2. 范围
+
+- **51 个 MCP 工具**，声明在 `src/schema/`，实现在 `src/tools/`；
+- **2 个 MCP Resources**：`trace32://docs/<filename>`、`trace32://hints`（`src/mcp/resources.rs`）；
+- **stdio transport** 的 MCP 服务进程；TRACE32 侧经 Remote API（TCP/UDP，默认
+  `localhost:20000`）通信；
+- 唯一 MCP SDK 依赖 `rmcp` 3.12.x；协议层仅用 `tokio` + `std`。
+- `rmcp` 的生产依赖只启用 `transport-io`，dev-dependencies 额外启用 `client`
+  供进程内 MCP 资源测试使用（dev-only 例外，经 Task 15 ledger 裁定批准）。
+
+## 3. 模块布局
+
+| 模块 | 职责 | 关键类型/入口 |
+|---|---|---|
+| `src/main.rs` | CLI 入口：配置解析、stderr 日志、启动并运行 stdio 服务 | `main`, `log_level` |
+| `src/lib.rs` | 库导出，供集成测试访问内部模块 | `config` `wire` `rcl` `model` `error` `util` `schema` `tools` `mcp` |
+| `src/config.rs` | CLI/环境变量优先级、默认值、超时钳制 | `Cli`, `Config`, `Protocol` |
+| `src/wire/` | 无状态线协议编解码 | `Reader`/`Writer`, `Frame`/`FrameDecoder`, `Request`/`Response`, `udp` |
+| `src/rcl/` | 类型化 RCL 客户端与传输 | `Transport`, `RclClient`, `TargetState`, `status_error` |
+| `src/model/` | 与目标状态无关的模型与对象编解码 | `Address`, `Register`, `Breakpoint`, `Symbol`, `decode_eval_result`, SPR 表 |
+| `src/error/` | 错误层级、类别名、状态码映射、建议生成 | `Error`, `ApiFamily`, `ToolErrorPayload` |
+| `src/util/` | 纯函数与本地文件辅助 | `hex_dump`/`parse_int`, `encode_typed`/`decode_typed`, `PdfCache`, `expand_tilde` |
+| `src/schema/` | 51 个工具的 JSON Schema 声明（按类别分文件） | `schema::all()` |
+| `src/tools/` | 工具 handler、参数取值、分派注册表（按类别分文件） | `ToolContext`, `ToolOutput`, `ToolDef`, `registry()` |
+| `src/mcp/` | `ServerHandler`、资源、hints、server instructions | `T32Server`, `serve`, `resources::read`, `instructions` |
+
+依赖方向自下而上：`wire → model/rcl → error/util → schema/tools → mcp → main`。
+`wire` 与 `model` 不依赖活动调试会话；`schema` 只声明形状；`tools` 通过
+`ToolContext` 访问共享连接与配置。
+
+## 4. 运行架构契约
+
+1. **单连接串行**：所有工具调用共享一个
+   `Arc<Mutex<Option<RclClient>>>`；处理器自行加锁，服务器不在等待 handler
+   期间持有锁。一次调用持锁期间串行使用协议流，不并发读写。
+2. **启动不阻塞**：`main` 构建服务器后立即 `serve`；`spawn_autoconnect` 在后台
+   每 5 秒重试首次连接，成功后仅在连接槽仍为空时安装；失败不退出进程。
+   `connect` 工具可显式连接并替换旧会话（新连接成功后才替换）。
+3. **无连接行为**：除 `connect`/`disconnect` 外，任何工具在未连接时返回
+   `RuntimeError` 结构化错误，不 panic；`disconnect` 无连接时也成功，返回
+   `No active connection.`。
+4. **错误契约**：失败调用置 `isError=true`，正文为单个
+   `{"error","message","suggestion"}` JSON；`suggestion` 仅在无建议时省略。
+   类别名（`RuntimeError`、`ValueError`、`MemoryReadAccessError` 等）是冻结的
+   外部契约。
+5. **阻塞操作**：`pdftotext` 在 `spawn_blocking` 中执行，单次提取有 120 秒
+   deadline；PDF 文本缓存以 MD5 校验并在同目录原子替换。
+6. **并发**：每个 MCP 调用由 rmcp 分派到独立 tokio task；共享状态仅经
+   `Arc<Mutex<...>>` 访问。
+
+## 5. 工具与资源的分层
+
+- **schema/声明层**：每个类别模块导出 `tools() -> Vec<Tool>`，`schema::all()`
+  按分派顺序拼接。工具名、参数名、类型、默认值、枚举与必填项由
+  `docs/baseline/contract.json` 冻结，并由契约测试对照。
+- **tools/实现层**：每个 handler 是 `fn(ToolContext, Value) -> ToolFuture`；
+  `registry()` 在首次查找时组装全部分派项。参数经 `Args` 做冻结的类型化取值，
+  不依赖 JSON Schema 校验。
+- **mcp/服务层**：`T32Server` 只负责按名查找 handler、构造 `ToolContext`、
+  把 `ToolOutput::{Text,Json}` 转成 MCP 内容块，并把错误包装成统一 JSON。
+- **资源层**：`trace32://docs/<filename>` 只服务 `<t32_dir>/pdf` 下的普通 PDF，
+  名称校验 + canonicalize 防止目录逃逸；`trace32://hints` 的文件/目录语义见
+  `src/mcp/resources.rs`（目录读取 `AGENTS.md`）。
+
+## 6. 测试策略
+
+纯逻辑一律函数级契约测试，硬件路径不进入默认套件：
+
+| 层次 | 测试文件 |
+|---|---|
+| 线协议 | `tests/wire_cursor.rs`、`tests/wire_frame.rs`、`tests/wire_packet.rs` |
+| 传输 | `tests/transport_loopback.rs`（真实 TCP/UDP 回环套接字） |
+| RCL 客户端 | `tests/rcl_op.rs`、`tests/rcl_loopback.rs` |
+| 模型 | `tests/model_address.rs`、`tests/model_objects.rs`、`tests/model_register.rs`、`tests/model_practice.rs` |
+| 工具函数 | `tests/util_hex.rs`、`tests/util_typed.rs`、`tests/util_pdf.rs` |
+| 错误 | `tests/error_contract.rs` |
+| 冻结契约 | `tests/schema_contract.rs`、`tests/compat_contract.rs` |
+| MCP 表面 | `tests/mcp_contract.rs`、`tests/resources_contract.rs` |
+| 工具 handler | `tests/tools_*.rs`（纯辅助 + 回环/空连接路径） |
+| 进程冒烟 | `tests/smoke.rs`、`tests/smoke_stdio.rs` |
+| 真机联调 | `tests/integration_t32.rs`（`#[ignore]`，需 `T32_INTEGRATION=1`） |
+
+约束：
+
+- 不引入 trait/mock 抽象；回环测试用真实环回套接字完成 RCL 握手并脚本化响应。
+- 依赖真实硬件的路径（硬件握手、`run_until` 轮询、真实寄存器/内存访问）不写
+  自动化测试，需在真实 TRACE32 环境单独联调；`integration_t32` 为可选入口。
+- 审计口径（协议常量、官方错误码、冻结契约文本除外）见
+  `docs/provenance.md`。
+
+## 7. Definition of Done
+
+1. `cargo test` 全绿（含新增测试先红后绿的证据链）；
+2. `cargo clippy --all-targets -- -D warnings` 通过；
+3. `cargo fmt --check` 通过；
+4. 外部契约（工具名/参数/返回形状/固定文本）不回归；
+5. 相似度审计无未允许匹配；
+6. 所有偏差与来源记录在 `docs/provenance.md`。

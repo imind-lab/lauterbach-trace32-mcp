@@ -1,0 +1,549 @@
+//! Register read/write tools.
+//!
+//! The Remote API register object carries no unit, so `read_register`
+//! classifies a register with the official PRACTICE probes in order:
+//! `FPU(<name>)` success means FPU, otherwise `VPU(<name>)` success means VPU,
+//! otherwise CPU. Probe failures are ignored.
+//!
+//! On AArch64 the register window only lists CPU/FPU/VPU registers. When the
+//! object error says `register not found`, `read_register` retries the frozen
+//! `FP` → `X29` alias and the known system registers through the SPR access
+//! class (`d.l`/`d.q(spr:0x…)`); `CurrentEL` returns the frozen conclusion
+//! instead, and every other unknown name keeps the original error.
+//!
+//! Values are decoded as unsigned little-endian integers for CPU/VPU/SPR and
+//! as `f32`/`f64` for FPU (non-finite floats become JSON `null`); FPU widths
+//! other than R32/R64 fall back to the integer view. `write_register` encodes
+//! a JSON number back into 32 or 64 bits and rejects wider registers.
+
+use serde_json::{Map, Number, Value};
+
+use crate::error::{Error, Result};
+use crate::model::{RegisterWidth, normalize_register_name, spr_entry};
+use crate::rcl::RclClient;
+use crate::tools::args::Args;
+use crate::tools::execution::value_text;
+use crate::tools::{ToolContext, ToolDef, ToolFuture, ToolOutput};
+
+/// Upper bound on the number of names enumerated from `Register.LIST`.
+pub const REGISTER_LIST_LIMIT: usize = 4096;
+
+/// Frozen conclusion for the unreadable `CurrentEL` register.
+pub const CURRENT_EL_MESSAGE: &str = "CurrentEL is not exposed by this TRACE32/per through either the register window or the \
+     SPR access class (architecture MRS encoding S3_0_C4_C2_2 = 0x30422). Read ESR_EL1 / \
+     FAR_EL1 / ELR_EL1 / SPSR_EL1, or the CPSR.M field, to determine the exception level.";
+
+/// The unit a register belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RegisterUnit {
+    /// General-purpose CPU register.
+    Cpu,
+    /// Floating-point register.
+    Fpu,
+    /// Vector-processing register.
+    Vpu,
+    /// AArch64 system register read through the SPR access class.
+    Spr,
+}
+
+impl RegisterUnit {
+    /// Frozen result spelling.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            RegisterUnit::Cpu => "CPU",
+            RegisterUnit::Fpu => "FPU",
+            RegisterUnit::Vpu => "VPU",
+            RegisterUnit::Spr => "SPR",
+        }
+    }
+}
+
+/// Classify a register from the two PRACTICE probe outcomes.
+///
+/// `FPU` wins over `VPU`, which wins over the CPU default.
+pub fn unit_from_probes(fpu_ok: bool, vpu_ok: bool) -> RegisterUnit {
+    if fpu_ok {
+        RegisterUnit::Fpu
+    } else if vpu_ok {
+        RegisterUnit::Vpu
+    } else {
+        RegisterUnit::Cpu
+    }
+}
+
+/// Build the official SPR read expression.
+///
+/// Four-byte registers use `d.l`; every other documented width uses `d.q`.
+/// The address is printed as `0x` plus at least five uppercase hex digits.
+pub fn spr_read_expression(address: u32, bytes: usize) -> String {
+    let access = if bytes == 4 { "l" } else { "q" };
+    format!("d.{access}(spr:0x{address:05X})")
+}
+
+/// The frozen `read_register` SPR fallback note.
+pub fn spr_note(expression: &str) -> String {
+    format!(
+        "AArch64 system registers are not in the T32 register window (CPU/FPU/VPU only); \
+         read via the SPR access class: {expression} (SPR address = MRS encoding \
+         op0<<16|op1<<12|CRn<<8|CRm<<4|op2). The SPR read follows PowerView's current core \
+         focus; `core` is echoed only."
+    )
+}
+
+/// The frozen `read_register` `FP` alias note.
+pub fn fp_note(name: &str) -> String {
+    format!(
+        "{name} is the AArch64 alias of X29 (frame pointer) — the same physical register; \
+         the T32 register window only lists X29."
+    )
+}
+
+/// Decode the low 64 bits of a register value as an unsigned little-endian
+/// integer.
+///
+/// R32 uses four bytes and R64 eight; wider registers contribute only their
+/// low 64 bits. A short buffer is zero-padded rather than rejected.
+pub fn decode_integer_value(width: RegisterWidth, bytes: &[u8]) -> u64 {
+    let length = width.byte_len().min(8);
+    let mut buffer = [0u8; 8];
+    let copied = length.min(bytes.len());
+    buffer[..copied].copy_from_slice(&bytes[..copied]);
+    u64::from_le_bytes(buffer)
+}
+
+/// Decode one register value for its unit and width.
+///
+/// CPU/VPU/SPR values are unsigned integers. FPU values are `f32` for R32 and
+/// `f64` for R64; non-finite floats become `null`, and other FPU widths fall
+/// back to the integer value.
+pub fn decode_register_value(unit: RegisterUnit, width: RegisterWidth, bytes: &[u8]) -> Value {
+    match (unit, width) {
+        (RegisterUnit::Fpu, RegisterWidth::R32) => {
+            let mut buffer = [0u8; 4];
+            let copied = buffer.len().min(bytes.len());
+            buffer[..copied].copy_from_slice(&bytes[..copied]);
+            float_value(f64::from(f32::from_le_bytes(buffer)))
+        }
+        (RegisterUnit::Fpu, RegisterWidth::R64) => {
+            let mut buffer = [0u8; 8];
+            let copied = buffer.len().min(bytes.len());
+            buffer[..copied].copy_from_slice(&bytes[..copied]);
+            float_value(f64::from_le_bytes(buffer))
+        }
+        _ => Value::from(decode_integer_value(width, bytes)),
+    }
+}
+
+/// Build the ordinary register result object.
+///
+/// `core` is echoed when present, `name` is inserted only when the target
+/// returned one, `unit` is always present because it comes from the PRACTICE
+/// probes rather than the wire, and the value key is `fvalue` for FPU and
+/// `value` for every other unit.
+pub fn register_object(
+    name: Option<&str>,
+    unit: RegisterUnit,
+    core: Option<i64>,
+    value: Value,
+) -> Value {
+    let mut object = Map::new();
+    if let Some(core) = core {
+        object.insert("core".to_owned(), Value::from(core));
+    }
+    if let Some(name) = name {
+        object.insert("name".to_owned(), Value::String(name.to_owned()));
+    }
+    object.insert("unit".to_owned(), Value::String(unit.as_str().to_owned()));
+    let key = if unit == RegisterUnit::Fpu {
+        "fvalue"
+    } else {
+        "value"
+    };
+    object.insert(key.to_owned(), value);
+    Value::Object(object)
+}
+
+/// Build the `Register.LIST` PRACTICE expression for the next name.
+pub fn register_list_expression(previous: &str) -> String {
+    format!("Register.LIST(\"{previous}\")")
+}
+
+/// Extract a non-empty register name from a `Register.LIST` result.
+pub fn next_register_name(value: &Value) -> Option<String> {
+    value_text(value)
+}
+
+/// Convert the tool's `core` argument into the `CO` tag value.
+///
+/// Negative values mean "no explicit core" and are not sent; the argument is
+/// still echoed by the tool result.
+pub fn send_core(core: Option<i16>) -> Option<u16> {
+    core.filter(|value| *value >= 0).map(|value| value as u16)
+}
+
+/// Choose the `core` value echoed by a register result.
+///
+/// An explicit argument wins; otherwise the core decoded from the register
+/// object is used.
+pub fn core_echo(argument: Option<i16>, object: Option<u16>) -> Option<i64> {
+    argument.map(i64::from).or_else(|| object.map(i64::from))
+}
+
+/// Encode a journal number into the register value bytes and the value echoed
+/// back to the caller.
+///
+/// FPU registers accept any JSON number: R32 narrows to `f32` with the frozen
+/// float range check, R64 stores `f64`. CPU/VPU registers accept integer JSON
+/// numbers only (no integral floats, strings, or booleans) and store their
+/// two's-complement little-endian form within the register width. Widths above
+/// 64 bits are a register error because the Remote API's register object only
+/// supports 32/64-bit writes through this tool.
+pub fn encode_register_value(
+    unit: RegisterUnit,
+    width: RegisterWidth,
+    value: &Value,
+) -> Result<(Vec<u8>, Value)> {
+    if width.byte_len() > 8 {
+        return Err(Error::Register(format!(
+            "register is {} bits wide; only 32-bit and 64-bit registers can be written",
+            width.byte_len() * 8
+        )));
+    }
+
+    match unit {
+        RegisterUnit::Fpu => {
+            let number = json_float(value)?;
+            if width == RegisterWidth::R32 {
+                check_f32_range(number)?;
+                let narrowed = number as f32;
+                let bytes = narrowed.to_le_bytes().to_vec();
+                Ok((bytes, float_value(f64::from(narrowed))))
+            } else {
+                let bytes = number.to_le_bytes().to_vec();
+                Ok((bytes, float_value(number)))
+            }
+        }
+        RegisterUnit::Cpu | RegisterUnit::Vpu | RegisterUnit::Spr => {
+            let number = json_integer(value)
+                .ok_or_else(|| Error::InvalidArgument("expected an integer".to_owned()))?;
+            let raw = (number as u64).to_le_bytes();
+            let bytes = raw[..width.byte_len()].to_vec();
+            let echoed = decode_register_value(unit, width, &bytes);
+            Ok((bytes, echoed))
+        }
+    }
+}
+
+/// Probe the official PRACTICE functions to classify a register.
+///
+/// `FPU(<name>)` is tried first, then `VPU(<name>)`; every probe error is
+/// ignored and a name for which both fail is a CPU register.
+async fn probe_unit(client: &mut RclClient, name: &str) -> RegisterUnit {
+    if client.evaluate(&format!("FPU({name})")).await.is_ok() {
+        return RegisterUnit::Fpu;
+    }
+    let vpu_ok = client.evaluate(&format!("VPU({name})")).await.is_ok();
+    unit_from_probes(false, vpu_ok)
+}
+
+/// Whether a failed register read should trigger the AArch64 fallbacks.
+fn is_register_not_found(error: &Error) -> bool {
+    error
+        .to_string()
+        .to_lowercase()
+        .contains("register not found")
+}
+
+/// Read one register through the ordinary path and the AArch64 fallbacks.
+async fn read_register_object(
+    client: &mut RclClient,
+    name: &str,
+    core: Option<i16>,
+) -> Result<Value> {
+    let selected_core = send_core(core);
+    let register = match client.read_register_on(name, selected_core).await {
+        Ok(register) => register,
+        Err(error) if is_register_not_found(&error) => {
+            return fallback_object(client, name, core, error).await;
+        }
+        Err(error) => return Err(error),
+    };
+
+    let unit = probe_unit(client, name).await;
+    let echoed = core_echo(core, register.core);
+    Ok(register_object(
+        register.name.as_deref(),
+        unit,
+        echoed,
+        decode_register_value(unit, register.width, &register.bytes),
+    ))
+}
+
+/// Resolve `CurrentEL`, a known SPR, or the `FP` alias after a failed read.
+async fn fallback_object(
+    client: &mut RclClient,
+    name: &str,
+    core: Option<i16>,
+    original: Error,
+) -> Result<Value> {
+    if name.trim().eq_ignore_ascii_case("CurrentEL") {
+        return Err(Error::Register(CURRENT_EL_MESSAGE.to_owned()));
+    }
+
+    if let Some((address, bytes)) = spr_entry(name) {
+        let expression = spr_read_expression(address, bytes);
+        return match client.evaluate(&expression).await {
+            Ok(value) => {
+                let mut object = Map::new();
+                if let Some(core) = core.map(i64::from) {
+                    object.insert("core".to_owned(), Value::from(core));
+                }
+                object.insert("name".to_owned(), Value::String(name.to_owned()));
+                object.insert("note".to_owned(), Value::String(spr_note(&expression)));
+                object.insert("spr".to_owned(), Value::String(format!("0x{address:05X}")));
+                object.insert(
+                    "unit".to_owned(),
+                    Value::String(RegisterUnit::Spr.as_str().to_owned()),
+                );
+                object.insert("value".to_owned(), value);
+                object.insert("width".to_owned(), Value::from((bytes * 8) as u64));
+                Ok(Value::Object(object))
+            }
+            Err(inner) => Err(Error::RegisterNotFound(format!(
+                "register '{name}' not found; SPR fallback '{expression}' also failed: {inner}"
+            ))),
+        };
+    }
+
+    if let Some(real) = normalize_register_name(name) {
+        return match client.read_register_on(&real, send_core(core)).await {
+            Ok(register) => {
+                let echoed = core_echo(core, register.core);
+                let mut object = register_object(
+                    Some(name),
+                    RegisterUnit::Cpu,
+                    echoed,
+                    decode_register_value(RegisterUnit::Cpu, register.width, &register.bytes),
+                );
+                if let Value::Object(map) = &mut object {
+                    map.insert("alias_of".to_owned(), Value::String(real.clone()));
+                    map.insert("note".to_owned(), Value::String(fp_note(name)));
+                }
+                Ok(object)
+            }
+            Err(inner) => Err(Error::RegisterNotFound(format!(
+                "register '{name}' not found; alias read '{real}' also failed: {inner}"
+            ))),
+        };
+    }
+
+    Err(original)
+}
+
+/// Read one CPU/FPU/VPU register, with AArch64 alias/SPR fallbacks.
+pub fn read_register(context: ToolContext, arguments: Value) -> ToolFuture {
+    Box::pin(async move {
+        let mut slot = context.client.lock().await;
+        let client = slot.as_mut().ok_or(Error::NotConnected)?;
+
+        let args = Args::new(arguments);
+        let name = args.required_s("read_register", "name")?;
+        let core = args.i64("core").map(|value| value as i16);
+        let object = read_register_object(client, &name, core).await?;
+        Ok(ToolOutput::Json(object))
+    })
+}
+
+/// Enumerate and read registers, optionally filtered by core and unit.
+///
+/// The value helper is shared with `snapshot`, which requests every register
+/// with neither filter; a failed enumeration propagates so the composite tool
+/// can degrade the field to `null`.
+pub(crate) async fn all_registers_value(
+    client: &mut RclClient,
+    core: Option<i16>,
+    unit_filter: Option<RegisterUnit>,
+) -> Result<Value> {
+    let names = enumerate_register_names(client).await?;
+    let mut registers = Vec::new();
+    for name in names {
+        let Ok(object) = read_register_object(client, &name, core).await else {
+            continue;
+        };
+        if let Some(filter) = unit_filter {
+            let matches = object
+                .get("unit")
+                .and_then(Value::as_str)
+                .is_some_and(|unit| unit == filter.as_str());
+            if !matches {
+                continue;
+            }
+        }
+        registers.push(object);
+    }
+    Ok(Value::Array(registers))
+}
+
+/// Enumerate and read registers, optionally filtered by core and unit.
+pub fn read_all_registers(context: ToolContext, arguments: Value) -> ToolFuture {
+    Box::pin(async move {
+        let mut slot = context.client.lock().await;
+        let client = slot.as_mut().ok_or(Error::NotConnected)?;
+
+        let args = Args::new(arguments);
+        let core = args.i64("core").map(|value| value as i16);
+        let unit_filter = match args.s("unit") {
+            Some(raw) => Some(parse_unit(&raw)?),
+            None => None,
+        };
+
+        Ok(ToolOutput::Json(
+            all_registers_value(client, core, unit_filter).await?,
+        ))
+    })
+}
+
+/// Enumerate names through `Register.LIST`, stopping on empty/repeat/limit.
+async fn enumerate_register_names(client: &mut RclClient) -> Result<Vec<String>> {
+    let mut names: Vec<String> = Vec::new();
+    let mut previous = String::new();
+
+    loop {
+        let expression = register_list_expression(&previous);
+        let value = match client.evaluate(&expression).await {
+            Ok(value) => value,
+            Err(error) => {
+                if names.is_empty() {
+                    return Err(as_register_error(error));
+                }
+                break;
+            }
+        };
+        let Some(name) = next_register_name(&value) else {
+            break;
+        };
+        if names.iter().any(|seen| seen == &name) {
+            break;
+        }
+        names.push(name.clone());
+        if names.len() >= REGISTER_LIST_LIMIT {
+            break;
+        }
+        previous = name;
+    }
+
+    Ok(names)
+}
+
+/// Map an enumeration failure onto the register error family.
+fn as_register_error(error: Error) -> Error {
+    match error {
+        Error::Register(_) | Error::RegisterNotFound(_) | Error::RegisterParameter(_) => error,
+        other => Error::Register(other.to_string()),
+    }
+}
+
+/// Parse the optional `unit` filter.
+fn parse_unit(value: &str) -> Result<RegisterUnit> {
+    let trimmed = value.trim();
+    if trimmed.eq_ignore_ascii_case("CPU") {
+        Ok(RegisterUnit::Cpu)
+    } else if trimmed.eq_ignore_ascii_case("FPU") {
+        Ok(RegisterUnit::Fpu)
+    } else if trimmed.eq_ignore_ascii_case("VPU") {
+        Ok(RegisterUnit::Vpu)
+    } else {
+        Err(Error::InvalidArgument(format!(
+            "invalid register unit '{value}' (expected CPU, FPU or VPU)"
+        )))
+    }
+}
+
+/// Write one CPU/FPU/VPU register and return the resulting register object.
+pub fn write_register(context: ToolContext, arguments: Value) -> ToolFuture {
+    Box::pin(async move {
+        let mut slot = context.client.lock().await;
+        let client = slot.as_mut().ok_or(Error::NotConnected)?;
+
+        let args = Args::new(arguments);
+        let name = args.required_s("write_register", "name")?;
+        let value = args
+            .value("value")
+            .cloned()
+            .ok_or_else(|| Error::InvalidArgument("write_register requires 'value'".to_owned()))?;
+        let core = args.i64("core").map(|value| value as i16);
+        let selected_core = send_core(core);
+
+        let register = client.read_register_on(&name, selected_core).await?;
+        let unit = probe_unit(client, &name).await;
+        let (bytes, written) = encode_register_value(unit, register.width, &value)?;
+        client
+            .write_register_on(&name, selected_core, &bytes)
+            .await?;
+
+        let echoed = core_echo(core, register.core);
+        Ok(ToolOutput::Json(register_object(
+            register.name.as_deref(),
+            unit,
+            echoed,
+            written,
+        )))
+    })
+}
+
+/// A JSON number as `f64`, or the frozen `expected a float` error.
+fn json_float(value: &Value) -> Result<f64> {
+    match value {
+        Value::Number(number) => number
+            .as_f64()
+            .ok_or_else(|| Error::InvalidArgument("expected a float".to_owned())),
+        _ => Err(Error::InvalidArgument("expected a float".to_owned())),
+    }
+}
+
+/// A JSON integer as an integer, if possible.
+///
+/// Only integer JSON numbers are accepted: integral floats such as `5.0`,
+/// strings, and booleans are not integers for the register write path.
+fn json_integer(value: &Value) -> Option<i128> {
+    let Value::Number(number) = value else {
+        return None;
+    };
+    number
+        .as_i64()
+        .map(i128::from)
+        .or_else(|| number.as_u64().map(i128::from))
+}
+
+/// The frozen `float` range check shared with the memory type encoder.
+fn check_f32_range(value: f64) -> Result<()> {
+    if value.is_finite() && (value > f64::from(f32::MAX) || value < f64::from(f32::MIN)) {
+        return Err(Error::InvalidArgument(
+            "value out of range for 'float' (±3.4028235e38)".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+/// Render a float as a JSON number, or `null` when JSON cannot carry it.
+fn float_value(value: f64) -> Value {
+    Number::from_f64(value).map_or(Value::Null, Value::Number)
+}
+
+/// The register tools implemented by this module.
+pub fn tools() -> Vec<ToolDef> {
+    vec![
+        ToolDef {
+            name: "read_register",
+            handler: read_register,
+        },
+        ToolDef {
+            name: "read_all_registers",
+            handler: read_all_registers,
+        },
+        ToolDef {
+            name: "write_register",
+            handler: write_register,
+        },
+    ]
+}

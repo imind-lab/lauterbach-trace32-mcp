@@ -1,0 +1,572 @@
+//! Contract tests for the typed error model and the suggestion engine.
+//!
+//! These assertions pin the externally visible error JSON shape
+//! (`{error, message, suggestion}`), the stable category names, the
+//! TRACE32 status-code mapping, and the actionable suggestions produced for
+//! well-known TRACE32 failure messages.
+
+use lauterbach_trace32_mcp::error::{ApiFamily, Error, ToolErrorPayload};
+
+/// Serialize an error exactly the way the MCP layer does.
+fn payload(err: &Error) -> serde_json::Value {
+    serde_json::to_value(ToolErrorPayload::from_error(err)).expect("payload must serialize")
+}
+
+/// The stable category name of the payload.
+fn category(err: &Error) -> String {
+    payload(err)["error"]
+        .as_str()
+        .expect("error must be a string")
+        .to_owned()
+}
+
+/// The human-readable message of the payload.
+fn message(err: &Error) -> String {
+    payload(err)["message"]
+        .as_str()
+        .expect("message must be a string")
+        .to_owned()
+}
+
+/// The suggestion of the payload, if present.
+fn suggestion_opt(err: &Error) -> Option<String> {
+    payload(err)["suggestion"].as_str().map(str::to_owned)
+}
+
+/// The suggestion of the payload (required for most variants).
+fn suggestion(err: &Error) -> String {
+    suggestion_opt(err).expect("suggestion must be a string")
+}
+
+/// Build a command failure carrying `detail` and return its suggestion.
+fn suggestion_for(detail: &str) -> String {
+    suggestion(&Error::Command(detail.to_owned()))
+}
+
+#[test]
+fn not_connected_is_runtime_error_with_frozen_message() {
+    let err = Error::NotConnected;
+    let body = payload(&err);
+
+    assert_eq!(body["error"], "RuntimeError");
+    assert_eq!(
+        body["message"],
+        "Not connected to a TRACE32 debugger. Call the 'connect' tool first."
+    );
+    assert_eq!(body["suggestion"], "Call the 'connect' tool first.");
+}
+
+#[test]
+fn connection_failure_is_api_connection_error() {
+    let err = Error::Connection("peer reset the TCP stream".to_owned());
+    assert_eq!(category(&err), "ApiConnectionError");
+    assert!(message(&err).contains("peer reset the TCP stream"));
+    assert!(suggestion(&err).contains("connect"));
+}
+
+#[test]
+fn invalid_argument_is_value_error() {
+    let err = Error::InvalidArgument("`length` must be greater than zero".to_owned());
+    assert_eq!(category(&err), "ValueError");
+    assert!(message(&err).contains("length"));
+    assert_eq!(suggestion(&err), "Check the tool's input schema and retry.");
+}
+
+#[test]
+fn unknown_status_code_is_api_error() {
+    let err = Error::from_status(ApiFamily::Command, 200, Some("unexpected reply".to_owned()));
+    assert_eq!(category(&err), "ApiError");
+
+    let body = message(&err);
+    assert!(body.contains("200"), "message must name the status: {body}");
+    assert!(
+        body.contains("unexpected reply"),
+        "message must preserve the detail: {body}"
+    );
+}
+
+#[test]
+fn fn_status_maps_to_the_family_category() {
+    // Register: FN1 parameter, FN2/FN4 register, FN3 not-found.
+    assert_eq!(
+        category(&Error::from_status(ApiFamily::Register, 90, None)),
+        "RegisterError"
+    );
+    assert_eq!(
+        category(&Error::from_status(ApiFamily::Register, 91, None)),
+        "RegisterError"
+    );
+    assert_eq!(
+        category(&Error::from_status(ApiFamily::Register, 92, None)),
+        "RegisterError"
+    );
+    assert_eq!(
+        category(&Error::from_status(ApiFamily::Register, 93, None)),
+        "RegisterError"
+    );
+
+    // Breakpoints: all four markers are breakpoint errors, except the
+    // read family's FN4 which has no dedicated mapping.
+    for status in 90..=93u8 {
+        assert_eq!(
+            category(&Error::from_status(
+                ApiFamily::BreakpointWrite,
+                status,
+                None
+            )),
+            "BreakpointError",
+            "status {status}"
+        );
+    }
+    for status in 90..=92u8 {
+        assert_eq!(
+            category(&Error::from_status(ApiFamily::BreakpointRead, status, None)),
+            "BreakpointError",
+            "status {status}"
+        );
+    }
+    assert_eq!(
+        category(&Error::from_status(ApiFamily::BreakpointRead, 93, None)),
+        "ApiError"
+    );
+
+    // Symbols: only FN1 keeps the symbol category; FN2 is reported as a
+    // variable error, FN3/FN4 are generic API errors.
+    assert_eq!(
+        category(&Error::from_status(ApiFamily::Symbol, 90, None)),
+        "SymbolError"
+    );
+    assert_eq!(
+        category(&Error::from_status(ApiFamily::Symbol, 91, None)),
+        "VariableError"
+    );
+    assert_eq!(
+        category(&Error::from_status(ApiFamily::Symbol, 92, None)),
+        "ApiError"
+    );
+
+    // Variables: FN1/FN2 are variable errors; later markers are generic.
+    for status in 90..=91u8 {
+        assert_eq!(
+            category(&Error::from_status(ApiFamily::Variable, status, None)),
+            "VariableError",
+            "status {status}"
+        );
+    }
+    assert_eq!(
+        category(&Error::from_status(ApiFamily::Variable, 92, None)),
+        "ApiError"
+    );
+
+    // Command/function/memory families use only their FN1 marker.
+    assert_eq!(
+        category(&Error::from_status(ApiFamily::Command, 90, None)),
+        "CommandError"
+    );
+    assert_eq!(
+        category(&Error::from_status(ApiFamily::Command, 91, None)),
+        "ApiError"
+    );
+    assert_eq!(
+        category(&Error::from_status(ApiFamily::Function, 90, None)),
+        "FunctionError"
+    );
+    assert_eq!(
+        category(&Error::from_status(ApiFamily::MemoryRead, 90, None)),
+        "MemoryReadAccessError"
+    );
+    assert_eq!(
+        category(&Error::from_status(ApiFamily::MemoryWrite, 90, None)),
+        "MemoryWriteAccessError"
+    );
+
+    // Families without a dedicated error type fall back to `ApiError`.
+    assert_eq!(
+        category(&Error::from_status(ApiFamily::Ping, 93, None)),
+        "ApiError"
+    );
+}
+
+#[test]
+fn standard_status_codes_map_to_sensible_categories() {
+    let running = Error::from_status(ApiFamily::Function, 2, Some("target running".to_owned()));
+    assert_eq!(category(&running), "FunctionError");
+    assert!(message(&running).contains("target running"));
+
+    let failed = Error::from_status(ApiFamily::Function, 113, None);
+    assert_eq!(category(&failed), "FunctionError");
+
+    let not_running = Error::from_status(ApiFamily::Command, 3, None);
+    assert_eq!(category(&not_running), "FunctionError");
+
+    let access_timeout = Error::from_status(ApiFamily::MemoryRead, 6, None);
+    assert_eq!(category(&access_timeout), "MemoryReadAccessError");
+
+    let fatal = Error::from_status(ApiFamily::Ping, 255, None);
+    assert_eq!(category(&fatal), "FunctionError");
+}
+
+#[test]
+fn every_variant_carries_the_frozen_category_name() {
+    let cases: &[(Error, &str)] = &[
+        (Error::NotConnected, "RuntimeError"),
+        (Error::Connection(String::new()), "ApiConnectionError"),
+        (Error::Command(String::new()), "CommandError"),
+        (Error::Function(String::new()), "FunctionError"),
+        (Error::MemoryRead(String::new()), "MemoryReadAccessError"),
+        (Error::MemoryWrite(String::new()), "MemoryWriteAccessError"),
+        (Error::Register(String::new()), "RegisterError"),
+        (Error::RegisterNotFound(String::new()), "RegisterError"),
+        (Error::RegisterParameter(String::new()), "RegisterError"),
+        (Error::Breakpoint(String::new()), "BreakpointError"),
+        (Error::BreakpointAddress(String::new()), "BreakpointError"),
+        (Error::Symbol(String::new()), "SymbolError"),
+        (Error::Variable(String::new()), "VariableError"),
+        (Error::Practice(String::new()), "PracticeError"),
+        (
+            Error::Api {
+                code: 10,
+                detail: None,
+            },
+            "ApiError",
+        ),
+        (Error::Timeout(String::new()), "TimeoutError"),
+        (Error::InvalidArgument(String::new()), "ValueError"),
+        (Error::Desync, "ApiError"),
+        (Error::Unsupported(String::new()), "NotImplementedError"),
+    ];
+
+    for (err, expected) in cases {
+        assert_eq!(&category(err), expected);
+        if matches!(err, Error::Unsupported(_)) {
+            assert!(
+                suggestion_opt(err).is_none(),
+                "Unsupported omits suggestion"
+            );
+        } else {
+            assert!(
+                !suggestion(err).is_empty(),
+                "{expected} must carry a non-empty suggestion"
+            );
+        }
+    }
+}
+
+#[test]
+fn every_variant_carries_the_frozen_message_template() {
+    let cases: &[(Error, &str)] = &[
+        (
+            Error::Connection("socket closed".into()),
+            "TRACE32 connection error: socket closed",
+        ),
+        (
+            Error::Command("unknown command: foo".into()),
+            "unknown command: foo",
+        ),
+        (
+            Error::Function("division by zero".into()),
+            "TRACE32 function evaluation failed: division by zero",
+        ),
+        (
+            Error::MemoryRead("bus error".into()),
+            "TRACE32 memory read failed: bus error",
+        ),
+        (
+            Error::MemoryWrite("protected".into()),
+            "TRACE32 memory write failed: protected",
+        ),
+        (
+            Error::Register("bad value".into()),
+            "TRACE32 register access failed: bad value",
+        ),
+        (
+            Error::RegisterNotFound("ESR_EL1".into()),
+            "Register not found: ESR_EL1",
+        ),
+        (
+            Error::RegisterParameter("wrong width".into()),
+            "Register parameter error: wrong width",
+        ),
+        (
+            Error::Breakpoint("no slot".into()),
+            "TRACE32 breakpoint operation failed: no slot",
+        ),
+        (
+            Error::BreakpointAddress("0x1001".into()),
+            "Breakpoint address error: 0x1001",
+        ),
+        (
+            Error::Symbol("not found".into()),
+            "TRACE32 symbol query failed: not found",
+        ),
+        (
+            Error::Variable("read failed".into()),
+            "TRACE32 variable access failed: read failed",
+        ),
+        (
+            Error::Practice("script error".into()),
+            "TRACE32 PRACTICE error: script error",
+        ),
+        (
+            Error::Api {
+                code: 200,
+                detail: Some("unexpected reply".into()),
+            },
+            "TRACE32 API error 200: unexpected reply",
+        ),
+        (
+            Error::Api {
+                code: 200,
+                detail: None,
+            },
+            "TRACE32 API error 200: ",
+        ),
+        (
+            Error::Timeout("run_until".into()),
+            "TRACE32 operation timed out: run_until",
+        ),
+        (
+            Error::InvalidArgument("length is missing".into()),
+            "Invalid arguments: length is missing",
+        ),
+        (
+            Error::Desync,
+            "TRACE32 messages out of sync, connection broken",
+        ),
+        (Error::Unsupported("not available".into()), "not available"),
+    ];
+
+    for (err, expected) in cases {
+        assert_eq!(&message(err), expected);
+    }
+}
+
+#[test]
+fn base_suggestions_match_the_frozen_texts() {
+    let cases: &[(Error, &str)] = &[
+        (Error::NotConnected, "Call the 'connect' tool first."),
+        (
+            Error::Connection("x".into()),
+            "Connection lost. Try calling 'connect' again.",
+        ),
+        (
+            Error::Command("x".into()),
+            "Check command syntax. Use 'run_command' help for examples.",
+        ),
+        (
+            Error::Function("x".into()),
+            "Function may not exist or target not halted. Halt with 'break_' first.",
+        ),
+        (
+            Error::MemoryRead("x".into()),
+            "Cannot read memory. Halt target with 'break_' and check address/access class.",
+        ),
+        (
+            Error::MemoryWrite("x".into()),
+            "Cannot write memory. Region may be read-only or protected.",
+        ),
+        (
+            Error::Register("x".into()),
+            "Register access failed. Halt target with 'break_' and check register name.",
+        ),
+        (
+            Error::RegisterParameter("x".into()),
+            "Register access failed. Halt target with 'break_' and check register name.",
+        ),
+        (
+            Error::Breakpoint("x".into()),
+            "Breakpoint operation failed. Check address and breakpoint type.",
+        ),
+        (
+            Error::BreakpointAddress("x".into()),
+            "Breakpoint operation failed. Check address and breakpoint type.",
+        ),
+        (
+            Error::Symbol("x".into()),
+            "Symbol not found. Ensure debug symbols are loaded.",
+        ),
+        (
+            Error::Variable("x".into()),
+            "Variable access failed. Ensure debug symbols are loaded and target is halted.",
+        ),
+        (
+            Error::Practice("x".into()),
+            "Check script path and PRACTICE syntax.",
+        ),
+        (
+            Error::Api {
+                code: 200,
+                detail: None,
+            },
+            "Connection state may be stale. Try calling 'ping' or reconnecting.",
+        ),
+        (
+            Error::Desync,
+            "Connection state may be stale. Try calling 'ping' or reconnecting.",
+        ),
+        (
+            Error::Timeout("x".into()),
+            "The operation did not finish in time; check whether the target is halted.",
+        ),
+        (
+            Error::InvalidArgument("x".into()),
+            "Check the tool's input schema and retry.",
+        ),
+    ];
+
+    for (err, expected) in cases {
+        assert_eq!(&suggestion(err), expected);
+    }
+}
+
+#[test]
+fn symbol_not_found_takes_precedence_over_other_patterns() {
+    let hint = suggestion_for("symbol not found: bus error at address SPR:0x1000");
+    assert!(hint.starts_with("Symbol not found."), "hint: {hint}");
+    assert!(hint.contains("Data.LOAD.ELF"), "hint: {hint}");
+}
+
+#[test]
+fn payload_omits_suggestion_when_none() {
+    let body = ToolErrorPayload {
+        error: "ApiError".to_owned(),
+        message: "boom".to_owned(),
+        suggestion: None,
+    };
+    let json = serde_json::to_string(&body).expect("serializes");
+    assert!(
+        !json.contains("suggestion"),
+        "None suggestion must be omitted: {json}"
+    );
+
+    let value = serde_json::to_value(&body).expect("serializes");
+    assert!(
+        value
+            .as_object()
+            .expect("object")
+            .get("suggestion")
+            .is_none()
+    );
+}
+
+#[test]
+fn symbol_not_found_suggestion_is_actionable() {
+    for detail in ["symbol not found", "SYMBOL NOT FOUND: foo"] {
+        let hint = suggestion_for(detail).to_ascii_lowercase();
+        assert!(hint.contains("symbol"), "hint: {hint}");
+        assert!(
+            hint.contains("data.load.elf") || hint.contains("load"),
+            "hint should explain how to load symbols: {hint}"
+        );
+    }
+}
+
+#[test]
+fn spr_bus_error_takes_priority_over_generic_bus_error() {
+    let spr_hint = suggestion_for("bus error at address SPR:0x5f00").to_ascii_lowercase();
+    assert!(
+        spr_hint.contains("spr") || spr_hint.contains("system register"),
+        "SPR-specific advice expected: {spr_hint}"
+    );
+
+    let generic_hint = suggestion_for("bus error at address 0x1000").to_ascii_lowercase();
+    assert!(
+        generic_hint.contains("mapped") || generic_hint.contains("access class"),
+        "generic bus advice expected: {generic_hint}"
+    );
+    assert!(
+        !generic_hint.contains("system register"),
+        "generic bus error must not get SPR advice: {generic_hint}"
+    );
+}
+
+#[test]
+fn wrong_parameter_type_with_address_suggests_access_classes() {
+    let hint =
+        suggestion_for("wrong parameter type: ADDRESS argument expected").to_ascii_lowercase();
+    assert!(hint.contains("p:0x"), "hint: {hint}");
+    assert!(hint.contains("d:0x"), "hint: {hint}");
+    assert!(hint.contains("symbol"), "hint: {hint}");
+    assert!(
+        hint.contains("query_symbol_by_address"),
+        "hint should point at reverse lookup: {hint}"
+    );
+}
+
+#[test]
+fn unknown_register_name_suggestion_mentions_spr_and_alias() {
+    let hint = suggestion_for("unknown register name: ESR_EL1").to_ascii_lowercase();
+    assert!(hint.contains("register"), "hint: {hint}");
+    assert!(
+        hint.contains("spr") || hint.contains("system register"),
+        "hint: {hint}"
+    );
+    assert!(hint.contains("fp") || hint.contains("x29"), "hint: {hint}");
+}
+
+#[test]
+fn register_not_found_suggestion_mentions_spr_fallback() {
+    let hint = suggestion_for("Register not found: CurrentEL").to_ascii_lowercase();
+    assert!(hint.contains("register"), "hint: {hint}");
+    assert!(
+        hint.contains("spr") || hint.contains("system register"),
+        "hint: {hint}"
+    );
+}
+
+#[test]
+fn unknown_command_suggestion_explains_name_error() {
+    let hint = suggestion_for("unknown command: Data.Set").to_ascii_lowercase();
+    assert!(hint.contains("command"), "hint: {hint}");
+    assert!(
+        hint.contains("spelling") || hint.contains("does not exist") || hint.contains("name"),
+        "hint should say the command name is wrong: {hint}"
+    );
+}
+
+#[test]
+fn target_running_suggestion_points_at_break_() {
+    let hint = suggestion_for("target running, command rejected").to_ascii_lowercase();
+    assert!(hint.contains("break_"), "hint: {hint}");
+}
+
+#[test]
+fn missing_breakpoint_suggestion_points_at_listing() {
+    let hint = suggestion_for("no breakpoint exists at 0x1000").to_ascii_lowercase();
+    assert!(hint.contains("list_breakpoints"), "hint: {hint}");
+}
+
+#[test]
+fn breakpoint_still_listed_suggestion_asks_for_recheck() {
+    let hint = suggestion_for("breakpoint still listed after delete").to_ascii_lowercase();
+    assert!(hint.contains("delete_breakpoint"), "hint: {hint}");
+    assert!(
+        hint.contains("retry") || hint.contains("again"),
+        "hint should ask for a retry: {hint}"
+    );
+    // A message without the word `breakpoint` must not match this rule.
+    let generic = suggestion_for("the file is still listed").to_ascii_lowercase();
+    assert!(!generic.contains("delete_breakpoint"), "hint: {generic}");
+}
+
+#[test]
+fn suggestions_never_panic_on_arbitrary_input() {
+    let long = "a".repeat(10_000);
+    let inputs = [
+        "",
+        " ",
+        "\0",
+        "bus error at address SPR:",
+        "bus error at address",
+        "wrong parameter type address symbol not found unknown command",
+        "寄存器不存在 🚀 emoji",
+        long.as_str(),
+        "symbol not found\u{0}still listed",
+    ];
+    for input in inputs {
+        let body = payload(&Error::Command(input.to_owned()));
+        assert!(body["error"].is_string());
+        assert!(body["message"].is_string());
+        assert!(body["suggestion"].is_string());
+    }
+}

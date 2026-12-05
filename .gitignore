@@ -1,0 +1,6 @@
+/target
+.superpowers/
+
+# Python audit tool cache
+__pycache__/
+*.pyc

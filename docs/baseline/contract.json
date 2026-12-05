@@ -1,0 +1,937 @@
+{
+  "tool_count": 51,
+  "tools": [
+    {
+      "additional_properties": null,
+      "arguments": [
+        {
+          "name": "depth",
+          "required": false,
+          "schema": {
+            "default": 20,
+            "type": "integer"
+          }
+        }
+      ],
+      "input_schema_type": "object",
+      "name": "backtrace"
+    },
+    {
+      "additional_properties": null,
+      "arguments": [],
+      "input_schema_type": "object",
+      "name": "break_"
+    },
+    {
+      "additional_properties": null,
+      "arguments": [
+        {
+          "name": "node",
+          "required": false,
+          "schema": {
+            "default": "localhost",
+            "type": "string"
+          }
+        },
+        {
+          "name": "port",
+          "required": false,
+          "schema": {
+            "default": 20000,
+            "type": "integer"
+          }
+        },
+        {
+          "name": "protocol",
+          "required": false,
+          "schema": {
+            "default": "TCP",
+            "enum": [
+              "TCP",
+              "UDP"
+            ],
+            "type": "string"
+          }
+        },
+        {
+          "name": "timeout",
+          "required": false,
+          "schema": {
+            "default": 60.0,
+            "type": "number"
+          }
+        }
+      ],
+      "input_schema_type": "object",
+      "name": "connect"
+    },
+    {
+      "additional_properties": null,
+      "arguments": [
+        {
+          "name": "address",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "input_schema_type": "object",
+      "name": "delete_breakpoint"
+    },
+    {
+      "additional_properties": null,
+      "arguments": [
+        {
+          "name": "address",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "count",
+          "required": false,
+          "schema": {
+            "default": 10,
+            "type": "integer"
+          }
+        }
+      ],
+      "input_schema_type": "object",
+      "name": "disassemble"
+    },
+    {
+      "additional_properties": null,
+      "arguments": [],
+      "input_schema_type": "object",
+      "name": "disconnect"
+    },
+    {
+      "additional_properties": null,
+      "arguments": [
+        {
+          "name": "address",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "length",
+          "required": false,
+          "schema": {
+            "default": 256,
+            "type": "integer"
+          }
+        }
+      ],
+      "input_schema_type": "object",
+      "name": "dump_memory_formatted"
+    },
+    {
+      "additional_properties": null,
+      "arguments": [
+        {
+          "name": "expression",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "format",
+          "required": false,
+          "schema": {
+            "default": "decimal",
+            "enum": [
+              "decimal",
+              "hex",
+              "string"
+            ],
+            "type": "string"
+          }
+        }
+      ],
+      "input_schema_type": "object",
+      "name": "evaluate_expression"
+    },
+    {
+      "additional_properties": null,
+      "arguments": [
+        {
+          "name": "function",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "input_schema_type": "object",
+      "name": "evaluate_function"
+    },
+    {
+      "additional_properties": null,
+      "arguments": [
+        {
+          "name": "core",
+          "required": false,
+          "schema": {
+            "type": "integer"
+          }
+        }
+      ],
+      "input_schema_type": "object",
+      "name": "get_context"
+    },
+    {
+      "additional_properties": null,
+      "arguments": [],
+      "input_schema_type": "object",
+      "name": "get_message"
+    },
+    {
+      "additional_properties": null,
+      "arguments": [
+        {
+          "name": "name",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "input_schema_type": "object",
+      "name": "get_practice_macro"
+    },
+    {
+      "additional_properties": null,
+      "arguments": [
+        {
+          "name": "address",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "input_schema_type": "object",
+      "name": "get_source_location"
+    },
+    {
+      "additional_properties": null,
+      "arguments": [],
+      "input_schema_type": "object",
+      "name": "get_state"
+    },
+    {
+      "additional_properties": null,
+      "arguments": [],
+      "input_schema_type": "object",
+      "name": "get_system_info"
+    },
+    {
+      "additional_properties": null,
+      "arguments": [],
+      "input_schema_type": "object",
+      "name": "go"
+    },
+    {
+      "additional_properties": null,
+      "arguments": [],
+      "input_schema_type": "object",
+      "name": "go_return"
+    },
+    {
+      "additional_properties": null,
+      "arguments": [],
+      "input_schema_type": "object",
+      "name": "go_up"
+    },
+    {
+      "additional_properties": null,
+      "arguments": [],
+      "input_schema_type": "object",
+      "name": "list_breakpoints"
+    },
+    {
+      "additional_properties": null,
+      "arguments": [
+        {
+          "name": "filter",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "limit",
+          "required": false,
+          "schema": {
+            "default": 100,
+            "type": "integer"
+          }
+        }
+      ],
+      "input_schema_type": "object",
+      "name": "list_functions"
+    },
+    {
+      "additional_properties": null,
+      "arguments": [
+        {
+          "name": "filter",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "limit",
+          "required": false,
+          "schema": {
+            "default": 100,
+            "type": "integer"
+          }
+        }
+      ],
+      "input_schema_type": "object",
+      "name": "list_global_variables"
+    },
+    {
+      "additional_properties": null,
+      "arguments": [
+        {
+          "name": "filter",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "input_schema_type": "object",
+      "name": "list_per_files"
+    },
+    {
+      "additional_properties": null,
+      "arguments": [
+        {
+          "name": "category",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "input_schema_type": "object",
+      "name": "list_trace32_docs"
+    },
+    {
+      "additional_properties": null,
+      "arguments": [
+        {
+          "name": "file_path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "input_schema_type": "object",
+      "name": "load_per_file"
+    },
+    {
+      "additional_properties": null,
+      "arguments": [
+        {
+          "name": "access_width",
+          "required": false,
+          "schema": {
+            "default": "long",
+            "enum": [
+              "byte",
+              "word",
+              "long"
+            ],
+            "type": "string"
+          }
+        },
+        {
+          "name": "address",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "input_schema_type": "object",
+      "name": "per_read_register"
+    },
+    {
+      "additional_properties": null,
+      "arguments": [],
+      "input_schema_type": "object",
+      "name": "ping"
+    },
+    {
+      "additional_properties": null,
+      "arguments": [
+        {
+          "name": "address",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "input_schema_type": "object",
+      "name": "query_symbol_by_address"
+    },
+    {
+      "additional_properties": null,
+      "arguments": [
+        {
+          "name": "name",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "input_schema_type": "object",
+      "name": "query_symbol_by_name"
+    },
+    {
+      "additional_properties": null,
+      "arguments": [
+        {
+          "name": "core",
+          "required": false,
+          "schema": {
+            "type": "integer"
+          }
+        },
+        {
+          "name": "unit",
+          "required": false,
+          "schema": {
+            "enum": [
+              "CPU",
+              "FPU",
+              "VPU"
+            ],
+            "type": "string"
+          }
+        }
+      ],
+      "input_schema_type": "object",
+      "name": "read_all_registers"
+    },
+    {
+      "additional_properties": null,
+      "arguments": [
+        {
+          "name": "address",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "length",
+          "required": true,
+          "schema": {
+            "type": "integer"
+          }
+        }
+      ],
+      "input_schema_type": "object",
+      "name": "read_memory"
+    },
+    {
+      "additional_properties": null,
+      "arguments": [
+        {
+          "name": "address",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "byteorder",
+          "required": false,
+          "schema": {
+            "default": "little",
+            "enum": [
+              "little",
+              "big"
+            ],
+            "type": "string"
+          }
+        },
+        {
+          "name": "type",
+          "required": true,
+          "schema": {
+            "enum": [
+              "int8",
+              "uint8",
+              "int16",
+              "uint16",
+              "int32",
+              "uint32",
+              "int64",
+              "uint64",
+              "float",
+              "double"
+            ],
+            "type": "string"
+          }
+        }
+      ],
+      "input_schema_type": "object",
+      "name": "read_memory_typed"
+    },
+    {
+      "additional_properties": null,
+      "arguments": [
+        {
+          "name": "core",
+          "required": false,
+          "schema": {
+            "type": "integer"
+          }
+        },
+        {
+          "name": "name",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "input_schema_type": "object",
+      "name": "read_register"
+    },
+    {
+      "additional_properties": null,
+      "arguments": [
+        {
+          "name": "address",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "max_length",
+          "required": false,
+          "schema": {
+            "default": 256,
+            "type": "integer"
+          }
+        }
+      ],
+      "input_schema_type": "object",
+      "name": "read_string"
+    },
+    {
+      "additional_properties": null,
+      "arguments": [
+        {
+          "name": "name",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "input_schema_type": "object",
+      "name": "read_variable"
+    },
+    {
+      "additional_properties": null,
+      "arguments": [
+        {
+          "name": "command",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "input_schema_type": "object",
+      "name": "run_command"
+    },
+    {
+      "additional_properties": null,
+      "arguments": [
+        {
+          "name": "script_path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "timeout",
+          "required": false,
+          "schema": {
+            "type": "number"
+          }
+        }
+      ],
+      "input_schema_type": "object",
+      "name": "run_practice_script"
+    },
+    {
+      "additional_properties": null,
+      "arguments": [
+        {
+          "name": "target",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "timeout",
+          "required": false,
+          "schema": {
+            "default": 10.0,
+            "type": "number"
+          }
+        }
+      ],
+      "input_schema_type": "object",
+      "name": "run_until"
+    },
+    {
+      "additional_properties": null,
+      "arguments": [
+        {
+          "name": "end_address",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "pattern",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "start_address",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "input_schema_type": "object",
+      "name": "search_memory"
+    },
+    {
+      "additional_properties": null,
+      "arguments": [
+        {
+          "name": "query",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "input_schema_type": "object",
+      "name": "search_trace32_docs"
+    },
+    {
+      "additional_properties": null,
+      "arguments": [
+        {
+          "name": "address",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "core",
+          "required": false,
+          "schema": {
+            "type": "integer"
+          }
+        },
+        {
+          "name": "enabled",
+          "required": false,
+          "schema": {
+            "default": true,
+            "type": "boolean"
+          }
+        },
+        {
+          "name": "impl",
+          "required": false,
+          "schema": {
+            "default": "AUTO",
+            "enum": [
+              "AUTO",
+              "SOFT",
+              "ONCHIP",
+              "HARD",
+              "MARK"
+            ],
+            "type": "string"
+          }
+        },
+        {
+          "name": "size",
+          "required": false,
+          "schema": {
+            "type": "integer"
+          }
+        },
+        {
+          "name": "type",
+          "required": false,
+          "schema": {
+            "default": "PROGRAM",
+            "enum": [
+              "PROGRAM",
+              "READ",
+              "WRITE",
+              "RW"
+            ],
+            "type": "string"
+          }
+        }
+      ],
+      "input_schema_type": "object",
+      "name": "set_breakpoint"
+    },
+    {
+      "additional_properties": null,
+      "arguments": [
+        {
+          "name": "impl",
+          "required": false,
+          "schema": {
+            "default": "AUTO",
+            "enum": [
+              "AUTO",
+              "SOFT",
+              "ONCHIP",
+              "HARD",
+              "MARK"
+            ],
+            "type": "string"
+          }
+        },
+        {
+          "name": "symbol",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "type",
+          "required": false,
+          "schema": {
+            "default": "PROGRAM",
+            "enum": [
+              "PROGRAM",
+              "READ",
+              "WRITE",
+              "RW"
+            ],
+            "type": "string"
+          }
+        }
+      ],
+      "input_schema_type": "object",
+      "name": "set_breakpoint_at_symbol"
+    },
+    {
+      "additional_properties": null,
+      "arguments": [
+        {
+          "name": "name",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "value",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "input_schema_type": "object",
+      "name": "set_practice_macro"
+    },
+    {
+      "additional_properties": null,
+      "arguments": [
+        {
+          "name": "include_registers",
+          "required": false,
+          "schema": {
+            "default": false,
+            "type": "boolean"
+          }
+        }
+      ],
+      "input_schema_type": "object",
+      "name": "snapshot"
+    },
+    {
+      "additional_properties": null,
+      "arguments": [],
+      "input_schema_type": "object",
+      "name": "step"
+    },
+    {
+      "additional_properties": null,
+      "arguments": [],
+      "input_schema_type": "object",
+      "name": "step_asm"
+    },
+    {
+      "additional_properties": null,
+      "arguments": [],
+      "input_schema_type": "object",
+      "name": "step_hll"
+    },
+    {
+      "additional_properties": null,
+      "arguments": [],
+      "input_schema_type": "object",
+      "name": "step_over"
+    },
+    {
+      "additional_properties": null,
+      "arguments": [
+        {
+          "name": "address",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "data",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "input_schema_type": "object",
+      "name": "write_memory"
+    },
+    {
+      "additional_properties": null,
+      "arguments": [
+        {
+          "name": "address",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "byteorder",
+          "required": false,
+          "schema": {
+            "default": "little",
+            "enum": [
+              "little",
+              "big"
+            ],
+            "type": "string"
+          }
+        },
+        {
+          "name": "type",
+          "required": true,
+          "schema": {
+            "enum": [
+              "int8",
+              "uint8",
+              "int16",
+              "uint16",
+              "int32",
+              "uint32",
+              "int64",
+              "uint64",
+              "float",
+              "double"
+            ],
+            "type": "string"
+          }
+        },
+        {
+          "name": "value",
+          "required": true,
+          "schema": {}
+        }
+      ],
+      "input_schema_type": "object",
+      "name": "write_memory_typed"
+    },
+    {
+      "additional_properties": null,
+      "arguments": [
+        {
+          "name": "core",
+          "required": false,
+          "schema": {
+            "type": "integer"
+          }
+        },
+        {
+          "name": "name",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "value",
+          "required": true,
+          "schema": {}
+        }
+      ],
+      "input_schema_type": "object",
+      "name": "write_register"
+    },
+    {
+      "additional_properties": null,
+      "arguments": [
+        {
+          "name": "name",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "value",
+          "required": true,
+          "schema": {}
+        }
+      ],
+      "input_schema_type": "object",
+      "name": "write_variable"
+    }
+  ]
+}

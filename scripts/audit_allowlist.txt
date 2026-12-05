@@ -1,0 +1,33 @@
+# Similarity-audit allowlist.
+#
+# Only official identifiers, protocol constants, frozen stable texts, and
+# standard Rust/library names belong here. Ordinary functions, comments, and
+# prose must not be added. Each entry is matched as a lowercase substring of
+# the normalized matched excerpt.
+
+# Fixed compatibility texts.
+Connected to TRACE32 debugger.
+Disconnected from TRACE32 debugger.
+No active connection.
+
+# Official Remote API identifiers and protocol labels.
+RAPI_CMD_
+RAPI_DSCMD_
+T32_ERR_
+T32_MEMORY_
+T32_REGTYPE_
+tcp2_
+maxpacketsize
+t32_addrtype_
+
+# Frozen tool-contract data. Tool names, argument enum values, dtype names,
+# and fixed examples/error text are part of the externally frozen surface and
+# are necessarily identical in any compatible implementation; they are not
+# implementation prose or expression.
+" int8 " , " uint8 " , " int16 "
+int8 uint8 int16 uint16 int32 uint32 int64 uint64
+" cpu " , " fpu " , " vpu "
+" auto " , " soft " , " onchip "
+" program " , " read " , " write "
+e g 0 x20000000 or d 0 x1000
+go break_ step step_asm step_hll step_over go_up go_return

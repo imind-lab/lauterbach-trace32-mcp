@@ -1,0 +1,29 @@
+{
+  "disconnect": {
+    "content": [
+      {
+        "type": "text",
+        "text": "No active connection."
+      }
+    ],
+    "isError": false
+  },
+  "ping": {
+    "content": [
+      {
+        "type": "text",
+        "text": "{\"error\":\"RuntimeError\",\"message\":\"Not connected to a TRACE32 debugger. Call the 'connect' tool first.\",\"suggestion\":\"Call the 'connect' tool first.\"}"
+      }
+    ],
+    "isError": true
+  },
+  "connect": {
+    "content": [
+      {
+        "type": "text",
+        "text": "{\"error\":\"ApiConnectionError\",\"message\":\"TRACE32 connection error: connect failed: Connection refused (os error 61)\",\"suggestion\":\"Connection lost. Try calling 'connect' again.\"}"
+      }
+    ],
+    "isError": true
+  }
+}

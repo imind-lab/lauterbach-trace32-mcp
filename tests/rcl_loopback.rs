@@ -1,0 +1,1025 @@
+//! Loopback contract tests for [`lauterbach_trace32_mcp::rcl::RclClient`].
+//!
+//! Every test uses a real loopback TCP socket. The mock server performs the
+//! same wire handshake TRACE32 performs and then scripts the RCL request
+//! frames and responses the test needs. No hardware is involved.
+
+use std::time::Duration;
+
+use lauterbach_trace32_mcp::config::Protocol;
+use lauterbach_trace32_mcp::error::Error;
+use lauterbach_trace32_mcp::model::{
+    Address, Breakpoint, BreakpointImpl, BreakpointKind, RegisterWidth,
+};
+use lauterbach_trace32_mcp::rcl::RclClient;
+use lauterbach_trace32_mcp::wire::{Frame, FrameBody, Writer};
+use serde_json::json;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+
+const CLIENT_TCP_VERSION: u32 = 0x0100_0000;
+const CLIENT_RCL_VERSION: u32 = 0x0100_0000;
+const INTF_RCL: u16 = 0x0001;
+
+fn frame(body: FrameBody, data: Vec<u8>) -> Vec<u8> {
+    Frame { body, data }.encode().unwrap()
+}
+
+fn response_frame(id: u8, status: u8, payload: &[u8]) -> Vec<u8> {
+    let mut data = vec![status, id];
+    data.extend_from_slice(payload);
+    frame(FrameBody::Response, data)
+}
+
+fn server_info_frame() -> Vec<u8> {
+    let mut data = Vec::with_capacity(12);
+    data.extend_from_slice(&CLIENT_TCP_VERSION.to_le_bytes());
+    data.extend_from_slice(&INTF_RCL.to_le_bytes());
+    data.extend_from_slice(&0u16.to_le_bytes());
+    data.extend_from_slice(&CLIENT_RCL_VERSION.to_le_bytes());
+    frame(FrameBody::Other(0x0002), data)
+}
+
+/// Reads one TCP frame from the server side and returns `(message_type, body)`.
+async fn read_tcp_frame(stream: &mut TcpStream) -> (u32, Vec<u8>) {
+    let mut header = [0u8; 8];
+    stream.read_exact(&mut header).await.unwrap();
+    let length = u32::from_le_bytes(header[0..4].try_into().unwrap()) as usize;
+    let message_type = u32::from_le_bytes(header[4..8].try_into().unwrap());
+
+    let mut data = vec![0u8; length];
+    stream.read_exact(&mut data).await.unwrap();
+    let padded = (8 + length + 7) & !7;
+    let padding = padded - 8 - length;
+    if padding > 0 {
+        let mut pad = vec![0u8; padding];
+        stream.read_exact(&mut pad).await.unwrap();
+    }
+    (message_type, data)
+}
+
+/// Performs the server half of the TCP handshake, asserting the client-info
+/// layout on the way.
+async fn tcp_handshake(stream: &mut TcpStream) {
+    let (message_type, body) = read_tcp_frame(stream).await;
+    assert_eq!(message_type, 0x0001, "client-info frame type");
+    assert_eq!(body.len(), 32, "client-info payload is fixed at 32 bytes");
+    assert_eq!(&body[0..4], &CLIENT_TCP_VERSION.to_le_bytes());
+    assert_eq!(&body[4..6], &INTF_RCL.to_le_bytes());
+    assert_eq!(&body[8..12], &CLIENT_RCL_VERSION.to_le_bytes());
+
+    stream.write_all(&server_info_frame()).await.unwrap();
+}
+
+async fn bind_tcp() -> (TcpListener, u16) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    (listener, port)
+}
+
+async fn connect_client(port: u16) -> RclClient {
+    RclClient::connect("127.0.0.1", port, Protocol::Tcp, Duration::from_secs(2))
+        .await
+        .unwrap()
+}
+
+fn address(access: Option<&str>, value: u64) -> Address {
+    Address {
+        access: access.map(str::to_owned),
+        machine: None,
+        space: None,
+        value,
+    }
+}
+
+fn memory_request_body(id: u8, command: u8, address: u32, access: u8, size: u16) -> Vec<u8> {
+    let mut body = Vec::with_capacity(12);
+    body.extend_from_slice(&[0x0a, 0x74, command, id]);
+    body.extend_from_slice(&address.to_le_bytes());
+    body.push(access);
+    body.push(0x00);
+    body.extend_from_slice(&size.to_le_bytes());
+    body
+}
+
+/// Hand-written compact request for `0x72/0x04` and `0x72/0x05`:
+/// `[len][72][option][id][BufferSize:u32 = 2048][text][NUL][pad]`.
+fn text_request_body(id: u8, option: u8, text: &str) -> Vec<u8> {
+    let payload_len = 4 + text.len() + 1;
+    let length = u8::try_from(payload_len + 2).unwrap();
+    let mut body = vec![length, 0x72, option, id];
+    body.extend_from_slice(&2048u32.to_le_bytes());
+    body.extend_from_slice(text.as_bytes());
+    body.push(0);
+    if body.len() % 2 == 1 {
+        body.push(0);
+    }
+    body
+}
+
+/// Hand-written `0x04`/`0x05` response payload:
+/// `[result_type or unused:u32][text length:u32][text]`.
+fn function_payload(result_type: u32, text: &str) -> Vec<u8> {
+    let mut payload = Vec::with_capacity(8 + text.len());
+    payload.extend_from_slice(&result_type.to_le_bytes());
+    payload.extend_from_slice(&(text.len() as u32).to_le_bytes());
+    payload.extend_from_slice(text.as_bytes());
+    payload
+}
+
+/// The exact `Breakpoint::encode` block for the default delete breakpoint:
+/// A64 address 0x1000, PROGRAM/AUTO, size absent, action 0, enabled.
+fn default_breakpoint_block() -> Vec<u8> {
+    vec![
+        0x68, 0x68, 0x32, 0x00, // "hh" + offset of the final "XX" (50)
+        0x41, 0x44, // "AD"
+        0x03, 0x00, // A64
+        0x00, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // 0x1000
+        0x58, 0x58, // address block "XX"
+        0x53, 0x5a, // "SZ"
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // size absent -> 0
+        0x54, 0x59, // "TY"
+        0x01, 0x00, 0x00, 0x00, // PROGRAM
+        0x49, 0x4d, // "IM"
+        0x00, 0x00, 0x00, 0x00, // AUTO
+        0x43, 0x41, // "CA"
+        0x00, 0x00, 0x00, 0x00, // action 0
+        0x45, 0x4e, // "EN"
+        0x01, 0x00, // enabled
+        0x58, 0x58, // "XX"
+    ]
+}
+
+/// Hand-written request for `0x74/0x45`: `[msgsize][74][45][id][set][00][block]`.
+fn breakpoint_request_body(id: u8, set: u8) -> Vec<u8> {
+    let block = default_breakpoint_block();
+    let total = 4 + 2 + block.len();
+    let mut body = vec![u8::try_from(total).unwrap(), 0x74, 0x45, id, set, 0x00];
+    body.extend_from_slice(&block);
+    if body.len() % 2 == 1 {
+        body.push(0);
+    }
+    body
+}
+
+/// Hand-written 13-byte breakpoint-list record.
+fn breakpoint_record(address: u32, enabled: bool, kind: u32, aux: u32) -> Vec<u8> {
+    let mut record = Vec::with_capacity(13);
+    record.extend_from_slice(&address.to_le_bytes());
+    record.push(u8::from(enabled));
+    record.extend_from_slice(&kind.to_le_bytes());
+    record.extend_from_slice(&aux.to_le_bytes());
+    record
+}
+
+fn register_read_request_body(id: u8, width_type: u16) -> Vec<u8> {
+    // Hand-written R32/R64 parameter block for the name "R0":
+    // [type][NM][len 4]["R0\0\0"][XX], then the whole-message length byte.
+    let mut body = vec![0x10, 0x74, 0x25, id];
+    body.extend_from_slice(&width_type.to_le_bytes());
+    body.extend_from_slice(&[0x4e, 0x4d, 0x04, 0x00]);
+    body.extend_from_slice(b"R0\0\0");
+    body.extend_from_slice(&[0x58, 0x58]);
+    body
+}
+
+#[tokio::test]
+async fn ping_round_trips_over_a_real_tcp_connection_and_disconnect_is_idempotent() {
+    let (listener, port) = bind_tcp().await;
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        tcp_handshake(&mut stream).await;
+
+        let (message_type, body) = read_tcp_frame(&mut stream).await;
+        assert_eq!(message_type, 0x0010, "RCL request frame");
+        assert_eq!(body, vec![0x02, 0x73, 0x00, 0x01], "first request id is 1");
+        stream
+            .write_all(&response_frame(0x01, 0, &[]))
+            .await
+            .unwrap();
+        stream.shutdown().await.ok();
+    });
+
+    let mut client = connect_client(port).await;
+    client.ping().await.unwrap();
+    client.disconnect().await.unwrap();
+    client.disconnect().await.unwrap();
+    let error = client.ping().await.unwrap_err();
+    assert!(matches!(error, Error::Connection(_)));
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn read_memory_splits_at_2048_bytes_and_advances_the_address() {
+    let total = 2048u32 * 2 + 100;
+    let (listener, port) = bind_tcp().await;
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        tcp_handshake(&mut stream).await;
+
+        let sizes = [2048u16, 2048, 100];
+        for (index, size) in sizes.into_iter().enumerate() {
+            let id = (index + 1) as u8;
+            let (message_type, body) = read_tcp_frame(&mut stream).await;
+            assert_eq!(message_type, 0x0010);
+            assert_eq!(body.len(), 12, "ReadMemory request is 12 bytes");
+            let expected_address = 0x1000 + index as u32 * 2048;
+            assert_eq!(
+                body,
+                memory_request_body(id, 0x30, expected_address, 0x00, size),
+                "chunk {index}"
+            );
+            let payload = vec![(index + 1) as u8; usize::from(size)];
+            stream
+                .write_all(&response_frame(id, 0, &payload))
+                .await
+                .unwrap();
+        }
+        stream.shutdown().await.ok();
+    });
+
+    let mut client = connect_client(port).await;
+    let data = client
+        .read_memory(&address(Some("D"), 0x1000), total)
+        .await
+        .unwrap();
+    assert_eq!(data.len(), total as usize);
+    assert!(data[..2048].iter().all(|byte| *byte == 1));
+    assert!(data[2048..4096].iter().all(|byte| *byte == 2));
+    assert!(data[4096..].iter().all(|byte| *byte == 3));
+
+    client.disconnect().await.unwrap();
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn read_memory_stops_after_a_short_response_without_erroring() {
+    let (listener, port) = bind_tcp().await;
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        tcp_handshake(&mut stream).await;
+
+        let (_, body) = read_tcp_frame(&mut stream).await;
+        assert_eq!(body, memory_request_body(1, 0x30, 0x2000, 0x00, 16));
+
+        // Only three bytes arrive although sixteen were requested.
+        stream
+            .write_all(&response_frame(1, 0, &[0xaa, 0xbb, 0xcc]))
+            .await
+            .unwrap();
+        stream.shutdown().await.ok();
+    });
+
+    let mut client = connect_client(port).await;
+    let data = client
+        .read_memory(&address(None, 0x2000), 16)
+        .await
+        .unwrap();
+    assert_eq!(data, vec![0xaa, 0xbb, 0xcc]);
+
+    client.disconnect().await.unwrap();
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn memory_access_p_maps_to_one_and_invalid_arguments_send_nothing() {
+    let (listener, port) = bind_tcp().await;
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        tcp_handshake(&mut stream).await;
+
+        let (_, body) = read_tcp_frame(&mut stream).await;
+        assert_eq!(
+            body,
+            memory_request_body(1, 0x30, 0x1000, 0x01, 4),
+            "P: access class is 1"
+        );
+        stream
+            .write_all(&response_frame(1, 0, &[0x11, 0x22, 0x33, 0x44]))
+            .await
+            .unwrap();
+
+        // The invalid access class and the out-of-range address must not send
+        // anything; disconnect closes the socket instead.
+        let mut buffer = [0u8; 8];
+        assert_eq!(stream.read(&mut buffer).await.unwrap(), 0);
+    });
+
+    let mut client = connect_client(port).await;
+    let data = client
+        .read_memory(&address(Some("P"), 0x1000), 4)
+        .await
+        .unwrap();
+    assert_eq!(data, vec![0x11, 0x22, 0x33, 0x44]);
+
+    let error = client
+        .read_memory(&address(Some("X"), 0x1000), 4)
+        .await
+        .unwrap_err();
+    assert!(matches!(error, Error::InvalidArgument(_)));
+
+    let error = client
+        .read_memory(&address(None, u64::from(u32::MAX) + 1), 4)
+        .await
+        .unwrap_err();
+    assert!(matches!(error, Error::InvalidArgument(_)));
+
+    let error = client
+        .write_memory(&address(None, u64::from(u32::MAX) + 1), &[0xaa])
+        .await
+        .unwrap_err();
+    assert!(matches!(error, Error::InvalidArgument(_)));
+
+    client.disconnect().await.unwrap();
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn status_two_and_status_113_map_to_function_errors() {
+    let (listener, port) = bind_tcp().await;
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        tcp_handshake(&mut stream).await;
+
+        let (_, body) = read_tcp_frame(&mut stream).await;
+        assert_eq!(body, vec![0x02, 0x74, 0x10, 0x01]);
+        stream
+            .write_all(&response_frame(1, 2, b"target is running\0"))
+            .await
+            .unwrap();
+
+        let (_, body) = read_tcp_frame(&mut stream).await;
+        assert_eq!(body, vec![0x02, 0x73, 0x00, 0x02]);
+        stream
+            .write_all(&response_frame(2, 113, b"operation failed\0"))
+            .await
+            .unwrap();
+        stream.shutdown().await.ok();
+    });
+
+    let mut client = connect_client(port).await;
+
+    let error = client.target_state().await.unwrap_err();
+    assert!(
+        matches!(&error, Error::Function(text) if text == "target is running"),
+        "unexpected error: {error:?}"
+    );
+    assert_eq!(error.category(), "FunctionError");
+
+    let error = client.ping().await.unwrap_err();
+    assert!(
+        matches!(&error, Error::Function(text) if text == "operation failed"),
+        "unexpected error: {error:?}"
+    );
+    assert_eq!(error.category(), "FunctionError");
+
+    client.disconnect().await.unwrap();
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn target_state_reads_the_first_byte_and_rejects_an_empty_payload() {
+    let (listener, port) = bind_tcp().await;
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        tcp_handshake(&mut stream).await;
+
+        let (_, body) = read_tcp_frame(&mut stream).await;
+        assert_eq!(body, vec![0x02, 0x74, 0x10, 0x01]);
+        stream.write_all(&response_frame(1, 0, &[2])).await.unwrap();
+
+        let (_, body) = read_tcp_frame(&mut stream).await;
+        assert_eq!(body, vec![0x02, 0x74, 0x10, 0x02]);
+        stream.write_all(&response_frame(2, 0, &[])).await.unwrap();
+        stream.shutdown().await.ok();
+    });
+
+    let mut client = connect_client(port).await;
+    let state = client.target_state().await.unwrap();
+    assert_eq!(state.0, 2);
+    assert_eq!(state.as_str(), "halted");
+    assert!(state.is_halted());
+
+    let error = client.target_state().await.unwrap_err();
+    match error {
+        Error::Api { code, detail } => {
+            assert_eq!(code, 0);
+            assert_eq!(detail.as_deref(), Some("empty get_state response"));
+        }
+        other => panic!("expected Api, got {other:?}"),
+    }
+
+    client.disconnect().await.unwrap();
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn execute_error_text_is_read_from_the_structured_payload() {
+    let (listener, port) = bind_tcp().await;
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        tcp_handshake(&mut stream).await;
+
+        let (_, body) = read_tcp_frame(&mut stream).await;
+        assert_eq!(body, text_request_body(1, 0x04, "Go"));
+        // Real T32 shape: unused u32, length u32, then the error text.
+        let payload = function_payload(0, "PRACTICE boom");
+        stream
+            .write_all(&response_frame(1, 90, &payload))
+            .await
+            .unwrap();
+        stream.shutdown().await.ok();
+    });
+
+    let mut client = connect_client(port).await;
+    let error = client.execute("Go").await.unwrap_err();
+    match &error {
+        Error::Command(text) => assert_eq!(text, "PRACTICE boom"),
+        other => panic!("expected Command, got {other:?}"),
+    }
+    assert_eq!(error.category(), "CommandError");
+
+    client.disconnect().await.unwrap();
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn execute_success_text_is_read_from_payload_offset_four_and_eight() {
+    let (listener, port) = bind_tcp().await;
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        tcp_handshake(&mut stream).await;
+
+        let (_, body) = read_tcp_frame(&mut stream).await;
+        assert_eq!(body, text_request_body(1, 0x04, "OK"));
+
+        // Declared length is 4; trailing bytes after the text are ignored.
+        let mut payload = function_payload(0, "done");
+        payload.extend_from_slice(b"ignored");
+        stream
+            .write_all(&response_frame(1, 0, &payload))
+            .await
+            .unwrap();
+        stream.shutdown().await.ok();
+    });
+
+    let mut client = connect_client(port).await;
+    assert_eq!(client.execute("OK").await.unwrap(), "done");
+
+    client.disconnect().await.unwrap();
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn evaluate_decodes_the_typed_result_and_fn1_error_text() {
+    let (listener, port) = bind_tcp().await;
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        tcp_handshake(&mut stream).await;
+
+        let (_, body) = read_tcp_frame(&mut stream).await;
+        assert_eq!(body, text_request_body(1, 0x05, "answer"));
+        // 0x0004 = hex value; the text is the string representation.
+        let payload = function_payload(0x0004, "0x2a");
+        stream
+            .write_all(&response_frame(1, 0, &payload))
+            .await
+            .unwrap();
+
+        let (_, body) = read_tcp_frame(&mut stream).await;
+        assert_eq!(body, text_request_body(2, 0x05, "Register(ESR_EL1)"));
+        let payload = function_payload(0, "unknown register name");
+        stream
+            .write_all(&response_frame(2, 90, &payload))
+            .await
+            .unwrap();
+        stream.shutdown().await.ok();
+    });
+
+    let mut client = connect_client(port).await;
+    assert_eq!(client.evaluate("answer").await.unwrap(), json!(42));
+
+    let error = client.evaluate("Register(ESR_EL1)").await.unwrap_err();
+    assert!(
+        matches!(&error, Error::Function(text) if text == "unknown register name"),
+        "unexpected error: {error:?}"
+    );
+    assert_eq!(error.category(), "FunctionError");
+
+    client.disconnect().await.unwrap();
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn a_keepalive_frame_before_the_response_does_not_change_the_result() {
+    let (listener, port) = bind_tcp().await;
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        tcp_handshake(&mut stream).await;
+
+        let (_, body) = read_tcp_frame(&mut stream).await;
+        assert_eq!(body, vec![0x02, 0x73, 0x00, 0x01]);
+        stream
+            .write_all(&response_frame(1, 0xfe, b"keepalive"))
+            .await
+            .unwrap();
+        stream
+            .write_all(&response_frame(1, 0, b"real"))
+            .await
+            .unwrap();
+        stream.shutdown().await.ok();
+    });
+
+    let mut client = connect_client(port).await;
+    client.ping().await.unwrap();
+    client.disconnect().await.unwrap();
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn read_register_uses_the_object_envelope_and_falls_back_through_widths() {
+    let (listener, port) = bind_tcp().await;
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        tcp_handshake(&mut stream).await;
+
+        // First attempt: R64 (wire type 3), rejected with FN3 = 92.
+        let (_, body) = read_tcp_frame(&mut stream).await;
+        assert_eq!(body, register_read_request_body(1, 3));
+        stream
+            .write_all(&response_frame(1, 92, b"not found\0"))
+            .await
+            .unwrap();
+
+        // Second attempt: R32 (wire type 2), answered with a register object.
+        let (_, body) = read_tcp_frame(&mut stream).await;
+        assert_eq!(body, register_read_request_body(2, 2));
+
+        let mut payload = Writer::new();
+        payload.u16_le(RegisterWidth::R32.wire_type());
+        payload.u16_le(u16::from_le_bytes(*b"NM"));
+        payload.u16_le(4);
+        payload.bytes(b"R0\0\0");
+        payload.u16_le(u16::from_le_bytes(*b"LA"));
+        payload.bytes(&[0x78, 0x56, 0x34, 0x12]);
+        payload.u16_le(u16::from_le_bytes(*b"XX"));
+        stream
+            .write_all(&response_frame(2, 0, &payload.into_inner()))
+            .await
+            .unwrap();
+        stream.shutdown().await.ok();
+    });
+
+    let mut client = connect_client(port).await;
+    let register = client.read_register("R0").await.unwrap();
+    assert_eq!(register.name.as_deref(), Some("R0"));
+    assert_eq!(register.width, RegisterWidth::R32);
+    assert_eq!(register.bytes, vec![0x78, 0x56, 0x34, 0x12]);
+
+    client.disconnect().await.unwrap();
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn write_register_sends_the_parameter_block_then_raw_value_bytes() {
+    let (listener, port) = bind_tcp().await;
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        tcp_handshake(&mut stream).await;
+
+        let (_, body) = read_tcp_frame(&mut stream).await;
+        assert_eq!(
+            body,
+            vec![
+                0x14, 0x74, 0x26, 0x01, // total 20, RegisterObjWrite, id 1
+                0x02, 0x00, // R32
+                0x4e, 0x4d, 0x04, 0x00, b'R', b'0', 0x00, 0x00, // "NM" + "R0\0\0"
+                0x58, 0x58, // "XX"
+                0x78, 0x56, 0x34, 0x12, // raw value bytes
+            ]
+        );
+        stream.write_all(&response_frame(1, 0, &[])).await.unwrap();
+        stream.shutdown().await.ok();
+    });
+
+    let mut client = connect_client(port).await;
+    client
+        .write_register("R0", &[0x78, 0x56, 0x34, 0x12])
+        .await
+        .unwrap();
+    client.disconnect().await.unwrap();
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn set_and_delete_breakpoints_send_the_set_byte_and_message_size() {
+    let (listener, port) = bind_tcp().await;
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        tcp_handshake(&mut stream).await;
+
+        let (_, body) = read_tcp_frame(&mut stream).await;
+        assert_eq!(body, breakpoint_request_body(1, 1));
+        stream.write_all(&response_frame(1, 0, &[])).await.unwrap();
+
+        let (_, body) = read_tcp_frame(&mut stream).await;
+        assert_eq!(body, breakpoint_request_body(2, 0));
+        stream.write_all(&response_frame(2, 0, &[])).await.unwrap();
+        stream.shutdown().await.ok();
+    });
+
+    let mut client = connect_client(port).await;
+    let bp = Breakpoint {
+        address: address(None, 0x1000),
+        kind: BreakpointKind::Program,
+        imp: BreakpointImpl::Auto,
+        size: None,
+        action: 0,
+        enabled: true,
+        core: None,
+    };
+    client.set_breakpoint(&bp).await.unwrap();
+    client
+        .delete_breakpoint(&address(None, 0x1000))
+        .await
+        .unwrap();
+    client.disconnect().await.unwrap();
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn list_breakpoints_decodes_records_and_ignores_an_incomplete_tail() {
+    let (listener, port) = bind_tcp().await;
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        tcp_handshake(&mut stream).await;
+
+        let (_, body) = read_tcp_frame(&mut stream).await;
+        assert_eq!(body, vec![0x04, 0x74, 0x64, 0x01, 0x77, 0x00]);
+
+        let records = [
+            breakpoint_record(0x1000, true, 1, 0),
+            breakpoint_record(0x2000, false, 2, 1),
+            breakpoint_record(0x3000, true, 4, 4),
+            breakpoint_record(0x4000, false, 6, 2),
+        ];
+        let mut payload = vec![0x05, 0x00]; // count = 5
+        for record in &records {
+            payload.extend_from_slice(record);
+        }
+        payload.extend_from_slice(&[0xaa; 7]); // incomplete fifth record
+        stream
+            .write_all(&response_frame(1, 0, &payload))
+            .await
+            .unwrap();
+        stream.shutdown().await.ok();
+    });
+
+    let mut client = connect_client(port).await;
+    let breakpoints = client.list_breakpoints().await.unwrap();
+    assert_eq!(breakpoints.len(), 4);
+
+    let expected = [
+        (
+            0x1000u64,
+            true,
+            BreakpointKind::Program,
+            BreakpointImpl::Auto,
+        ),
+        (0x2000, false, BreakpointKind::Read, BreakpointImpl::Soft),
+        (0x3000, true, BreakpointKind::Write, BreakpointImpl::Hard),
+        (
+            0x4000,
+            false,
+            BreakpointKind::ReadWrite,
+            BreakpointImpl::OnChip,
+        ),
+    ];
+    for (bp, (value, enabled, kind, imp)) in breakpoints.iter().zip(expected) {
+        assert_eq!(bp.address.value, value);
+        assert_eq!(bp.enabled, enabled);
+        assert_eq!(bp.kind, kind);
+        assert_eq!(bp.imp, imp);
+        assert_eq!(bp.size, None);
+        assert_eq!(bp.action, 0);
+        assert_eq!(bp.core, None);
+    }
+
+    client.disconnect().await.unwrap();
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn symbol_by_name_uses_the_object_envelope_and_reports_missing() {
+    let (listener, port) = bind_tcp().await;
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        tcp_handshake(&mut stream).await;
+
+        let (_, body) = read_tcp_frame(&mut stream).await;
+        assert_eq!(
+            body,
+            vec![
+                0x02, 0x74, 0x68, 0x01, // fixed length byte 2, SymbolQueryObj, id 1
+                0x12, 0x00, // msgsize = 18 = 6 + block length
+                0x4e, 0x4d, 0x06, 0x00, b'm', b'a', b'i', b'n', 0x00, 0x00, 0x58, 0x58,
+            ]
+        );
+
+        let payload = vec![
+            0x41, 0x44, // "AD"
+            0x02, 0x00, 0x00, 0x10, 0x00, 0x00, // A32 address 0x1000
+            0x58, 0x58, // address "XX"
+            0x4e, 0x4d, 0x06, 0x00, b'm', b'a', b'i', b'n', 0x00, 0x00, // name
+            0x53, 0x5a, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // size 4
+            0x58, 0x58,
+        ];
+        stream
+            .write_all(&response_frame(1, 0, &payload))
+            .await
+            .unwrap();
+
+        // Segment "missing": a payload holding only "XX" decodes to no tags.
+        let (_, body) = read_tcp_frame(&mut stream).await;
+        assert_eq!(
+            body,
+            vec![
+                0x02, 0x74, 0x68, 0x02, 0x14, 0x00, 0x4e, 0x4d, 0x08, 0x00, b'm', b'i', b's', b's',
+                b'i', b'n', b'g', 0x00, 0x58, 0x58,
+            ]
+        );
+        stream
+            .write_all(&response_frame(2, 0, &[0x58, 0x58]))
+            .await
+            .unwrap();
+        stream.shutdown().await.ok();
+    });
+
+    let mut client = connect_client(port).await;
+    let symbol = client.symbol_by_name("main").await.unwrap().unwrap();
+    assert_eq!(symbol.name, "main");
+    assert_eq!(
+        symbol.address.as_ref().map(|address| address.value),
+        Some(0x1000)
+    );
+    assert_eq!(symbol.size, Some(4));
+    assert_eq!(symbol.path, None);
+
+    assert!(client.symbol_by_name("missing").await.unwrap().is_none());
+
+    client.disconnect().await.unwrap();
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn symbol_by_address_sends_address_and_max_length_and_maps_empty_to_none() {
+    let (listener, port) = bind_tcp().await;
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        tcp_handshake(&mut stream).await;
+
+        let (_, body) = read_tcp_frame(&mut stream).await;
+        assert_eq!(
+            body,
+            vec![
+                0x0a, 0x74, 0x67, 0x01, 0x34, 0x12, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00
+            ]
+        );
+        stream
+            .write_all(&response_frame(1, 0, b"main\0ignored"))
+            .await
+            .unwrap();
+
+        let (_, body) = read_tcp_frame(&mut stream).await;
+        assert_eq!(
+            body,
+            vec![
+                0x0a, 0x74, 0x67, 0x02, 0x78, 0x56, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00
+            ]
+        );
+        stream.write_all(&response_frame(2, 0, &[])).await.unwrap();
+        stream.shutdown().await.ok();
+    });
+
+    let mut client = connect_client(port).await;
+    let symbol = client
+        .symbol_by_address(&address(None, 0x1234))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(symbol.name, "main");
+    assert_eq!(
+        symbol.address.as_ref().map(|address| address.value),
+        Some(0x1234)
+    );
+    assert_eq!(symbol.size, None);
+    assert_eq!(symbol.path, None);
+
+    assert!(
+        client
+            .symbol_by_address(&address(None, 0x5678))
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    client.disconnect().await.unwrap();
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn read_and_write_variable_use_practice_text_and_the_variable_family() {
+    let (listener, port) = bind_tcp().await;
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        tcp_handshake(&mut stream).await;
+
+        let (_, body) = read_tcp_frame(&mut stream).await;
+        assert_eq!(body, text_request_body(1, 0x05, "Var.VALUE(counter)"));
+        stream
+            .write_all(&response_frame(1, 0, &function_payload(0x0004, "0x2a")))
+            .await
+            .unwrap();
+
+        let (_, body) = read_tcp_frame(&mut stream).await;
+        assert_eq!(body, text_request_body(2, 0x04, "Var.Assign counter=5"));
+        stream.write_all(&response_frame(2, 0, &[])).await.unwrap();
+
+        let (_, body) = read_tcp_frame(&mut stream).await;
+        assert_eq!(body, text_request_body(3, 0x05, "Var.VALUE(bad)"));
+        stream
+            .write_all(&response_frame(
+                3,
+                90,
+                &function_payload(0, "unknown variable"),
+            ))
+            .await
+            .unwrap();
+
+        let (_, body) = read_tcp_frame(&mut stream).await;
+        assert_eq!(body, text_request_body(4, 0x04, "Var.Assign bad=1"));
+        stream
+            .write_all(&response_frame(
+                4,
+                90,
+                &function_payload(0, "assignment failed"),
+            ))
+            .await
+            .unwrap();
+        stream.shutdown().await.ok();
+    });
+
+    let mut client = connect_client(port).await;
+    assert_eq!(client.read_variable("counter").await.unwrap(), json!(42));
+    client.write_variable("counter", "5").await.unwrap();
+
+    let error = client.read_variable("bad").await.unwrap_err();
+    assert!(
+        matches!(&error, Error::Variable(text) if text == "unknown variable"),
+        "unexpected error: {error:?}"
+    );
+    assert_eq!(error.category(), "VariableError");
+
+    let error = client.write_variable("bad", "1").await.unwrap_err();
+    assert!(
+        matches!(&error, Error::Variable(text) if text == "assignment failed"),
+        "unexpected error: {error:?}"
+    );
+    assert_eq!(error.category(), "VariableError");
+
+    client.disconnect().await.unwrap();
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn last_message_skips_the_four_byte_message_type() {
+    let (listener, port) = bind_tcp().await;
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        tcp_handshake(&mut stream).await;
+
+        let (_, body) = read_tcp_frame(&mut stream).await;
+        assert_eq!(body, vec![0x02, 0x76, 0x00, 0x01]);
+
+        let mut payload = vec![0x01, 0x00, 0x00, 0x00]; // message type 1
+        payload.extend_from_slice(b"Breakpoint configuration invalid\0ignored");
+        stream
+            .write_all(&response_frame(1, 0, &payload))
+            .await
+            .unwrap();
+        stream.shutdown().await.ok();
+    });
+
+    let mut client = connect_client(port).await;
+    assert_eq!(
+        client.last_message().await.unwrap(),
+        "Breakpoint configuration invalid"
+    );
+
+    client.disconnect().await.unwrap();
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn message_returns_the_truncated_type_and_handles_short_payloads() {
+    let (listener, port) = bind_tcp().await;
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        tcp_handshake(&mut stream).await;
+
+        // The official C API stores the 32-bit wire type in a uint16_t, so
+        // 0x0001_0002 is reported as 2.
+        let (_, body) = read_tcp_frame(&mut stream).await;
+        assert_eq!(body, vec![0x02, 0x76, 0x00, 0x01]);
+        let mut payload = 0x0001_0002u32.to_le_bytes().to_vec();
+        payload.extend_from_slice(b"halted\0ignored");
+        stream
+            .write_all(&response_frame(1, 0, &payload))
+            .await
+            .unwrap();
+
+        // Fewer than four bytes: no type field, text starts at offset 0.
+        let (_, body) = read_tcp_frame(&mut stream).await;
+        assert_eq!(body, vec![0x02, 0x76, 0x00, 0x02]);
+        stream
+            .write_all(&response_frame(2, 0, b"hi"))
+            .await
+            .unwrap();
+        stream.shutdown().await.ok();
+    });
+
+    let mut client = connect_client(port).await;
+
+    let message = client.message().await.unwrap();
+    assert_eq!(message.kind, 2);
+    assert_eq!(message.text, "halted");
+
+    let message = client.message().await.unwrap();
+    assert_eq!(message.kind, 0);
+    assert_eq!(message.text, "hi");
+
+    client.disconnect().await.unwrap();
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn write_memory_keeps_the_fixed_length_ten_and_pads_the_data() {
+    let (listener, port) = bind_tcp().await;
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        tcp_handshake(&mut stream).await;
+
+        let (message_type, body) = read_tcp_frame(&mut stream).await;
+        assert_eq!(message_type, 0x0010);
+        assert_eq!(
+            body,
+            vec![
+                0x0a, 0x74, 0x31, 0x01, // fixed len 10, WriteMemory, id 1
+                0x00, 0x20, 0x00, 0x00, // address 0x2000
+                0x00, 0x00, // access D, reserved
+                0x05, 0x00, // size 5
+                b'h', b'e', b'l', b'l', b'o', // data, not counted by len
+                0x00, // one pad byte for the odd total
+            ]
+        );
+        stream.write_all(&response_frame(1, 0, &[])).await.unwrap();
+        stream.shutdown().await.ok();
+    });
+
+    let mut client = connect_client(port).await;
+    client
+        .write_memory(&address(Some("D"), 0x2000), b"hello")
+        .await
+        .unwrap();
+    client.disconnect().await.unwrap();
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn zero_length_reads_and_empty_writes_send_nothing() {
+    let (listener, port) = bind_tcp().await;
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        tcp_handshake(&mut stream).await;
+
+        // No RCL request may arrive; disconnect closes the socket instead.
+        let mut buffer = [0u8; 8];
+        let read = stream.read(&mut buffer).await.unwrap();
+        assert_eq!(read, 0, "expected EOF without any request frame");
+    });
+
+    let mut client = connect_client(port).await;
+    assert!(
+        client
+            .read_memory(&address(Some("D"), 0x1000), 0)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    client
+        .write_memory(&address(Some("D"), 0x1000), &[])
+        .await
+        .unwrap();
+    client.disconnect().await.unwrap();
+    server.await.unwrap();
+}

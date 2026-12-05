@@ -1,0 +1,198 @@
+# CLAUDE.md — lauterbach-trace32-mcp (Rust)
+
+> 项目日期：2026-12-05（以系统日期文件 `determine-date` 为准）
+
+## 项目概述
+
+用 **Rust** 实现 Lauterbach TRACE32 调试器的 **MCP (Model Context Protocol) 服务器**，
+提供 51 个工具与 2 个 MCP Resources 的完整调试能力。
+
+- 唯一的 MCP SDK 依赖：**[modelcontextprotocol/rust-sdk](https://github.com/modelcontextprotocol/rust-sdk)**（crate 名 `rmcp`，当前使用 3.12.x）
+- TRACE32 侧通过 **Remote API**（`RCL=NETASSIST`，默认 TCP 20000 端口）通信；线协议按 Lauterbach 官方 Remote API 文档在 `src/wire/`、`src/rcl/` 中自行实现
+
+**来源与许可：** 本项目为独立实现，行为依据为 Lauterbach 官方文档与公开
+Remote API 资料，未复制第三方实现代码；来源声明见 `NOTICE`，洁净室流程与
+相似度审计记录见 `docs/provenance.md`。许可证为 Apache-2.0。
+
+## 功能清单（51 个工具，12 类）
+
+| 类别 | 工具 |
+|---|---|
+| 连接 | `connect` `disconnect` `ping` `get_state` `get_message` |
+| 执行控制 | 运行/中断：`go` `break_`；步进：`step` `step_asm` `step_hll` `step_over`；返回：`go_up` `go_return` |
+| PRACTICE | `run_command` `evaluate_function` `run_practice_script` |
+| 内存 | `read_memory` `read_memory_typed` `write_memory_typed` |
+| 寄存器 | `read_register` `read_all_registers` `write_register` |
+| 断点 | `set_breakpoint` `list_breakpoints` `delete_breakpoint` |
+| 变量 | `read_variable` `write_variable` |
+| 符号 | `query_symbol_by_name` `query_symbol_by_address` |
+| PRACTICE 宏 | `get_practice_macro` `set_practice_macro` |
+| 复合工具 | 上下文/源码：`snapshot` `get_context` `get_source_location` `evaluate_expression`；栈/代码：`backtrace` `disassemble` `set_breakpoint_at_symbol` `run_until`；符号/检索：`list_functions` `list_global_variables` `search_memory`；内存/系统：`read_string` `dump_memory_formatted` `write_memory` `get_system_info` |
+| TRACE32 文档 | `list_trace32_docs` `search_trace32_docs` |
+| 外设文件 | `list_per_files` `load_per_file` `per_read_register` |
+
+**MCP 资源：**
+- `trace32://docs/<filename>` — T32 安装目录 `pdf/` 下的官方 PDF 文档（`pdftotext` 文本提取 + MD5 校验的磁盘缓存）
+- `trace32://hints` — 用户提供的调试提示；`--hints` 指向文件时读取文件内容，指向目录时读取该目录下的 `AGENTS.md`
+
+**其他关键行为：**
+- 服务器启动时**不**阻塞等待连接（后台每 5 秒自动尝试连接，失败不退出）；`connect` 工具可随时手动连接
+- 每个工具的错误响应为**结构化 JSON**：`{error, message, suggestion}`，并通过 `isError` 标记返回
+- Server instructions 指导 LLM：目标状态码（0=stopped 1=running 2=halted 3=background_running）、地址访问类（`D:`/`P:` 前缀）、复合工具优先等
+- 复合工具内部"优雅降级"：部分子操作失败时返回 `null`/空集合而非整调用失败
+
+## 技术栈与依赖
+
+- Rust **edition 2024**（本机工具链 rustc 1.100.1，`rust-version = "1.100"`）
+- `rmcp` 3.12（官方 MCP Rust SDK，stdio transport）；生产依赖只启用 `transport-io`，dev-dependencies 额外启用 `client`，仅用于进程内 MCP 资源测试（Task 15 ledger 裁定批准的 dev-only 例外）
+- `tokio`（async runtime，`rt-multi-thread` `macros` `io-util` `net` `time` `sync`）
+- `serde` / `serde_json`（工具 schema 与结果序列化）
+- `clap`（命令行 CLI，derive 模式）
+- `thiserror`（错误类型）
+- `tracing` / `tracing-subscriber`（结构化日志，`-v`/`-vv` 控制级别）
+- `md-5`（PDF 文本缓存的 MD5 校验）
+
+## 目录结构
+
+```
+src/
+  main.rs          # CLI 入口：解析参数/环境变量，初始化 stderr 日志，启动 MCP 服务
+  lib.rs           # 模块导出（集成测试经 lib target 访问内部模块）
+  config.rs        # 服务器配置（CLI + 环境变量，见下表）
+  wire/            # Remote API 线协议编解码（无状态，除字节流缓冲外）
+    cursor.rs      #   越界检查的 Reader/Writer（小端）
+    frame.rs       #   TCP 帧头 [u32 len][u32 type] + 8 字节对齐 + 流式解码
+    packet.rs      #   RCL 请求信封（Compact/CompactLen/Long16/Raw）与响应布局
+    udp.rs         #   NETASSIST 握手、分片编号、重组
+  rcl/             # 类型化 RCL 客户端与传输层
+    transport.rs   #   TCP/UDP 套接字、握手、单请求/响应与超时
+    op.rs          #   RclClient：内存/命令/函数/寄存器/断点/符号/变量等操作
+    status.rs      #   TargetState 与状态码→类型化错误映射
+  model/           # 与目标状态无关的模型与编解码
+    address.rs     #   地址语法 [access:][machine:::][space::]value 与 A32/A64 块
+    register.rs    #   寄存器对象与按名读取参数块
+    breakpoint.rs  #   断点对象、类型/实现枚举与固定显示文本
+    symbol.rs      #   符号查询请求/响应
+    variable.rs    #   变量与 PRACTICE 宏对象编解码
+    practice.rs    #   T32_ExecuteFunction 结果类型码解码
+    aarch64.rs     #   SPR 表 / FP→X29 别名 / Register(NAME) 解析
+  error/
+    mod.rs         #   Error 层级、错误类别名、Remote API 状态码映射
+    suggestion.rs  #   按消息模式与错误类别生成可操作建议
+  util/
+    hex.rs         #   hex dump、hex 编解码、ASCII 渲染、parse_int
+    typed.rs       #   类型化内存读写（宽度、字节序、范围检查）
+    pdf.rs         #   pdftotext 提取 + MD5 校验 + 原子写缓存
+  schema/          # 51 个工具的 JSON Schema 声明，按类别分文件
+  tools/           # 工具 handler 与分派注册表，按类别分文件
+    args.rs        #   Args 类型化取值
+    mod.rs         #   ToolContext / ToolOutput / registry()
+  mcp/
+    server.rs      #   ServerHandler：工具分派、共享连接槽、错误包装
+    resources.rs   #   trace32://docs 与 trace32://hints
+    instructions.rs #   server instructions 基础文本 + hints 追加
+tests/
+  cli.rs                    # CLI 默认值/覆盖/非法值
+  wire_cursor.rs            # 字节游标边界
+  wire_frame.rs             # TCP 帧编解码与流式缓冲
+  wire_packet.rs            # RCL 请求/响应信封字节向量
+  transport_loopback.rs     # TCP/UDP 传输回环握手与超时
+  rcl_op.rs                 # 请求 id、分块、状态码映射等纯逻辑
+  rcl_loopback.rs           # RclClient 各操作的脚本化回环测试
+  model_address.rs          # 地址解析/序列化往返
+  model_objects.rs          # 断点/符号/变量/宏对象字节向量
+  model_practice.rs         # evaluate_function 结果类型码
+  model_register.rs         # 寄存器对象编解码与 AArch64 回退
+  util_hex.rs               # hex/ASCII/dump/parse_int/expand_tilde
+  util_typed.rs             # 类型化内存读写
+  util_pdf.rs               # PDF 缓存（注入假 pdftotext）
+  error_contract.rs         # 错误 JSON 形状、类别名、状态映射、建议
+  schema_contract.rs        # 51 个工具声明对照冻结契约
+  compat_contract.rs        # 外部契约回归网（工具名/参数/资源/固定文本）
+  mcp_contract.rs           # MCP 初始化握手、tools/list、分派错误、instructions
+  resources_contract.rs     # docs/hints 资源（真实进程内 MCP 客户端）
+  tools_connection.rs       # 连接/执行工具与 Args/registry
+  tools_memory.rs           # 内存工具纯结果构造与类型化辅助
+  tools_register.rs         # 寄存器工具纯辅助
+  tools_breakpoint.rs       # 断点工具纯辅助 + set_breakpoint_at_symbol 回环
+  tools_symbol_variable.rs  # 变量/符号工具 + registry/未连接契约
+  tools_practice.rs         # PRACTICE/宏工具（回环 + 固定文本）
+  tools_composite.rs        # 复合工具纯辅助与优雅降级（回环）
+  tools_docs.rs             # 文档工具（回环，验证不发 RCL 请求）
+  tools_peripheral.rs       # PER 工具（回环，验证列表不发 RCL 请求）
+  smoke.rs                  # 二进制帮助/EOF 干净退出/日志走 stderr
+  smoke_stdio.rs            # 真实 stdio MCP 握手 + tools/resources 列表
+  integration_t32.rs        # #[ignore] 真机/模拟器联调（需 T32_INTEGRATION=1）
+```
+
+## 配置（CLI / 环境变量）
+
+| CLI | 环境变量 | 默认 | 说明 |
+|---|---|---|---|
+| `--host`/`-H` | `T32_HOST` | `localhost` | TRACE32 主机 |
+| `--port`/`-p` | `T32_PORT` | `20000` | Remote API 端口 |
+| `--protocol` | `T32_PROTOCOL` | `TCP` | `TCP` 或 `UDP` |
+| `--timeout` | `T32_TIMEOUT` | `60.0` | 连接超时（秒，最小 0.1） |
+| `--t32-dir` | `T32SYS` | `~/t32` | TRACE32 安装目录（含 `pdf/`、`*.per`） |
+| `--hints` | `T32_HINTS` | 无 | 提示文件或目录（目录读取其中的 `AGENTS.md`） |
+| `--cache-dir` | `T32_CACHE_DIR` | `~/.cache/lauterbach-trace32-mcp` | PDF 文本缓存目录 |
+| `-v` | — | off | 日志详细度（可重复 `-vv`） |
+
+命令行优先于环境变量，环境变量优先于默认值；`~/` 在服务器构造时展开。
+
+## 常用命令
+
+```bash
+cargo build                     # 构建（release 用 --release）
+cargo run -- -v                 # 直接以 stdio MCP 服务器运行（连 localhost:20000）
+cargo test                      # 单元 + 集成测试（协议/模型/工具契约/CLI/冒烟，无需真实硬件）
+cargo clippy --all-targets -- -D warnings  # 静态检查（提交前必须通过）
+cargo fmt --check               # 格式检查
+
+# 可选：真机/模拟器联调（默认 #[ignore]，常规 cargo test 不触碰硬件）
+T32_INTEGRATION=1 cargo test --test integration_t32 -- --ignored --nocapture
+```
+
+注册到 Claude Code（示例）：
+
+```bash
+claude mcp add --transport stdio lauterbach-trace32 \
+  --env T32_HOST=localhost --env T32_PORT=20000 --env T32SYS=~/t32 \
+  -- cargo run --manifest-path /path/to/lauterbach-trace32-mcp/Cargo.toml
+```
+
+## 开发流程（强制：规范驱动 + 测试驱动）
+
+本项目**必须**采用规范驱动编程（Spec-Driven Development）与测试驱动开发（TDD）：
+
+1. **规范先行（Spec）**：动手写实现前，先明确行为规范——
+   - 工具行为以 `docs/tool-spec.md` 为准，线协议以 `docs/protocol-spec.md` 为准，
+     `docs/spec.md` 是架构索引与测试策略；三者与 Lauterbach 官方文档、真实
+     TRACE32 行为共同构成依据；
+   - 新工具/新功能先落设计：JSON Schema、结果形状、错误映射、与行为规范的行文对照，写入实现处注释或本文件后，再开始编码；
+   - 规范有歧义处，先对照 TRACE32 Remote API 文档与真实 T32 行为确认，不得凭猜测实现。
+2. **测试先行（Red）**：先写失败测试。协议编解码、hex/地址解析、dump 格式化、错误映射、字节序处理等纯逻辑**必须有**单元测试；先用 `cargo test` 确认测试失败（红）。
+3. **最小实现（Green）**：写最小实现使测试通过，不引入未要求的特性（绿）。
+4. **重构（Refactor）**：在测试保护下消除重复、整理结构、补注释。
+5. **提交门槛**：任何行为变更必须伴随测试变更；`cargo test` 全绿 + `cargo clippy --all-targets -- -D warnings` + `cargo fmt --check` 三者通过才算任务完成。
+
+> 例外：依赖真实 TRACE32 硬件的行为（连接握手、`run_until` 轮询等）不纳入自动化测试，需在真实 TRACE32 环境单独联调（与 `docs/spec.md` 的测试策略一致）；协议/模型/格式化等纯逻辑由函数级契约测试覆盖，项目未使用 trait/mock 抽象。
+
+## Rust 开发规范（本项目遵循）
+
+1. **类型化建模**：目标状态、断点类型/实现、内存类型、字节序等一律用 Rust `enum` + 显式 `FromStr`/`Display`，不做字符串散养
+2. **错误处理**：`thiserror` 定义层级化错误；`Error` 携带稳定的错误类别名，错误响应统一为 `{error, message, suggestion}` JSON，越界/缺参等用 `Error::InvalidArgument` 返回 `isError`
+3. **异步并发**：`tokio`；每个工具调用在独立 task 中执行；对阻塞型操作（`pdftotext`）用 `spawn_blocking`；共享连接用 `Arc<Mutex<Option<RclClient>>>` 做互斥（单连接天然串行）
+4. **工具定义与分派解耦**：`src/schema/`（声明）与 `src/tools/`（实现）分离，新增工具只动这两处
+5. **优雅降级**：复合工具（`get_context`/`snapshot`/`backtrace` 等）子操作失败只置该字段为 null，不失败整个调用
+6. **测试**：协议编解码、hex/address 解析、dump 格式化等纯逻辑必须有单元测试；依赖真实硬件的路径（握手、轮询）不纳入自动化测试，需真实环境联调；项目未使用 trait/mock 抽象
+7. **无第三方魔法**：协议层仅用 `tokio` + `std`，不依赖未维护的 T32 crate
+8. **洁净室与来源**：不得从任何第三方实现复制代码/注释；行为依据只取官方文档、`docs/tool-spec.md`、`docs/protocol-spec.md` 与真实观测；来源与审计记录维护在 `docs/provenance.md`
+
+## 行为依据
+
+- 工具行为契约：`docs/tool-spec.md`（入参、结果形状、错误语义、固定文本）
+- 线协议契约：`docs/protocol-spec.md`（帧、请求信封、对象布局、状态码）
+- 架构索引与测试策略：`docs/spec.md`
+- 外部资料：Lauterbach 官方 `api_remote_c.pdf`、`app_remote_control.pdf`、`help.t32`、官方 C API 源码（仅行为参考）
+- TRACE32 端需启用：`RCL=NETASSIST`、`PACKLEN=1024`、`PORT=20000`（config.t32）

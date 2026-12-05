@@ -1,0 +1,296 @@
+//! Contract tests for `util::pdf::PdfCache`.
+//!
+//! The extraction tests never depend on a real `pdftotext`: a fake shell
+//! executable is created inside each temporary directory and passed to the
+//! cache through `PdfCache::with_pdftotext`. This keeps the tests hermetic and
+//! avoids mutating the process environment while tests run in parallel.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use lauterbach_trace32_mcp::error::Error;
+use lauterbach_trace32_mcp::util::PdfCache;
+
+static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
+
+struct TempDir {
+    path: PathBuf,
+}
+
+impl TempDir {
+    fn new(label: &str) -> Self {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or_default();
+        let unique = NEXT_DIR.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "t32-mcp-util-pdf-{label}-{}-{nanos}-{unique}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&path).expect("create temporary directory");
+        Self { path }
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+#[cfg(unix)]
+fn fake_pdftotext(dir: &Path, body: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+
+    let path = dir.join("fake-pdftotext");
+    fs::write(&path, format!("#!/bin/sh\n{body}\n")).expect("write fake pdftotext");
+    let mut permissions = fs::metadata(&path)
+        .expect("stat fake pdftotext")
+        .permissions();
+    permissions.set_mode(0o755);
+    fs::set_permissions(&path, permissions).expect("make fake pdftotext executable");
+    path
+}
+
+fn md5_hex(bytes: &[u8]) -> String {
+    use md5::{Digest, Md5};
+
+    let digest = Md5::digest(bytes);
+    digest.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+#[cfg(unix)]
+fn write_pdf(root: &Path, name: &str, bytes: &[u8]) -> PathBuf {
+    let docs = root.join("docs");
+    fs::create_dir_all(&docs).expect("create docs directory");
+    let pdf = docs.join(name);
+    fs::write(&pdf, bytes).expect("write fake pdf");
+    pdf
+}
+
+#[cfg(unix)]
+#[test]
+fn extraction_writes_cache_files_and_reuses_them_on_checksum_hit() {
+    let dir = TempDir::new("hit");
+    let pdf = write_pdf(dir.path(), "manual.pdf", b"%PDF-1.7 payload");
+    let tool = fake_pdftotext(dir.path(), "printf 'hello from pdf\\n'");
+    let cache_root = dir.path().join("cache");
+    let cache = PdfCache::with_pdftotext(cache_root.clone(), tool.clone());
+
+    let first = cache.extract(&pdf).expect("first extraction");
+    assert_eq!(first, "hello from pdf\n");
+
+    let text_path = cache_root.join("manual.txt");
+    let checksum_path = cache_root.join("manual.md5");
+    assert_eq!(fs::read_to_string(&text_path).unwrap(), first);
+    let stored = fs::read_to_string(&checksum_path).unwrap();
+    assert_eq!(stored.trim(), md5_hex(b"%PDF-1.7 payload"));
+    assert_eq!(stored.trim().len(), 32);
+    assert!(
+        stored
+            .trim()
+            .chars()
+            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+    );
+
+    // Replace the extractor with one that would produce different text. A
+    // checksum hit must return the cached text without running it.
+    fs::write(&tool, "#!/bin/sh\nprintf 'changed output\\n'\n").expect("rewrite fake tool");
+    let second = cache.extract(&pdf).expect("cached extraction");
+    assert_eq!(second, first);
+}
+
+#[cfg(unix)]
+#[test]
+fn checksum_mismatch_forces_reextraction() {
+    let dir = TempDir::new("mismatch");
+    let pdf = write_pdf(dir.path(), "manual.pdf", b"%PDF-1.7 payload");
+    let tool = fake_pdftotext(dir.path(), "printf 'first text\\n'");
+    let cache_root = dir.path().join("cache");
+    let cache = PdfCache::with_pdftotext(cache_root.clone(), tool.clone());
+
+    assert_eq!(cache.extract(&pdf).unwrap(), "first text\n");
+    let checksum_path = cache_root.join("manual.md5");
+    fs::write(&checksum_path, "00000000000000000000000000000000").unwrap();
+
+    fs::write(&tool, "#!/bin/sh\nprintf 'second text\\n'\n").expect("rewrite fake tool");
+    assert_eq!(cache.extract(&pdf).unwrap(), "second text\n");
+    assert_eq!(
+        fs::read_to_string(&checksum_path).unwrap().trim(),
+        md5_hex(b"%PDF-1.7 payload")
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn pdf_content_change_invalidates_the_cache() {
+    let dir = TempDir::new("pdf-change");
+    let pdf = write_pdf(dir.path(), "manual.pdf", b"%PDF first revision");
+    let tool = fake_pdftotext(dir.path(), "printf 'first\\n'");
+    let cache = PdfCache::with_pdftotext(dir.path().join("cache"), tool.clone());
+
+    assert_eq!(cache.extract(&pdf).unwrap(), "first\n");
+    fs::write(&pdf, b"%PDF second revision").unwrap();
+    fs::write(&tool, "#!/bin/sh\nprintf 'second\\n'\n").unwrap();
+    assert_eq!(cache.extract(&pdf).unwrap(), "second\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn missing_pdftotext_returns_a_typed_unsupported_error() {
+    let dir = TempDir::new("missing-tool");
+    let pdf = write_pdf(dir.path(), "manual.pdf", b"%PDF payload");
+    let cache = PdfCache::with_pdftotext(
+        dir.path().join("cache"),
+        dir.path().join("definitely-not-pdftotext"),
+    );
+
+    match cache.extract(&pdf) {
+        Err(Error::Unsupported(message)) => {
+            assert!(
+                message.contains("pdftotext"),
+                "message should name the missing tool: {message}"
+            );
+        }
+        other => panic!("expected Unsupported error, got {other:?}"),
+    }
+    assert!(!dir.path().join("cache").join("manual.txt").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn pdftotext_timeout_returns_a_typed_timeout_error() {
+    let dir = TempDir::new("timeout");
+    let pdf = write_pdf(dir.path(), "manual.pdf", b"%PDF payload");
+    let tool = fake_pdftotext(dir.path(), "exec sleep 5");
+    let cache_root = dir.path().join("cache");
+    let cache =
+        PdfCache::with_pdftotext(cache_root.clone(), tool).with_timeout(Duration::from_millis(150));
+
+    let started = Instant::now();
+    let error = cache.extract(&pdf).expect_err("extraction must time out");
+    assert!(
+        matches!(error, Error::Timeout(_)),
+        "expected Timeout error, got {error:?}"
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(3),
+        "timeout took {:?}",
+        started.elapsed()
+    );
+    assert!(!cache_root.join("manual.txt").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn pdftotext_failure_returns_a_typed_command_error_and_caches_nothing() {
+    let dir = TempDir::new("failure");
+    let pdf = write_pdf(dir.path(), "manual.pdf", b"%PDF payload");
+    let tool = fake_pdftotext(dir.path(), "echo 'broken pdf' >&2; exit 3");
+    let cache_root = dir.path().join("cache");
+    let cache = PdfCache::with_pdftotext(cache_root.clone(), tool);
+
+    match cache.extract(&pdf) {
+        Err(Error::Command(message)) => {
+            assert!(
+                message.contains("broken pdf"),
+                "stderr should be surfaced: {message}"
+            );
+        }
+        other => panic!("expected Command error, got {other:?}"),
+    }
+    assert!(!cache_root.join("manual.txt").exists());
+    assert!(!cache_root.join("manual.md5").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn empty_extraction_output_is_cached() {
+    let dir = TempDir::new("empty");
+    let pdf = write_pdf(dir.path(), "empty.pdf", b"%PDF payload");
+    let tool = fake_pdftotext(dir.path(), ":");
+    let cache_root = dir.path().join("cache");
+    let cache = PdfCache::with_pdftotext(cache_root.clone(), tool);
+
+    assert_eq!(cache.extract(&pdf).unwrap(), "");
+    assert_eq!(
+        fs::read_to_string(cache_root.join("empty.txt")).unwrap(),
+        ""
+    );
+    assert!(cache_root.join("empty.md5").exists());
+}
+
+#[test]
+fn rejects_parent_dir_components_before_touching_the_pdf() {
+    let dir = TempDir::new("traversal");
+    let root = dir.path();
+    let pdf = root.join("sub").join("..").join("real.pdf");
+    fs::create_dir_all(root.join("sub")).unwrap();
+    fs::write(root.join("real.pdf"), b"%PDF payload").unwrap();
+
+    // The executable does not exist, but traversal validation must fail first.
+    let cache = PdfCache::with_pdftotext(root.join("cache"), root.join("no-tool"));
+    match cache.extract(&pdf) {
+        Err(Error::InvalidArgument(message)) => {
+            assert!(message.contains(".."), "message={message}");
+        }
+        other => panic!("expected InvalidArgument, got {other:?}"),
+    }
+    assert!(!root.join("cache").exists());
+}
+
+#[test]
+fn rejects_non_files_and_missing_paths() {
+    let dir = TempDir::new("non-file");
+    let root = dir.path();
+    let directory = root.join("a-directory");
+    fs::create_dir_all(&directory).unwrap();
+    fs::write(root.join("real.pdf"), b"%PDF payload").unwrap();
+    let cache = PdfCache::with_pdftotext(root.join("cache"), root.join("no-tool"));
+
+    for path in [directory, root.join("missing.pdf")] {
+        match cache.extract(&path) {
+            Err(Error::InvalidArgument(message)) => {
+                assert!(
+                    message.contains("file"),
+                    "message should explain the file requirement: {message}"
+                );
+            }
+            other => panic!("expected InvalidArgument for {path:?}, got {other:?}"),
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn unusable_cache_root_returns_a_typed_error() {
+    let dir = TempDir::new("bad-root");
+    let pdf = write_pdf(dir.path(), "manual.pdf", b"%PDF payload");
+    let tool = fake_pdftotext(dir.path(), "printf 'text\\n'");
+    let root_file = dir.path().join("cache-is-a-file");
+    fs::write(&root_file, b"not a directory").unwrap();
+    let cache = PdfCache::with_pdftotext(root_file, tool);
+
+    match cache.extract(&pdf) {
+        Err(Error::Command(message)) => {
+            assert!(
+                message.contains("cache"),
+                "message should mention the cache directory: {message}"
+            );
+        }
+        other => panic!("expected Command error, got {other:?}"),
+    }
+}
+
+#[cfg(not(unix))]
+#[test]
+fn extraction_tests_skip_without_unix_fake_executables() {
+    eprintln!("skipping PDF extraction tests: fake shell executables require Unix permissions");
+}

@@ -1,0 +1,961 @@
+//! Typed RCL operations: [`RclClient`] builds one [`Request`] per operation,
+//! sends it through [`Transport`], and decodes the response.
+//!
+//! The client owns the transport, the connect timeout, and a one-byte request
+//! id. Ids start at `1`, increment for every request, and wrap from `255` to
+//! `1` without ever using `0` ([`next_id`]). Each operation runs under one
+//! deadline that covers both the send and the matching response.
+//!
+//! Wire conventions follow `docs/protocol-spec.md`:
+//!
+//! * memory reads/writes (`0x74/0x30`, `0x74/0x31`) use the fixed length byte
+//!   `10` and split at [`MAX_PACKET_SIZE`] (2048) bytes;
+//! * `execute`/`evaluate` (`0x72/0x04`, `0x72/0x05`) carry an eight-byte
+//!   `BufferSize` plus NUL-terminated text and switch to `Long16` when the
+//!   compact length no longer fits;
+//! * object subcommands (register, breakpoint, symbol) carry a
+//!   command-specific first length byte through
+//!   [`RequestFormat::CompactLen`].
+//!
+//! A nonzero response status is converted through [`status_error`] with the
+//! operation family, so `90..=93` resolve to the expected typed error.
+
+use std::time::Duration;
+
+use serde_json::Value;
+use tokio::time::timeout_at;
+
+use crate::config::Protocol;
+use crate::error::{ApiFamily, Error, Result};
+use crate::model::{
+    Address, Breakpoint, BreakpointImpl, BreakpointKind, Register, RegisterWidth, Symbol,
+    decode_eval_result, symbol_by_address_request, symbol_name_from_response, symbol_name_request,
+};
+use crate::rcl::status::{TargetState, status_error};
+use crate::rcl::{Transport, deadline_after};
+use crate::wire::{Reader, Request, RequestFormat, Response, Writer};
+
+/// Official `MAXPACKETSIZE`: the largest memory transfer per request.
+pub const MAX_PACKET_SIZE: u32 = 2048;
+
+/// `RAPI_CMD_DEVICE_SPECIFIC`.
+const COMMAND_DEVICE: u8 = 0x74;
+/// `RAPI_CMD_PING`.
+const COMMAND_PING: u8 = 0x73;
+/// `RAPI_CMD_EXECUTE_PRACTICE`.
+const COMMAND_EXECUTE_PRACTICE: u8 = 0x72;
+/// `RAPI_CMD_GETMSG`.
+const COMMAND_GET_MESSAGE: u8 = 0x76;
+
+/// `RAPI_DSCMD_GETSTATE`.
+const OPTION_GET_STATE: u8 = 0x10;
+/// `RAPI_DSCMD_REGISTER_OBJ_READ`.
+const OPTION_REGISTER_READ: u8 = 0x25;
+/// `RAPI_DSCMD_REGISTER_OBJ_WRITE`.
+const OPTION_REGISTER_WRITE: u8 = 0x26;
+/// `RAPI_DSCMD_MEMORY_READ`.
+const OPTION_MEMORY_READ: u8 = 0x30;
+/// `RAPI_DSCMD_MEMORY_WRITE`.
+const OPTION_MEMORY_WRITE: u8 = 0x31;
+/// `RAPI_DSCMD_BREAKPOINT_OBJ_WRITE`.
+const OPTION_BREAKPOINT_WRITE: u8 = 0x45;
+/// `RAPI_DSCMD_BREAKPOINT_LIST`.
+const OPTION_BREAKPOINT_LIST: u8 = 0x64;
+/// `RAPI_DSCMD_SYMBOL_GETBYADDRESS`.
+const OPTION_SYMBOL_BY_ADDRESS: u8 = 0x67;
+/// `RAPI_DSCMD_SYMBOL_QUERYOBJ`.
+const OPTION_SYMBOL_QUERY: u8 = 0x68;
+
+/// `T32_ExecuteCommand`: execute PRACTICE text and return error text.
+const PRACTICE_EXECUTE_COMMAND: u8 = 0x04;
+/// `T32_ExecuteFunction`: evaluate an expression and return typed text.
+const PRACTICE_EXECUTE_FUNCTION: u8 = 0x05;
+
+/// Fixed length byte of `T32_ReadMemory`/`T32_WriteMemory`: command, option,
+/// and the eight fixed address/access/size bytes; trailing write data is not
+/// counted.
+const MEMORY_LENGTH: u8 = 10;
+
+/// Length byte of a symbol-object query; the real size is in the `msgsize`
+/// field at payload offset 0.
+const SYMBOL_QUERY_LENGTH: u8 = 2;
+
+/// Size of one breakpoint-list record: `addr:u32`, flags:u8, `type:u32`,
+/// `auxtype:u32`.
+const BREAKPOINT_RECORD_LEN: usize = 13;
+
+/// `misc` selector of the breakpoint list request.
+const BREAKPOINT_LIST_FILTER: u8 = 0x77;
+
+/// The next request id: starts at `1` from `0` and wraps `255` to `1`.
+pub fn next_id(current: u8) -> u8 {
+    match current {
+        0 | 255 => 1,
+        other => other + 1,
+    }
+}
+
+/// Number of bytes to transfer in the next memory request.
+pub fn chunk_len(remaining: u32) -> u32 {
+    remaining.min(MAX_PACKET_SIZE)
+}
+
+/// One decoded `T32_GetMessage` response.
+///
+/// `kind` is the message type the official C API stores in a `uint16_t`, so
+/// the 32-bit wire value is truncated to its low 16 bits. `text` is the
+/// lossy-UTF-8 prefix before the first NUL.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteMessage {
+    pub kind: u16,
+    pub text: String,
+}
+
+/// A connected typed RCL client.
+#[derive(Debug)]
+pub struct RclClient {
+    transport: Transport,
+    timeout: Duration,
+    /// Request id of the most recent operation; `0` before the first one.
+    id: u8,
+}
+
+impl RclClient {
+    /// Opens a transport (including its handshake) and returns a client.
+    pub async fn connect(
+        host: &str,
+        port: u16,
+        protocol: Protocol,
+        timeout: Duration,
+    ) -> Result<Self> {
+        let transport = Transport::open(host, port, protocol, timeout).await?;
+        Ok(Self {
+            transport,
+            timeout,
+            id: 0,
+        })
+    }
+
+    /// Closes the transport. Calling it more than once is a no-op.
+    pub async fn disconnect(&mut self) -> Result<()> {
+        self.transport.close().await;
+        Ok(())
+    }
+
+    /// Checks connectivity with `T32_Ping` (`0x73/0x00`).
+    pub async fn ping(&mut self) -> Result<()> {
+        let response = self
+            .transact(COMMAND_PING, 0x00, Vec::new(), RequestFormat::Compact)
+            .await?;
+        ensure_success(ApiFamily::Ping, response)?;
+        Ok(())
+    }
+
+    /// Reads the debugger state with `T32_GetState` (`0x74/0x10`).
+    pub async fn target_state(&mut self) -> Result<TargetState> {
+        let response = self
+            .transact(
+                COMMAND_DEVICE,
+                OPTION_GET_STATE,
+                Vec::new(),
+                RequestFormat::Compact,
+            )
+            .await?;
+        let response = ensure_success(ApiFamily::State, response)?;
+        match response.payload.first() {
+            Some(state) => Ok(TargetState(u64::from(*state))),
+            None => Err(Error::Api {
+                code: 0,
+                detail: Some("empty get_state response".to_owned()),
+            }),
+        }
+    }
+
+    /// Executes one PRACTICE command and returns its error text.
+    ///
+    /// `T32_ExecuteCommand` runs under the client's configured timeout; use
+    /// [`Self::execute_with_timeout`] to override it (or to wait without a
+    /// deadline).
+    pub async fn execute(&mut self, cmd: &str) -> Result<String> {
+        self.execute_with_timeout(cmd, Some(self.timeout)).await
+    }
+
+    /// Executes one PRACTICE command under an explicit timeout.
+    ///
+    /// `None` means "no deadline" (a far-future deadline, so the transport
+    /// signatures stay unchanged); `Some(Duration::ZERO)` expires immediately.
+    /// Status errors use the `Command` family.
+    pub async fn execute_with_timeout(
+        &mut self,
+        cmd: &str,
+        timeout: Option<Duration>,
+    ) -> Result<String> {
+        self.execute_family(ApiFamily::Command, cmd, timeout).await
+    }
+
+    /// Executes one PRACTICE command with status errors in the `Practice`
+    /// family (used for macro declarations, assignments, and CMM scripts).
+    pub async fn execute_practice(&mut self, cmd: &str) -> Result<String> {
+        self.execute_practice_with_timeout(cmd, Some(self.timeout))
+            .await
+    }
+
+    /// [`Self::execute_practice`] under an explicit timeout.
+    pub async fn execute_practice_with_timeout(
+        &mut self,
+        cmd: &str,
+        timeout: Option<Duration>,
+    ) -> Result<String> {
+        self.execute_family(ApiFamily::Practice, cmd, timeout).await
+    }
+
+    /// Evaluates a PRACTICE expression and decodes the typed result.
+    ///
+    /// Status errors use the `Function` family.
+    pub async fn evaluate(&mut self, expr: &str) -> Result<Value> {
+        self.evaluate_family(ApiFamily::Function, expr).await
+    }
+
+    /// Evaluates a PRACTICE expression with status errors in the `Practice`
+    /// family (used by the global-macro tools).
+    pub async fn evaluate_practice(&mut self, expr: &str) -> Result<Value> {
+        self.evaluate_family(ApiFamily::Practice, expr).await
+    }
+
+    /// Shared `T32_ExecuteCommand` path with an operation family and timeout.
+    async fn execute_family(
+        &mut self,
+        family: ApiFamily,
+        cmd: &str,
+        timeout: Option<Duration>,
+    ) -> Result<String> {
+        let (payload, format) = text_request(cmd);
+        let response = self
+            .transact_with_timeout(
+                COMMAND_EXECUTE_PRACTICE,
+                PRACTICE_EXECUTE_COMMAND,
+                payload,
+                format,
+                timeout,
+            )
+            .await?;
+        let response = practice_success(family, response)?;
+        Ok(function_result_text(&response.payload).unwrap_or_default())
+    }
+
+    /// Shared `T32_ExecuteFunction` path with an operation family.
+    async fn evaluate_family(&mut self, family: ApiFamily, expr: &str) -> Result<Value> {
+        let (payload, format) = text_request(expr);
+        let response = self
+            .transact(
+                COMMAND_EXECUTE_PRACTICE,
+                PRACTICE_EXECUTE_FUNCTION,
+                payload,
+                format,
+            )
+            .await?;
+        let response = practice_success(family, response)?;
+        decode_function_result(family, &response.payload)
+    }
+
+    /// Reads `len` bytes of target memory in [`MAX_PACKET_SIZE`] chunks.
+    ///
+    /// The access class maps `None`/`D` to the data class (`0`) and `P` to the
+    /// program class (`1`); every other class is an invalid argument. A zero
+    /// length returns an empty vector without sending a request. A response
+    /// shorter than the requested chunk is returned as received and ends the
+    /// read; extra response bytes beyond the chunk are ignored.
+    pub async fn read_memory(&mut self, addr: &Address, len: u32) -> Result<Vec<u8>> {
+        if len == 0 {
+            return Ok(Vec::new());
+        }
+        let access = memory_access(addr)?;
+        let mut address_value = addr.value;
+        let mut remaining = len;
+        let mut data = Vec::new();
+
+        while remaining > 0 {
+            let chunk = chunk_len(remaining);
+            let request_address = u32_address(address_value)?;
+            let payload = memory_payload(request_address, access, chunk as u16);
+            let response = self
+                .transact(
+                    COMMAND_DEVICE,
+                    OPTION_MEMORY_READ,
+                    payload,
+                    RequestFormat::CompactLen(MEMORY_LENGTH),
+                )
+                .await?;
+            let response = ensure_success(ApiFamily::MemoryRead, response)?;
+
+            let received = response.payload.len().min(chunk as usize);
+            data.extend_from_slice(&response.payload[..received]);
+            if received < chunk as usize {
+                break;
+            }
+
+            address_value = address_value
+                .checked_add(u64::from(chunk))
+                .ok_or_else(|| Error::InvalidArgument("memory address overflow".to_owned()))?;
+            remaining -= chunk;
+        }
+        Ok(data)
+    }
+
+    /// Writes target memory in [`MAX_PACKET_SIZE`] chunks.
+    ///
+    /// Every request keeps the fixed length byte `10`; the data follows the
+    /// eight fixed bytes and is not counted by that byte. Empty data is a
+    /// no-op. The access class mapping is the same as [`Self::read_memory`].
+    pub async fn write_memory(&mut self, addr: &Address, data: &[u8]) -> Result<()> {
+        if data.is_empty() {
+            return Ok(());
+        }
+        let access = memory_access(addr)?;
+        let mut address_value = addr.value;
+        let mut offset = 0usize;
+
+        while offset < data.len() {
+            let chunk = (data.len() - offset).min(MAX_PACKET_SIZE as usize);
+            let request_address = u32_address(address_value)?;
+            let mut payload = memory_payload(request_address, access, chunk as u16);
+            payload.extend_from_slice(&data[offset..offset + chunk]);
+
+            let response = self
+                .transact(
+                    COMMAND_DEVICE,
+                    OPTION_MEMORY_WRITE,
+                    payload,
+                    RequestFormat::CompactLen(MEMORY_LENGTH),
+                )
+                .await?;
+            ensure_success(ApiFamily::MemoryWrite, response)?;
+
+            address_value = address_value
+                .checked_add(chunk as u64)
+                .ok_or_else(|| Error::InvalidArgument("memory address overflow".to_owned()))?;
+            offset += chunk;
+        }
+        Ok(())
+    }
+
+    /// Reads a register object by name.
+    ///
+    /// This is [`Self::read_register_on`] without a core selector; the
+    /// default core (PowerView's focus) is used.
+    pub async fn read_register(&mut self, name: &str) -> Result<Register> {
+        self.read_register_on(name, None).await
+    }
+
+    /// Reads a register object by name on an optional target core.
+    ///
+    /// There is no official width lookup, so widths are tried in the order
+    /// R64, R32, R128, R256, R512 and the first decodable success wins. If all
+    /// five attempts fail, the first error is returned. An optional `core`
+    /// is written as the `CO` tag of every request.
+    pub async fn read_register_on(&mut self, name: &str, core: Option<u16>) -> Result<Register> {
+        checked_padded_length(name)?;
+        let widths = [
+            RegisterWidth::R64,
+            RegisterWidth::R32,
+            RegisterWidth::R128,
+            RegisterWidth::R256,
+            RegisterWidth::R512,
+        ];
+        let mut first_error = None;
+
+        for width in widths {
+            let mut writer = Writer::new();
+            Register::encode_read(name, width, core, &mut writer);
+            let payload = writer.into_inner();
+            let length = object_length(&payload)?;
+
+            let response = self
+                .transact(
+                    COMMAND_DEVICE,
+                    OPTION_REGISTER_READ,
+                    payload,
+                    RequestFormat::CompactLen(length),
+                )
+                .await?;
+            if response.status != 0 {
+                if first_error.is_none() {
+                    first_error = Some(status_error(ApiFamily::Register, &response));
+                }
+                continue;
+            }
+
+            match Register::decode(&mut Reader::new(&response.payload)) {
+                Ok(register) => return Ok(register),
+                Err(error) => {
+                    if first_error.is_none() {
+                        first_error = Some(error);
+                    }
+                }
+            }
+        }
+
+        Err(first_error
+            .unwrap_or_else(|| Error::Register(format!("register '{name}' could not be read"))))
+    }
+
+    /// Writes a register object by name.
+    ///
+    /// This is [`Self::write_register_on`] without a core selector; the
+    /// default core (PowerView's focus) is used.
+    pub async fn write_register(&mut self, name: &str, value: &[u8]) -> Result<()> {
+        self.write_register_on(name, None, value).await
+    }
+
+    /// Writes a register object by name on an optional target core.
+    ///
+    /// The width comes from the value length: 4 bytes = R32, 8 = R64,
+    /// 16 = R128, 32 = R256, 64 = R512. The payload is the register parameter
+    /// block (including the optional `CO` tag) followed by the raw value
+    /// bytes.
+    pub async fn write_register_on(
+        &mut self,
+        name: &str,
+        core: Option<u16>,
+        value: &[u8],
+    ) -> Result<()> {
+        let width = match value.len() {
+            4 => RegisterWidth::R32,
+            8 => RegisterWidth::R64,
+            16 => RegisterWidth::R128,
+            32 => RegisterWidth::R256,
+            64 => RegisterWidth::R512,
+            other => {
+                return Err(Error::InvalidArgument(format!(
+                    "register value must be 4, 8, 16, 32, or 64 bytes, got {other}"
+                )));
+            }
+        };
+        checked_padded_length(name)?;
+
+        let mut writer = Writer::new();
+        Register::encode_read(name, width, core, &mut writer);
+        writer.bytes(value);
+        let payload = writer.into_inner();
+        let length = object_length(&payload)?;
+
+        let response = self
+            .transact(
+                COMMAND_DEVICE,
+                OPTION_REGISTER_WRITE,
+                payload,
+                RequestFormat::CompactLen(length),
+            )
+            .await?;
+        ensure_success(ApiFamily::Register, response)?;
+        Ok(())
+    }
+
+    /// Writes a breakpoint object (`set` byte `1`).
+    pub async fn set_breakpoint(&mut self, bp: &Breakpoint) -> Result<()> {
+        self.write_breakpoint_object(1, bp).await
+    }
+
+    /// Lists the breakpoints currently configured in TRACE32.
+    ///
+    /// The response payload is `count:u16` followed by 13-byte records; an
+    /// incomplete trailing record is ignored.
+    pub async fn list_breakpoints(&mut self) -> Result<Vec<Breakpoint>> {
+        let response = self
+            .transact(
+                COMMAND_DEVICE,
+                OPTION_BREAKPOINT_LIST,
+                vec![BREAKPOINT_LIST_FILTER, 0x00],
+                RequestFormat::Compact,
+            )
+            .await?;
+        let response = ensure_success(ApiFamily::BreakpointRead, response)?;
+        Ok(decode_breakpoint_list(&response.payload))
+    }
+
+    /// Deletes the program breakpoint at `addr` (`set` byte `0`).
+    pub async fn delete_breakpoint(&mut self, addr: &Address) -> Result<()> {
+        let bp = Breakpoint {
+            address: addr.clone(),
+            kind: BreakpointKind::Program,
+            imp: BreakpointImpl::Auto,
+            size: None,
+            action: 0,
+            enabled: true,
+            core: None,
+        };
+        self.write_breakpoint_object(0, &bp).await
+    }
+
+    /// Queries a symbol object by name (`0x74/0x68`).
+    ///
+    /// An empty response, or one that decodes to no name and no other tags,
+    /// means the symbol was not found.
+    pub async fn symbol_by_name(&mut self, name: &str) -> Result<Option<Symbol>> {
+        checked_padded_length(name)?;
+        let block = symbol_name_request(name);
+        let message_size = block
+            .len()
+            .checked_add(6)
+            .and_then(|size| u16::try_from(size).ok())
+            .ok_or_else(|| symbol_message_too_long(block.len()))?;
+
+        let mut payload = Vec::with_capacity(2 + block.len());
+        payload.extend_from_slice(&message_size.to_le_bytes());
+        payload.extend_from_slice(&block);
+
+        let response = self
+            .transact(
+                COMMAND_DEVICE,
+                OPTION_SYMBOL_QUERY,
+                payload,
+                RequestFormat::CompactLen(SYMBOL_QUERY_LENGTH),
+            )
+            .await?;
+        let response = ensure_success(ApiFamily::Symbol, response)?;
+        if response.payload.is_empty() {
+            return Ok(None);
+        }
+
+        let symbol = Symbol::decode(&mut Reader::new(&response.payload))?;
+        let empty = symbol.name.is_empty()
+            && symbol.address.is_none()
+            && symbol.size.is_none()
+            && symbol.path.is_none();
+        Ok(if empty { None } else { Some(symbol) })
+    }
+
+    /// Queries the symbol name at an address (`0x74/0x67`).
+    ///
+    /// An empty name means the address is not a symbol start, so the result
+    /// is `None`; otherwise the symbol carries the requested address.
+    pub async fn symbol_by_address(&mut self, addr: &Address) -> Result<Option<Symbol>> {
+        let payload = symbol_by_address_request(u32_address(addr.value)?, 256);
+        let response = self
+            .transact(
+                COMMAND_DEVICE,
+                OPTION_SYMBOL_BY_ADDRESS,
+                payload,
+                RequestFormat::Compact,
+            )
+            .await?;
+        let response = ensure_success(ApiFamily::Symbol, response)?;
+
+        let name = symbol_name_from_response(&response.payload);
+        Ok(if name.is_empty() {
+            None
+        } else {
+            Some(Symbol {
+                name,
+                address: Some(addr.clone()),
+                size: None,
+                path: None,
+            })
+        })
+    }
+
+    /// Reads a variable through `Var.VALUE(<name>)` (`0x72/0x05`).
+    ///
+    /// Status errors use the `Variable` family rather than `Function`.
+    pub async fn read_variable(&mut self, name: &str) -> Result<Value> {
+        let expression = format!("Var.VALUE({name})");
+        let (payload, format) = text_request(&expression);
+        let response = self
+            .transact(
+                COMMAND_EXECUTE_PRACTICE,
+                PRACTICE_EXECUTE_FUNCTION,
+                payload,
+                format,
+            )
+            .await?;
+        let response = practice_success(ApiFamily::Variable, response)?;
+        decode_function_result(ApiFamily::Variable, &response.payload)
+    }
+
+    /// Writes a variable through `Var.Assign <name>=<value>` (`0x72/0x04`).
+    ///
+    /// Status errors use the `Variable` family rather than `Command`.
+    pub async fn write_variable(&mut self, name: &str, value: &str) -> Result<()> {
+        let command = format!("Var.Assign {name}={value}");
+        let (payload, format) = text_request(&command);
+        let response = self
+            .transact(
+                COMMAND_EXECUTE_PRACTICE,
+                PRACTICE_EXECUTE_COMMAND,
+                payload,
+                format,
+            )
+            .await?;
+        practice_success(ApiFamily::Variable, response)?;
+        Ok(())
+    }
+
+    /// Reads the most recent TRACE32 message line and its type (`0x76/0x00`).
+    ///
+    /// The payload starts with a four-byte little-endian message type stored
+    /// as a `uint16_t` by the official `T32_GetMessage`, followed by the text
+    /// up to the first NUL. Payloads shorter than four bytes carry no type
+    /// (kind `0`) and their text starts at offset 0.
+    pub async fn message(&mut self) -> Result<RemoteMessage> {
+        let response = self
+            .transact(
+                COMMAND_GET_MESSAGE,
+                0x00,
+                Vec::new(),
+                RequestFormat::Compact,
+            )
+            .await?;
+        let response = ensure_success(ApiFamily::GetMessage, response)?;
+        Ok(decode_message(&response.payload))
+    }
+
+    /// Reads the most recent TRACE32 message text (`0x76/0x00`).
+    ///
+    /// This is [`Self::message`] with the type code discarded.
+    pub async fn last_message(&mut self) -> Result<String> {
+        Ok(self.message().await?.text)
+    }
+
+    /// Sends one request and waits for the response with the same id.
+    async fn transact(
+        &mut self,
+        command: u8,
+        option: u8,
+        payload: Vec<u8>,
+        format: RequestFormat,
+    ) -> Result<Response> {
+        self.transact_with_timeout(command, option, payload, format, Some(self.timeout))
+            .await
+    }
+
+    /// Sends one request and waits for the response under an explicit timeout.
+    ///
+    /// `None` uses a far-future deadline instead of changing the transport
+    /// signatures; unrepresentable spans (for example `Duration::MAX`) saturate
+    /// to the same far-future deadline rather than panicking.
+    async fn transact_with_timeout(
+        &mut self,
+        command: u8,
+        option: u8,
+        payload: Vec<u8>,
+        format: RequestFormat,
+        timeout: Option<Duration>,
+    ) -> Result<Response> {
+        let id = next_id(self.id);
+        self.id = id;
+        let request = Request {
+            command,
+            option,
+            id,
+            payload,
+        };
+        let deadline = deadline_after(timeout);
+
+        let sent = timeout_at(deadline, self.transport.send_request_as(&request, format)).await;
+        match sent {
+            Err(_) => {
+                return Err(Error::Timeout(format!(
+                    "sending RCL message id {id} timed out"
+                )));
+            }
+            Ok(Err(error)) => return Err(error),
+            Ok(Ok(())) => {}
+        }
+        self.transport.recv_response(id, deadline).await
+    }
+
+    /// Sends a breakpoint object with the given `set` flag.
+    async fn write_breakpoint_object(&mut self, set: u8, bp: &Breakpoint) -> Result<()> {
+        let mut writer = Writer::new();
+        bp.encode(&mut writer);
+        let block = writer.into_inner();
+
+        let mut payload = Vec::with_capacity(2 + block.len());
+        payload.push(set);
+        payload.push(0x00);
+        payload.extend_from_slice(&block);
+        let length = object_length(&payload)?;
+
+        let response = self
+            .transact(
+                COMMAND_DEVICE,
+                OPTION_BREAKPOINT_WRITE,
+                payload,
+                RequestFormat::CompactLen(length),
+            )
+            .await?;
+        ensure_success(ApiFamily::BreakpointWrite, response)?;
+        Ok(())
+    }
+}
+
+/// Returns the response on success, or the family-mapped error otherwise.
+fn ensure_success(family: ApiFamily, response: Response) -> Result<Response> {
+    if response.status == 0 {
+        Ok(response)
+    } else {
+        Err(status_error(family, &response))
+    }
+}
+
+/// Returns the response on success, or the structured PRACTICE error.
+///
+/// `0x72/0x04` and `0x72/0x05` responses keep their layout on failure
+/// (`docs/protocol-spec.md` §3.3 and §3.3.1): the text length is the `u32` at
+/// payload offset 4 and the text starts at payload offset 8. Those offsets are
+/// relative to the RCL payload, i.e. they are `T32_INBUFFER[8]` and
+/// `T32_INBUFFER[12]` in the official C API.
+fn practice_success(family: ApiFamily, response: Response) -> Result<Response> {
+    if response.status == 0 {
+        Ok(response)
+    } else {
+        Err(practice_status_error(family, &response))
+    }
+}
+
+/// Builds the typed error for a failed `0x04`/`0x05` response.
+///
+/// The detail is the lossy UTF-8, trimmed text field at payload offset 8, with
+/// its length taken from payload offset 4 and clamped to the available bytes.
+/// An empty or too-short field falls back to [`status_error`] so the mapping's
+/// default text is still produced.
+fn practice_status_error(family: ApiFamily, response: &Response) -> Error {
+    let payload = &response.payload;
+    if payload.len() >= 8 {
+        let length = u32::from_le_bytes([payload[4], payload[5], payload[6], payload[7]]) as usize;
+        let available = payload.len() - 8;
+        let end = 8 + length.min(available);
+        let text = String::from_utf8_lossy(&payload[8..end]).trim().to_owned();
+        if !text.is_empty() {
+            return Error::from_status(family, response.status, Some(text));
+        }
+    }
+    status_error(family, response)
+}
+
+/// Converts a memory address into the 32-bit field used by `0x74/0x30`/`31`.
+fn u32_address(value: u64) -> Result<u32> {
+    u32::try_from(value).map_err(|_| {
+        Error::InvalidArgument(format!(
+            "address 0x{value:x} does not fit in the 32-bit Remote API address field"
+        ))
+    })
+}
+
+/// Maps [`Address::access`] to the `T32_ReadMemory`/`T32_WriteMemory` class.
+fn memory_access(address: &Address) -> Result<u8> {
+    match address.access.as_deref() {
+        None | Some("D") => Ok(0),
+        Some("P") => Ok(1),
+        Some(other) => Err(Error::InvalidArgument(format!(
+            "unsupported memory access class '{other}' (expected D or P)"
+        ))),
+    }
+}
+
+/// Builds the eight fixed bytes of a memory request.
+fn memory_payload(address: u32, access: u8, size: u16) -> Vec<u8> {
+    let mut payload = Vec::with_capacity(8);
+    payload.extend_from_slice(&address.to_le_bytes());
+    payload.push(access);
+    payload.push(0x00);
+    payload.extend_from_slice(&size.to_le_bytes());
+    payload
+}
+
+/// The compact `len` byte counts command, option, `BufferSize`, text, and NUL:
+/// `2 + 4 + text.len() + 1` (`docs/protocol-spec.md` §2.1 and §3.3). Text uses
+/// the compact envelope while that value fits its `u8` field.
+const COMPACT_TEXT_MAX: usize = 255 - 6 - 1;
+
+/// Builds the payload and wire form shared by `execute` and `evaluate`.
+///
+/// The payload is `BufferSize:u32 = 2048 | text | NUL`. The compact envelope
+/// is used while its length byte fits ([`COMPACT_TEXT_MAX`]); longer text uses
+/// `Long16`.
+fn text_request(text: &str) -> (Vec<u8>, RequestFormat) {
+    let mut payload = Vec::with_capacity(5 + text.len());
+    payload.extend_from_slice(&MAX_PACKET_SIZE.to_le_bytes());
+    payload.extend_from_slice(text.as_bytes());
+    payload.push(0);
+
+    let format = if text.len() <= COMPACT_TEXT_MAX {
+        RequestFormat::Compact
+    } else {
+        RequestFormat::Long16
+    };
+    (payload, format)
+}
+
+/// Extracts `(result_type, text)` from an `ExecuteFunction` response.
+///
+/// Per `docs/protocol-spec.md` §3.3.1, `payload[0..4]` is the result type,
+/// `payload[4..8]` the text length, and the text starts at payload offset 8.
+/// `None` means fewer than eight fixed bytes were present.
+fn function_result(payload: &[u8]) -> Option<(u32, String)> {
+    if payload.len() < 8 {
+        return None;
+    }
+    let result_type = u32::from_le_bytes([payload[0], payload[1], payload[2], payload[3]]);
+    let result_size = u32::from_le_bytes([payload[4], payload[5], payload[6], payload[7]]) as usize;
+    let available = payload.len() - 8;
+    let length = result_size.min(available);
+    Some((
+        result_type,
+        String::from_utf8_lossy(&payload[8..8 + length]).into_owned(),
+    ))
+}
+
+/// Returns the result text of an `ExecuteCommand` response, or an empty
+/// string when the response is too short to carry it.
+fn function_result_text(payload: &[u8]) -> Option<String> {
+    function_result(payload).map(|(_, text)| text)
+}
+
+/// Decodes an `ExecuteFunction` payload through [`decode_eval_result`].
+fn decode_function_result(family: ApiFamily, payload: &[u8]) -> Result<Value> {
+    let (result_type, text) =
+        function_result(payload).ok_or_else(|| truncated_function_response(family))?;
+    Ok(decode_eval_result(result_type, &text))
+}
+
+/// Builds the malformed-response error for the operation family.
+fn truncated_function_response(family: ApiFamily) -> Error {
+    let message = "truncated function response".to_owned();
+    match family {
+        ApiFamily::Variable => Error::Variable(message),
+        ApiFamily::Practice => Error::Practice(message),
+        ApiFamily::Command => Error::Command(message),
+        _ => Error::Function(message),
+    }
+}
+
+/// The first length byte of an object request is the whole message size
+/// (`4 + payload.len()`) and must fit in one byte.
+fn object_length(payload: &[u8]) -> Result<u8> {
+    let total = payload
+        .len()
+        .checked_add(4)
+        .ok_or_else(|| Error::InvalidArgument("RCL object message length overflow".to_owned()))?;
+    u8::try_from(total).map_err(|_| {
+        Error::InvalidArgument(format!(
+            "RCL object message is too long for its 8-bit length field ({total} bytes)"
+        ))
+    })
+}
+
+/// Ensures a `NM` name field (length plus NUL, padded to even) fits the
+/// object codec's `u16` length.
+fn checked_padded_length(name: &str) -> Result<usize> {
+    let unpadded = name
+        .len()
+        .checked_add(1)
+        .ok_or_else(|| name_too_long(name.len()))?;
+    let padded = unpadded
+        .checked_add(unpadded % 2)
+        .ok_or_else(|| name_too_long(name.len()))?;
+    if padded > usize::from(u16::MAX) {
+        return Err(name_too_long(name.len()));
+    }
+    Ok(padded)
+}
+
+fn name_too_long(length: usize) -> Error {
+    Error::InvalidArgument(format!(
+        "name is too long for the RCL object encoding ({length} bytes; the name field is 16-bit)"
+    ))
+}
+
+fn symbol_message_too_long(length: usize) -> Error {
+    Error::InvalidArgument(format!(
+        "symbol query message is too long ({length} bytes; the msgsize field is 16-bit)"
+    ))
+}
+
+/// Decodes the `count:u16` + 13-byte-record breakpoint list payload.
+fn decode_breakpoint_list(payload: &[u8]) -> Vec<Breakpoint> {
+    if payload.len() < 2 {
+        return Vec::new();
+    }
+    let count = usize::from(u16::from_le_bytes([payload[0], payload[1]]));
+    let available = (payload.len() - 2) / BREAKPOINT_RECORD_LEN;
+    let mut breakpoints = Vec::with_capacity(count.min(available));
+
+    let mut offset = 2;
+    for _ in 0..count {
+        if payload.len() - offset < BREAKPOINT_RECORD_LEN {
+            break;
+        }
+        let record = &payload[offset..offset + BREAKPOINT_RECORD_LEN];
+        let address = u64::from(u32::from_le_bytes([
+            record[0], record[1], record[2], record[3],
+        ]));
+        let enabled = record[4] & 0x01 != 0;
+        let kind_code = u32::from_le_bytes([record[5], record[6], record[7], record[8]]);
+        let aux_code = u32::from_le_bytes([record[9], record[10], record[11], record[12]]);
+
+        breakpoints.push(Breakpoint {
+            address: Address {
+                access: None,
+                machine: None,
+                space: None,
+                value: address,
+            },
+            kind: breakpoint_kind(kind_code),
+            imp: breakpoint_impl(aux_code),
+            size: None,
+            action: 0,
+            enabled,
+            core: None,
+        });
+        offset += BREAKPOINT_RECORD_LEN;
+    }
+    breakpoints
+}
+
+/// Maps a breakpoint-list type code; unknown codes degrade to `Program`.
+fn breakpoint_kind(code: u32) -> BreakpointKind {
+    match code {
+        0x02 => BreakpointKind::Read,
+        0x04 => BreakpointKind::Write,
+        0x06 => BreakpointKind::ReadWrite,
+        _ => BreakpointKind::Program,
+    }
+}
+
+/// Maps a breakpoint-list auxiliary code to the implementation; unknown codes
+/// degrade to `Auto`.
+fn breakpoint_impl(code: u32) -> BreakpointImpl {
+    match code {
+        0x01 => BreakpointImpl::Soft,
+        0x02 => BreakpointImpl::OnChip,
+        0x04 => BreakpointImpl::Hard,
+        0x08 => BreakpointImpl::Mark,
+        _ => BreakpointImpl::Auto,
+    }
+}
+
+/// Extracts the type and text of a `T32_GetMessage` response.
+///
+/// Per the official `T32_GetMessage` (`hremote.c`), the response payload holds
+/// a four-byte little-endian `uint32_t` message type at offset 0 and the
+/// NUL-terminated message text at offset 4. The C API copies the type into a
+/// `uint16_t`, so the value is truncated to its low 16 bits. A payload
+/// shorter than four bytes has no type field (`kind = 0`), and its text
+/// starts at offset 0.
+fn decode_message(payload: &[u8]) -> RemoteMessage {
+    let (kind, text) = if payload.len() >= 4 {
+        let raw = u32::from_le_bytes([payload[0], payload[1], payload[2], payload[3]]);
+        (raw as u16, &payload[4..])
+    } else {
+        (0, payload)
+    };
+    let end = text
+        .iter()
+        .position(|byte| *byte == 0)
+        .unwrap_or(text.len());
+    RemoteMessage {
+        kind,
+        text: String::from_utf8_lossy(&text[..end]).into_owned(),
+    }
+}

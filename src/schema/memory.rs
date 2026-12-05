@@ -1,0 +1,128 @@
+//! Target memory and peripheral-register tools.
+
+use rmcp::model::Tool;
+use serde_json::json;
+
+use super::tool;
+
+/// Memory reads/writes, string reads, hexdumps, searches and PER reads.
+pub fn tools() -> Vec<Tool> {
+    vec![
+        tool(
+            "read_memory",
+            "Read raw target memory at an address and return a lowercase hex string, an ASCII rendering and the actual byte length.",
+            json!({
+                "address": {"type": "string"},
+                "length": {"type": "integer"}
+            }),
+            &["address", "length"],
+        ),
+        tool(
+            "read_memory_typed",
+            "Decode one scalar of the requested type and byte order from target memory and return its numeric value; halt the target for reliable reads.",
+            json!({
+                "address": {"type": "string"},
+                "byteorder": {
+                    "type": "string",
+                    "default": "little",
+                    "enum": ["little", "big"]
+                },
+                "type": {
+                    "enum": [
+                        "int8",
+                        "uint8",
+                        "int16",
+                        "uint16",
+                        "int32",
+                        "uint32",
+                        "int64",
+                        "uint64",
+                        "float",
+                        "double"
+                    ],
+                    "type": "string"
+                }
+            }),
+            &["address", "type"],
+        ),
+        tool(
+            "write_memory_typed",
+            "Encode a scalar with the requested type and byte order, store it at the given address, and return status written with the echoed value.",
+            json!({
+                "address": {"type": "string"},
+                "byteorder": {
+                    "type": "string",
+                    "default": "little",
+                    "enum": ["little", "big"]
+                },
+                "type": {
+                    "enum": [
+                        "int8",
+                        "uint8",
+                        "int16",
+                        "uint16",
+                        "int32",
+                        "uint32",
+                        "int64",
+                        "uint64",
+                        "float",
+                        "double"
+                    ],
+                    "type": "string"
+                },
+                "value": {}
+            }),
+            &["address", "type", "value"],
+        ),
+        tool(
+            "read_string",
+            "Read a NUL-terminated C string from target memory up to max_length characters and return the decoded text with its byte length.",
+            json!({
+                "address": {"type": "string"},
+                "max_length": {"type": "integer", "default": 256}
+            }),
+            &["address"],
+        ),
+        tool(
+            "dump_memory_formatted",
+            "Render target memory as a hexdump with 16 bytes per line, showing address, spaced hex bytes and ASCII, and return it with the byte count.",
+            json!({
+                "address": {"type": "string"},
+                "length": {"type": "integer", "default": 256}
+            }),
+            &["address"],
+        ),
+        tool(
+            "write_memory",
+            "Write hexadecimal bytes to target memory at an address and return the echoed input plus the number of bytes written.",
+            json!({
+                "address": {"type": "string"},
+                "data": {"type": "string"}
+            }),
+            &["address", "data"],
+        ),
+        tool(
+            "search_memory",
+            "Scan a start/end address range for the first match of a hex byte pattern and return found, the hit address and the echoed search_range.",
+            json!({
+                "end_address": {"type": "string"},
+                "pattern": {"type": "string"},
+                "start_address": {"type": "string"}
+            }),
+            &["end_address", "pattern", "start_address"],
+        ),
+        tool(
+            "per_read_register",
+            "Read a peripheral register as 1, 2 or 4 little-endian bytes and return the combined integer with its hexadecimal form.",
+            json!({
+                "access_width": {
+                    "type": "string",
+                    "default": "long",
+                    "enum": ["byte", "word", "long"]
+                },
+                "address": {"type": "string"}
+            }),
+            &["address"],
+        ),
+    ]
+}
