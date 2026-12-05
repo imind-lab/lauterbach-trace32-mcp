@@ -162,3 +162,36 @@ fn descriptions_are_present_printable_and_original() {
         );
     }
 }
+
+#[test]
+fn capability_guidance_is_present_in_descriptions() {
+    let tools = tools_by_name();
+    let description_of = |name: &str| {
+        tools[name]
+            .description
+            .as_deref()
+            .unwrap_or_else(|| panic!("{name}: missing description"))
+    };
+    assert!(
+        description_of("read_variable").contains("flags[0]"),
+        "read_variable must teach indexed array names"
+    );
+    assert!(
+        description_of("read_variable").contains("read_memory"),
+        "read_variable must point whole-array reads at read_memory"
+    );
+    assert!(
+        description_of("evaluate_expression").contains("pointer"),
+        "evaluate_expression must advertise structured-expression reads"
+    );
+    assert!(
+        description_of("write_variable").contains("scalar only"),
+        "write_variable must state the scalar-only boundary"
+    );
+    for name in ["read_memory_typed", "write_memory_typed"] {
+        assert!(
+            description_of(name).contains("exact supported name"),
+            "{name} must require an exact type name"
+        );
+    }
+}

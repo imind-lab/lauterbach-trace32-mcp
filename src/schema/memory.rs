@@ -21,7 +21,7 @@ pub fn tools() -> Vec<Tool> {
         ),
         tool(
             "read_memory_typed",
-            "Decode one scalar of the requested type and byte order from target memory and return its numeric value; halt the target for reliable reads.",
+            "Decode one scalar of the requested type and byte order from target memory and return its numeric value; halt the target for reliable reads. type must be an exact supported name (int8/uint8/.../double, see the schema enum).",
             json!({
                 "address": {"type": "string"},
                 "byteorder": {
@@ -49,7 +49,7 @@ pub fn tools() -> Vec<Tool> {
         ),
         tool(
             "write_memory_typed",
-            "Encode a scalar with the requested type and byte order, store it at the given address, and return status written with the echoed value.",
+            "Encode a scalar with the requested type and byte order, store it at the given address, and return status written with the echoed value. type must be an exact supported name (int8/uint8/.../double, see the schema enum).",
             json!({
                 "address": {"type": "string"},
                 "byteorder": {

@@ -33,7 +33,7 @@ pub fn tools() -> Vec<Tool> {
         ),
         tool(
             "evaluate_expression",
-            "Evaluate a C/C++ expression and return its value and type, optionally adding a hex form; failures appear in an error field instead of failing the call.",
+            "Evaluate a C/C++ expression and return its value and type, optionally adding a hex form; failures appear in an error field instead of failing the call. Prefer this tool for structured data: array elements (flags[0]), struct fields (v.f), pointer dereferences (*(int*)0x1000), and floats; read_variable reads a single scalar symbol only.",
             json!({
                 "expression": {"type": "string"},
                 "format": {
