@@ -11,9 +11,12 @@
 //!
 //! Sessions are opened through the `connect` tool itself: the server's client
 //! slot is private, so that is the only in-process way to point a session at
-//! the mock's port. The 5-second autoconnect always fails silently against the
-//! base config's closed port and never lands a session.
+//! the mock's port. The server is built with [`T32Server::new`], which never
+//! connects on construction and (unlike the CLI entry point) never spawns the
+//! background autoconnect loop, so each test's explicit `connect` is the only
+//! session that can exist.
 
+use std::path::PathBuf;
 use std::time::Duration;
 
 use lauterbach_trace32_mcp::config::{Config, Protocol};
@@ -161,21 +164,28 @@ fn function_payload(result_type: u32, text: &str) -> Vec<u8> {
 // Harness
 // ---------------------------------------------------------------------------
 
-fn e2e_config(port: u16) -> Config {
-    let scratch = std::env::temp_dir().join(format!(
-        "lauterbach-trace32-mcp-e2e-{}-{port}",
-        std::process::id()
-    ));
+fn e2e_config(port: u16, t32_dir: PathBuf) -> Config {
     Config {
         host: "127.0.0.1".to_owned(),
         port,
         protocol: Protocol::Tcp,
         timeout: Duration::from_secs(2),
-        t32_dir: scratch.clone(),
+        t32_dir: t32_dir.clone(),
         hints: None,
-        cache_dir: scratch,
+        cache_dir: t32_dir,
         verbose: 0,
     }
+}
+
+/// A scratch directory for configs that do not need real installed content.
+///
+/// The path is unique per test process and port; nothing is cleaned up
+/// automatically because the directory stays empty.
+fn scratch_dir(port: u16) -> PathBuf {
+    std::env::temp_dir().join(format!(
+        "lauterbach-trace32-mcp-e2e-{}-{port}",
+        std::process::id()
+    ))
 }
 
 /// Start a real `T32Server` on one end of a duplex pipe and return a client
@@ -193,7 +203,19 @@ async fn connect_server(config: Config) -> RunningService<RoleClient, ClientConf
         .expect("client should initialize")
 }
 
+/// Bind a loopback listener for one mock TRACE32.
+async fn bind_mock() -> (TcpListener, u16) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    (listener, port)
+}
+
 /// Serve requests until the client disconnects, delegating each response.
+///
+/// The brief pins `spawn_mock(respond) -> (TcpListener, u16, JoinHandle)`; the
+/// bind is split out so a test can hold the listener before spawning, but the
+/// `bind_mock` + `spawn_mock(listener, ..)` pair keeps the pinned contract's
+/// outputs (port + join handle) available at the call site.
 async fn spawn_mock(
     listener: TcpListener,
     mut respond: impl FnMut(&Request) -> (u8, Vec<u8>) + Send + 'static,
@@ -210,12 +232,6 @@ async fn spawn_mock(
                 .unwrap();
         }
     })
-}
-
-async fn bind_mock() -> (TcpListener, u16) {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let port = listener.local_addr().unwrap().port();
-    (listener, port)
 }
 
 fn text_of(result: &CallToolResult) -> String {
@@ -264,9 +280,22 @@ async fn setup(
     tokio::task::JoinHandle<()>,
     String,
 ) {
+    setup_in(scratch_dir, respond).await
+}
+
+/// [`setup`] with an explicit `t32_dir`, for tests that install real
+/// files (pdf/per fixtures) into the config's directories.
+async fn setup_in(
+    t32_dir: impl Fn(u16) -> PathBuf,
+    respond: impl FnMut(&Request) -> (u8, Vec<u8>) + Send + 'static,
+) -> (
+    RunningService<RoleClient, ClientConfig>,
+    tokio::task::JoinHandle<()>,
+    String,
+) {
     let (listener, port) = bind_mock().await;
     let server = spawn_mock(listener, respond).await;
-    let client = connect_server(e2e_config(port)).await;
+    let client = connect_server(e2e_config(port, t32_dir(port))).await;
     let connected = connect_via_tool(&client, port).await;
     (client, server, connected)
 }
@@ -277,17 +306,12 @@ async fn setup(
 
 #[tokio::test]
 async fn connect_ping_disconnect_lifecycle() {
-    let (listener, port) = bind_mock().await;
-    let server = spawn_mock(listener, |request| {
-        match (request.command, request.option) {
-            (0x73, 0x00) => (0, Vec::new()), // ping
-            _ => (90, b"unexpected request".to_vec()),
-        }
+    let (client, server, connected) = setup(|request| match (request.command, request.option) {
+        (0x73, 0x00) => (0, Vec::new()), // ping
+        _ => (90, b"unexpected request".to_vec()),
     })
     .await;
-    let client = connect_server(e2e_config(port)).await;
 
-    let connected = connect_via_tool(&client, port).await;
     assert_eq!(connected, "Connected to TRACE32 debugger.");
 
     let pinged = text_of(&call_raw(&client, "ping", json!({})).await);
@@ -416,7 +440,8 @@ async fn go_return_falls_back_to_go_up_with_note() {
     let value = call(&client, "go_return", json!({})).await;
     let mut expected = expected_halt_location("go_return", "completed");
     expected["fallback"] = json!("go_up");
-    assert_eq!(value["fallback"], json!("go_up"));
+    expected["note"] = value["note"].clone();
+    assert_eq!(value, expected);
     assert!(
         value["note"]
             .as_str()
@@ -424,8 +449,6 @@ async fn go_return_falls_back_to_go_up_with_note() {
         "note must carry the frozen fallback explanation: {}",
         value["note"]
     );
-    assert_eq!(value["action"], expected["action"]);
-    assert_eq!(value["status"], expected["status"]);
 
     client.cancel().await.expect("cancel client");
     server.await.unwrap();
@@ -462,11 +485,13 @@ async fn get_message_returns_text_type_and_breakpoint_note() {
         .await;
 
     let value = call(&client, "get_message", json!({})).await;
-    assert_eq!(value["text"], json!(text));
-    assert_eq!(value["type"], json!(1));
     assert_eq!(
-        value["note"],
-        json!(message_note(text).expect("the message text must match the note pattern"))
+        value,
+        json!({
+            "text": text,
+            "type": 1,
+            "note": message_note(text).expect("the message text must match the note pattern"),
+        })
     );
 
     client.cancel().await.expect("cancel client");
