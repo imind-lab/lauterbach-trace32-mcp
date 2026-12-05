@@ -51,6 +51,7 @@ Remote API 资料，未复制第三方实现代码；来源声明见 `NOTICE`，
 - `thiserror`（错误类型）
 - `tracing` / `tracing-subscriber`（结构化日志，`-v`/`-vv` 控制级别）
 - `md-5`（PDF 文本缓存的 MD5 校验）
+- `capstone`（AArch64 指令解码，`disassemble` 的 `text` 字段；`arch_arm64` + `full` features）
 
 ## 目录结构
 
