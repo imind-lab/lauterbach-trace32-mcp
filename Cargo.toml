@@ -23,6 +23,10 @@ thiserror = "2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 md-5 = "0.10"
+# AArch64 instruction decoding for `disassemble`. "full" disables CAPSTONE_DIET
+# (the diet build yields no mnemonic text); arch_arm64 keeps the other
+# architectures out of the runtime registration.
+capstone = { version = "0.14", default-features = false, features = ["arch_arm64", "full"] }
 
 [dev-dependencies]
 # `test-util` enables `tokio::time::pause` for the deadline tests.

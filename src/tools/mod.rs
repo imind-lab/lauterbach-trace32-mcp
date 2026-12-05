@@ -21,6 +21,7 @@ pub mod args;
 pub mod breakpoint;
 pub mod composite;
 pub mod connection;
+pub mod disasm;
 pub mod docs;
 pub mod execution;
 pub mod memory;

@@ -31,6 +31,9 @@ relies on the MIT or Apache-2.0 option; the LGPL-2.1-or-later option of
 | `block-buffer` | 0.12.1 | MIT OR Apache-2.0 |
 | `bumpalo` | 3.20.4 | MIT OR Apache-2.0 |
 | `bytes` | 1.12.2 | MIT |
+| `capstone` | 0.14.0 | MIT |
+| `capstone-sys` | 0.18.0 | MIT |
+| `cc` | 1.13.0 | MIT OR Apache-2.0 |
 | `cfg-if` | 1.0.5 | MIT OR Apache-2.0 |
 | `chrono` | 0.4.45 | MIT OR Apache-2.0 |
 | `clap` | 4.6.10 | MIT OR Apache-2.0 |
@@ -50,6 +53,7 @@ relies on the MIT or Apache-2.0 option; the LGPL-2.1-or-later option of
 | `dyn-clone` | 1.0.20 | MIT OR Apache-2.0 |
 | `equivalent` | 1.0.3 | Apache-2.0 OR MIT |
 | `errno` | 0.3.15 | MIT OR Apache-2.0 |
+| `find-msvc-tools` | 0.1.17 | MIT OR Apache-2.0 |
 | `futures` | 0.3.34 | MIT OR Apache-2.0 |
 | `futures-channel` | 0.3.34 | MIT OR Apache-2.0 |
 | `futures-core` | 0.3.34 | MIT OR Apache-2.0 |
@@ -112,10 +116,12 @@ relies on the MIT or Apache-2.0 option; the LGPL-2.1-or-later option of
 | `serde_json` | 1.0.154 | MIT OR Apache-2.0 |
 | `sha2` | 0.11.0 | MIT OR Apache-2.0 |
 | `sharded-slab` | 0.1.7 | MIT |
+| `shlex` | 2.0.1 | MIT OR Apache-2.0 |
 | `signal-hook-registry` | 1.4.8 | MIT OR Apache-2.0 |
 | `slab` | 0.4.12 | MIT |
 | `smallvec` | 1.16.6 | MIT OR Apache-2.0 |
 | `socket2` | 0.6.5 | MIT OR Apache-2.0 |
+| `static_assertions` | 1.1.0 | MIT OR Apache-2.0 |
 | `strsim` | 0.11.1 | MIT |
 | `syn` | 2.0.119 | MIT OR Apache-2.0 |
 | `syn` | 3.0.10 | MIT OR Apache-2.0 |
@@ -210,6 +216,18 @@ instead.
 
 - Copyright (c) 2018 Carl Lerche
 
+### `capstone` 0.14.0
+
+- Copyright (c) 2015 Richo Healey <richo@psych0tik.net>
+
+### `capstone-sys` 0.18.0
+
+- Copyright (c) 2016
+
+### `cc` 1.13.0
+
+- Copyright (c) 2014 Alex Crichton
+
 ### `cfg-if` 1.0.5
 
 - Copyright (c) 2014 Alex Crichton
@@ -286,6 +304,10 @@ instead.
 ### `errno` 0.3.15
 
 - Copyright (c) 2014 Chris Wong
+
+### `find-msvc-tools` 0.1.17
+
+- Copyright (c) 2014 Alex Crichton
 
 ### `futures` 0.3.34
 
@@ -553,6 +575,11 @@ instead.
 
 - Copyright (c) 2019 Eliza Weisman
 
+### `shlex` 2.0.1
+
+- Copyright 2015 Nicholas Allegra (comex).
+- Copyright (c) 2015 Nicholas Allegra (comex).
+
 ### `signal-hook-registry` 1.4.8
 
 - Copyright (c) 2017 tokio-jsonrpc developers
@@ -568,6 +595,10 @@ instead.
 ### `socket2` 0.6.5
 
 - Copyright (c) 2014 Alex Crichton
+
+### `static_assertions` 1.1.0
+
+- Copyright (c) 2017 Nikolai Vazquez
 
 ### `strsim` 0.11.1
 
