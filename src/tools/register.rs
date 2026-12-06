@@ -369,8 +369,15 @@ pub(crate) async fn all_registers_value(
     let names = enumerate_register_names(client).await?;
     let mut registers = Vec::new();
     for name in names {
-        let Ok(object) = read_register_object(client, &name, core).await else {
-            continue;
+        // A register that cannot be read keeps its slot as `null`, so a
+        // partial enumeration is distinguishable from a complete one
+        // (docs/tool-spec.md: the failed element is `null`).
+        let object = match read_register_object(client, &name, core).await {
+            Ok(object) => object,
+            Err(_) => {
+                registers.push(Value::Null);
+                continue;
+            }
         };
         if let Some(filter) = unit_filter {
             let matches = object

@@ -506,9 +506,10 @@ impl UdpTransport {
 
             match datagram.packet_type {
                 udp::TYPE_NOTIFICATION => {
-                    // Notifications are out of band; restart reception without
-                    // rewinding the expected sequence (protocol-spec §4.3).
-                    self.receive.restart();
+                    // Notifications are out of band and never participate in
+                    // reassembly (protocol-spec §4.3). The expected sequence
+                    // and any partially assembled message stay intact: the
+                    // notification changes no reassembly state.
                     continue;
                 }
                 udp::TYPE_RECEIVE => {}

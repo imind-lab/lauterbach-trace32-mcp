@@ -119,6 +119,9 @@ struct Request {
     width: u16,
     #[allow(dead_code)]
     data: Vec<u8>,
+    /// Register name carried by a `0x74/0x25` read (decoded from the `NM` tag
+    /// at body offset 8); empty for other requests.
+    register_name: String,
 }
 
 fn parse_request(body: &[u8]) -> Request {
@@ -162,6 +165,19 @@ fn parse_request(body: &[u8]) -> Request {
         0x74 => (String::new(), 0, 0, body.get(12..).unwrap_or(&[]).to_vec()),
         _ => (String::new(), 0, 0, Vec::new()),
     };
+    let register_name = if command == 0x74 && option == 0x25 {
+        // body: [len][74][25][id][width u16][NM u16][padded_len u16][name...]
+        let padded = body
+            .get(8..10)
+            .and_then(|bytes| bytes.try_into().ok())
+            .map(u16::from_le_bytes)
+            .unwrap_or(0) as usize;
+        let raw = body.get(10..10 + padded).unwrap_or(&[]);
+        let end = raw.iter().position(|byte| *byte == 0).unwrap_or(raw.len());
+        String::from_utf8_lossy(&raw[..end]).into_owned()
+    } else {
+        String::new()
+    };
     Request {
         id,
         command,
@@ -171,6 +187,7 @@ fn parse_request(body: &[u8]) -> Request {
         size,
         width,
         data,
+        register_name,
     }
 }
 
@@ -693,6 +710,49 @@ async fn read_all_registers_enumerates_two_names_then_stops() {
         json!([
             {"name": "R0", "unit": "CPU", "value": 0x04030201},
             {"name": "R1", "unit": "CPU", "value": 0x04030201},
+        ])
+    );
+
+    client.cancel().await.expect("cancel client");
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn read_all_registers_keeps_a_failed_entry_as_null() {
+    // A listed register whose read fails must still appear, as null, so a
+    // partial enumeration is distinguishable from a complete one
+    // (docs/tool-spec.md: the failed element is null).
+    let (client, server, _connected) =
+        setup(move |request| match (request.command, request.option) {
+            (0x72, 0x05) if request.text == r#"Register.LIST("")"# => {
+                (0, function_payload(0, "R0"))
+            }
+            (0x72, 0x05) if request.text == r#"Register.LIST("R0")"# => {
+                (0, function_payload(0, "R1"))
+            }
+            (0x72, 0x05) if request.text == r#"Register.LIST("R1")"# => {
+                (0, function_payload(0x8000, ""))
+            }
+            (0x74, 0x25) => {
+                if request.register_name == "R1" {
+                    // Every width attempt for R1 reports not-found.
+                    (92, b"register not found\0".to_vec())
+                } else if request.width == 3 {
+                    (92, b"not found\0".to_vec())
+                } else {
+                    (0, register_object_payload(b"R0", &[1, 2, 3, 4]))
+                }
+            }
+            _ => (90, b"unexpected request".to_vec()),
+        })
+        .await;
+
+    let value = call(&client, "read_all_registers", json!({})).await;
+    assert_eq!(
+        value,
+        json!([
+            {"name": "R0", "unit": "CPU", "value": 0x04030201},
+            null,
         ])
     );
 

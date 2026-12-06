@@ -937,6 +937,58 @@ async fn udp_duplicate_fragments_are_ignored() {
 }
 
 #[tokio::test]
+async fn udp_notification_midway_through_a_multifragment_response_keeps_the_message() {
+    // A notification arriving between fragments of a multi-fragment response
+    // must not discard the fragments already received: the official receiver
+    // restarts reception but the message in progress keeps its data
+    // (protocol-spec §4.3). Dropping it would splice a truncated message.
+    let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let server_port = socket.local_addr().unwrap().port();
+    let server = tokio::spawn(async move {
+        let client = udp_handshake(&socket).await;
+        udp_recv_message(&socket).await;
+
+        let mut message = vec![0u8; 3];
+        message.push(0x00);
+        message.push(0x05);
+        message.extend_from_slice(&[0xcd; 1500]);
+
+        let mut fragment = vec![0x01, 0x01, 0x00, 0x00];
+        fragment[2..4].copy_from_slice(&1u16.to_le_bytes());
+        fragment.extend_from_slice(&message[..1020]);
+        socket.send_to(&fragment, client).await.unwrap();
+
+        // Out-of-band notification in the middle of the message.
+        let notification = [0x06, 0x00, 0x00, 0x00, 0x01, 0x00];
+        socket.send_to(&notification, client).await.unwrap();
+
+        let mut fragment = vec![0x01, 0x00, 0x00, 0x00];
+        fragment[2..4].copy_from_slice(&2u16.to_le_bytes());
+        fragment.extend_from_slice(&message[1020..]);
+        socket.send_to(&fragment, client).await.unwrap();
+    });
+
+    let mut transport = Transport::open(
+        "127.0.0.1",
+        server_port,
+        Protocol::Udp,
+        Duration::from_secs(2),
+    )
+    .await
+    .unwrap();
+    transport.send_request(&ping(0x05)).await.unwrap();
+    let response = transport
+        .recv_response(0x05, Instant::now() + Duration::from_secs(2))
+        .await
+        .unwrap();
+    assert_eq!(response.status, 0);
+    assert_eq!(response.id, 0x05);
+    assert_eq!(response.payload, vec![0xcd; 1500]);
+    transport.close().await;
+    server.await.unwrap();
+}
+
+#[tokio::test]
 async fn udp_notification_is_discarded_without_disturbing_the_response() {
     let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
     let server_port = socket.local_addr().unwrap().port();

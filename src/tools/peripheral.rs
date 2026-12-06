@@ -100,7 +100,17 @@ pub fn list_per_files(context: ToolContext, arguments: Value) -> ToolFuture {
         let filter = args.s("filter");
 
         let mut collected = Vec::new();
-        collect_per_files(&context.config.t32_dir, &mut collected);
+        let t32_dir = context.config.t32_dir.clone();
+        // The recursive walk is blocking filesystem work; keep it off the
+        // async runtime (CLAUDE.md rule 3).
+        let mut walked = tokio::task::spawn_blocking(move || {
+            let mut walked = Vec::new();
+            collect_per_files(&t32_dir, &mut walked);
+            walked
+        })
+        .await
+        .map_err(|error| Error::Connection(format!("PER scan task failed: {error}")))?;
+        collected.append(&mut walked);
         collected.sort_by(|left, right| {
             left.name
                 .as_bytes()

@@ -204,9 +204,15 @@ impl ServerHandler for T32Server {
         _request: Option<PaginatedRequestParams>,
         _context: RequestContext<RoleServer>,
     ) -> Result<ListResourcesResult, McpError> {
-        Ok(ListResourcesResult::with_all_items(resources::list(
-            &self.config,
-        )))
+        let config = self.config.clone();
+        // Listing reads `<t32_dir>/pdf`; keep the blocking scan off the async
+        // runtime (CLAUDE.md rule 3).
+        let entries = tokio::task::spawn_blocking(move || resources::list(&config))
+            .await
+            .map_err(|error| {
+                McpError::internal_error(format!("resource listing task failed: {error}"), None)
+            })?;
+        Ok(ListResourcesResult::with_all_items(entries))
     }
 
     async fn read_resource(

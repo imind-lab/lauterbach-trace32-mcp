@@ -394,17 +394,6 @@ impl Reassembler {
         self.expected_seq
     }
 
-    /// Discards a partially assembled message without rewinding the sequence.
-    ///
-    /// Notifications use this to restart reception (protocol-spec §4.3): the
-    /// next expected fragment sequence is unchanged, matching the official
-    /// receiver's `goto retry`.
-    pub fn restart(&mut self) {
-        self.active = false;
-        self.buffer.clear();
-        self.message_start = self.expected_seq;
-    }
-
     /// Offers one data fragment to the reassembler.
     pub fn accept(&mut self, seq: u16, flags: u8, payload: &[u8]) -> Result<Reassembly, UdpError> {
         if self.last_message_start == Some(seq) {
