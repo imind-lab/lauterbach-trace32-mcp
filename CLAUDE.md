@@ -44,7 +44,7 @@ Remote API 资料，未复制第三方实现代码；来源声明见 `NOTICE`，
 ## 技术栈与依赖
 
 - Rust **edition 2024**（本机工具链 rustc 1.100.1，`rust-version = "1.100"`）
-- `rmcp` 3.12（官方 MCP Rust SDK，stdio transport）；生产依赖只启用 `transport-io`，dev-dependencies 额外启用 `client`，仅用于进程内 MCP 资源测试（Task 15 ledger 裁定批准的 dev-only 例外）
+- `rmcp` 3.12（官方 MCP Rust SDK，stdio transport）；生产依赖只启用 `transport-io`，dev-dependencies 额外启用 `client`，供集成测试经 duplex 管道驱动进程内真实 MCP 客户端（compat/e2e/mcp/resources 等契约测试；Task 15 ledger 裁定批准的 dev-only 例外）
 - `tokio`（async runtime，`rt-multi-thread` `macros` `io-util` `net` `time` `sync`）
 - `serde` / `serde_json`（工具 schema 与结果序列化）
 - `clap`（命令行 CLI，derive 模式）
