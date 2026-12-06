@@ -173,9 +173,14 @@ impl Config {
             },
         };
         // Non-finite or out-of-range values fall back to the default rather
-        // than panicking while building a Duration.
-        let timeout = Duration::try_from_secs_f64(timeout_raw.max(MIN_TIMEOUT_SECS))
-            .unwrap_or_else(|_| Duration::from_secs_f64(DEFAULT_TIMEOUT_SECS));
+        // than panicking while building a Duration. A NaN must be handled
+        // explicitly: `NaN.max(MIN)` yields MIN (0.1 s), not the default.
+        let timeout = if timeout_raw.is_finite() {
+            Duration::try_from_secs_f64(timeout_raw.max(MIN_TIMEOUT_SECS))
+                .unwrap_or_else(|_| Duration::from_secs_f64(DEFAULT_TIMEOUT_SECS))
+        } else {
+            Duration::from_secs_f64(DEFAULT_TIMEOUT_SECS)
+        };
 
         let t32_dir = PathBuf::from(
             cli.t32_dir

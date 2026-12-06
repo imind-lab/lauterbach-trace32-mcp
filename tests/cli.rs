@@ -112,3 +112,31 @@ fn extreme_timeouts_do_not_panic() {
         assert_eq!(c.timeout, Duration::from_secs(60));
     }
 }
+
+#[test]
+fn nan_timeout_falls_back_to_the_default() {
+    // `f64::max(0.1)` returns 0.1 for NaN, which would silently shrink the
+    // connection timeout far below the documented default.
+    for raw in ["NaN", "nan"] {
+        let c = parse(&["--timeout", raw]);
+        assert_eq!(
+            c.timeout,
+            Duration::from_secs(60),
+            "--timeout {raw} must fall back to the default"
+        );
+    }
+    // `-inf` reaches the setter through clap's allow-negative path only when
+    // spelled as `=-inf`; exercise the environment route for the other
+    // non-finite value instead.
+    let env = |name: &str| (name == "T32_TIMEOUT").then(|| "-inf".to_string());
+    let cli = lauterbach_trace32_mcp::config::Cli::try_parse_from(["lauterbach-trace32-mcp"])
+        .expect("cli parses");
+    let c = Config::resolve(cli, env).expect("config resolves");
+    assert_eq!(c.timeout, Duration::from_secs(60));
+
+    let env = |name: &str| (name == "T32_TIMEOUT").then(|| "NaN".to_string());
+    let cli = lauterbach_trace32_mcp::config::Cli::try_parse_from(["lauterbach-trace32-mcp"])
+        .expect("cli parses");
+    let c = Config::resolve(cli, env).expect("config resolves");
+    assert_eq!(c.timeout, Duration::from_secs(60));
+}
