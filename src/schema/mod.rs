@@ -11,6 +11,7 @@
 pub mod breakpoint;
 pub mod composite;
 pub mod connection;
+pub mod control;
 pub mod execution;
 pub mod memory;
 pub mod practice;
@@ -69,6 +70,7 @@ pub fn all() -> Vec<Tool> {
     tools.extend(variable::tools());
     tools.extend(symbol::tools());
     tools.extend(practice::tools());
+    tools.extend(control::tools());
     tools.extend(composite::tools());
     tools.extend(trace::tools());
     tools

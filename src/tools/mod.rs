@@ -21,6 +21,7 @@ pub mod args;
 pub mod breakpoint;
 pub mod composite;
 pub mod connection;
+pub mod control;
 pub mod disasm;
 pub mod docs;
 pub mod execution;
@@ -83,6 +84,7 @@ pub fn registry() -> &'static [ToolDef] {
             tools.extend(variable::tools());
             tools.extend(symbol::tools());
             tools.extend(practice::tools());
+            tools.extend(control::tools());
             tools.extend(composite::tools());
             tools.extend(docs::tools());
             tools.extend(peripheral::tools());

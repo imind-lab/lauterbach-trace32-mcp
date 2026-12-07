@@ -1123,3 +1123,93 @@ async fn trace_read_sends_chunked_requests() {
     client.disconnect().await.unwrap();
     server.await.unwrap();
 }
+
+#[tokio::test]
+async fn reset_cpu_sends_zero_length_payload() {
+    let (listener, port) = bind_tcp().await;
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        tcp_handshake(&mut stream).await;
+
+        let (message_type, body) = read_tcp_frame(&mut stream).await;
+        assert_eq!(message_type, 0x0010);
+        assert_eq!(body, vec![2, 0x74, 0x11, 1], "4-byte reset request");
+        stream.write_all(&response_frame(1, 0, &[])).await.unwrap();
+        stream.shutdown().await.ok();
+    });
+
+    let mut client = connect_client(port).await;
+    client.reset_cpu().await.unwrap();
+
+    client.disconnect().await.unwrap();
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn stop_practice_sends_execute_practice_zero_sub() {
+    let (listener, port) = bind_tcp().await;
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        tcp_handshake(&mut stream).await;
+
+        let (message_type, body) = read_tcp_frame(&mut stream).await;
+        assert_eq!(message_type, 0x0010);
+        assert_eq!(body, vec![2, 0x72, 0x00, 1]);
+        stream.write_all(&response_frame(1, 0, &[])).await.unwrap();
+        stream.shutdown().await.ok();
+    });
+
+    let mut client = connect_client(port).await;
+    client.stop_practice().await.unwrap();
+
+    client.disconnect().await.unwrap();
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn practice_state_decodes_running_flag() {
+    // Running: single payload byte 1.
+    let (listener, port) = bind_tcp().await;
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        tcp_handshake(&mut stream).await;
+        let (_, body) = read_tcp_frame(&mut stream).await;
+        assert_eq!(body, vec![2, 0x72, 0x03, 1]);
+        stream.write_all(&response_frame(1, 0, &[1])).await.unwrap();
+        stream.shutdown().await.ok();
+    });
+    let mut client = connect_client(port).await;
+    assert!(client.practice_state().await.unwrap());
+    client.disconnect().await.unwrap();
+    server.await.unwrap();
+
+    // Not running: single payload byte 0.
+    let (listener, port) = bind_tcp().await;
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        tcp_handshake(&mut stream).await;
+        let (_, body) = read_tcp_frame(&mut stream).await;
+        assert_eq!(body, vec![2, 0x72, 0x03, 1]);
+        stream.write_all(&response_frame(1, 0, &[0])).await.unwrap();
+        stream.shutdown().await.ok();
+    });
+    let mut client = connect_client(port).await;
+    assert!(!client.practice_state().await.unwrap());
+    client.disconnect().await.unwrap();
+    server.await.unwrap();
+
+    // Empty payload: typed API error, not a panic.
+    let (listener, port) = bind_tcp().await;
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        tcp_handshake(&mut stream).await;
+        let (_, _) = read_tcp_frame(&mut stream).await;
+        stream.write_all(&response_frame(1, 0, &[])).await.unwrap();
+        stream.shutdown().await.ok();
+    });
+    let mut client = connect_client(port).await;
+    let error = client.practice_state().await.unwrap_err();
+    assert!(matches!(error, Error::Api { .. }), "{error:?}");
+    client.disconnect().await.unwrap();
+    server.await.unwrap();
+}

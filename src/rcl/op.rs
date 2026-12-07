@@ -52,6 +52,8 @@ const COMMAND_GET_MESSAGE: u8 = 0x76;
 
 /// `RAPI_DSCMD_GETSTATE`.
 const OPTION_GET_STATE: u8 = 0x10;
+/// `RAPI_DSCMD_RESET` ("Prepare for Emulation").
+const OPTION_RESET: u8 = 0x11;
 /// `RAPI_DSCMD_REGISTER_OBJ_READ`.
 const OPTION_REGISTER_READ: u8 = 0x25;
 /// `RAPI_DSCMD_REGISTER_OBJ_WRITE`.
@@ -77,6 +79,10 @@ const OPTION_TRACE_READ_64: u8 = 0x85;
 const PRACTICE_EXECUTE_COMMAND: u8 = 0x04;
 /// `T32_ExecuteFunction`: evaluate an expression and return typed text.
 const PRACTICE_EXECUTE_FUNCTION: u8 = 0x05;
+/// `T32_Stop`: stop the running PRACTICE state machine.
+const PRACTICE_STOP: u8 = 0x00;
+/// `T32_GetPracticeState`: query whether the PRACTICE state machine is running.
+const PRACTICE_STATE: u8 = 0x03;
 
 /// Fixed length byte of `T32_ReadMemory`/`T32_WriteMemory`: command, option,
 /// and the eight fixed address/access/size bytes; trailing write data is not
@@ -431,6 +437,66 @@ impl RclClient {
             remaining -= chunk_count;
         }
         Ok(records)
+    }
+
+    /// Reset the target CPU: `SYStem.UP` plus `Register.RESet`.
+    ///
+    /// Sends `0x74/0x11` (`T32_ResetCPU`, "Prepare for Emulation") with an
+    /// empty payload. This re-establishes control of a crashed target and
+    /// brings the emulation up; it is not how a running program is stopped
+    /// (`break_` is).
+    pub async fn reset_cpu(&mut self) -> Result<()> {
+        let response = self
+            .transact(
+                COMMAND_DEVICE,
+                OPTION_RESET,
+                Vec::new(),
+                RequestFormat::Compact,
+            )
+            .await?;
+        ensure_success(ApiFamily::State, response)?;
+        Ok(())
+    }
+
+    /// Stop the running PRACTICE state machine.
+    ///
+    /// Sends `0x72/0x00` (`T32_Stop`) with an empty payload. Useful to break
+    /// out of a long-running `run_practice_script`. A stopped script leaves
+    /// the target in whatever state it reached; there is no resume.
+    pub async fn stop_practice(&mut self) -> Result<()> {
+        let response = self
+            .transact(
+                COMMAND_EXECUTE_PRACTICE,
+                PRACTICE_STOP,
+                Vec::new(),
+                RequestFormat::Compact,
+            )
+            .await?;
+        ensure_success(ApiFamily::State, response)?;
+        Ok(())
+    }
+
+    /// Query whether the PRACTICE state machine is running.
+    ///
+    /// Sends `0x72/0x03` (`T32_GetPracticeState`) with an empty payload; the
+    /// single response byte is the running flag.
+    pub async fn practice_state(&mut self) -> Result<bool> {
+        let response = self
+            .transact(
+                COMMAND_EXECUTE_PRACTICE,
+                PRACTICE_STATE,
+                Vec::new(),
+                RequestFormat::Compact,
+            )
+            .await?;
+        match ensure_success(ApiFamily::State, response)?.payload.first() {
+            Some(0) => Ok(false),
+            Some(_) => Ok(true),
+            None => Err(Error::Api {
+                code: 0,
+                detail: Some("empty practice_state response".to_owned()),
+            }),
+        }
     }
 
     /// Reads a register object by name.
