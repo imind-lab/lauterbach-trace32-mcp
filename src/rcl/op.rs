@@ -74,6 +74,10 @@ const OPTION_SYMBOL_QUERY: u8 = 0x68;
 const OPTION_TRACE_STATE_64: u8 = 0x84;
 /// `RAPI_DSCMD_TRACE_READ` (64-bit variant).
 const OPTION_TRACE_READ_64: u8 = 0x85;
+/// `RAPI_DSCMD_WINDOW_CONTENT`.
+const OPTION_WINDOW_CONTENT: u8 = 0x70;
+/// `RAPI_DSCMD_LUA_EXECUTE`.
+const OPTION_LUA_EXECUTE: u8 = 0xB0;
 
 /// `T32_ExecuteCommand`: execute PRACTICE text and return error text.
 const PRACTICE_EXECUTE_COMMAND: u8 = 0x04;
@@ -497,6 +501,86 @@ impl RclClient {
                 detail: Some("empty practice_state response".to_owned()),
             }),
         }
+    }
+
+    /// Read the text content of a opened TRACE32 window.
+    ///
+    /// Sends `0x74/0x70` (`T32_GetWindowContent`) with the requested byte
+    /// count, offset, print code (`0x41` ASCII, `0x42` ASCII explicit, `0x43`
+    /// ASCII with prompt, `0x44` CSV, `0x45` XML) and a NUL-terminated
+    /// window-opening PRACTICE command. The response leads with the actual
+    /// byte count (clamped to `requested - 1` by the server); the text is
+    /// decoded lossily and truncated to that count.
+    pub async fn window_content(
+        &mut self,
+        command: &str,
+        requested: u32,
+        offset: u32,
+        print_code: u32,
+    ) -> Result<String> {
+        let length = (15 + command.len()) as u8; // handler guarantees ≤ 240
+        let mut payload = Vec::with_capacity(12 + command.len() + 1);
+        payload.extend_from_slice(&requested.to_le_bytes());
+        payload.extend_from_slice(&offset.to_le_bytes());
+        payload.extend_from_slice(&print_code.to_le_bytes());
+        payload.extend_from_slice(command.as_bytes());
+        payload.push(0);
+
+        let response = self
+            .transact(
+                COMMAND_DEVICE,
+                OPTION_WINDOW_CONTENT,
+                payload,
+                RequestFormat::CompactLen(length),
+            )
+            .await?;
+        let response = ensure_success(ApiFamily::State, response)?;
+
+        let actual = if response.payload.len() >= 4 {
+            u32::from_le_bytes(response.payload[0..4].try_into().expect("4 bytes"))
+        } else {
+            0
+        };
+        let text_bytes = &response.payload[4..];
+        let end = (actual as usize).min(text_bytes.len());
+        Ok(String::from_utf8_lossy(&text_bytes[..end]).into_owned())
+    }
+
+    /// Execute a Lua script inside TRACE32.
+    ///
+    /// Sends `0x74/0xB0` (`T32_ExecuteLua`) in the long form: no generic
+    /// length field, then `filename_len:u16`, `input_len:u16`,
+    /// `output_len:u16`, `mode:u8` and the filename followed directly by the
+    /// raw input bytes. The response is `output_len` bytes of script output,
+    /// truncated by the client to what actually arrived. Size constraints
+    /// are validated by the tool layer.
+    pub async fn lua_execute(
+        &mut self,
+        filename: &str,
+        mode: u8,
+        input: &[u8],
+        output_size: u16,
+    ) -> Result<Vec<u8>> {
+        let mut payload = Vec::with_capacity(10 + filename.len() + input.len());
+        payload.extend_from_slice(&(filename.len() as u16).to_le_bytes());
+        payload.extend_from_slice(&(input.len() as u16).to_le_bytes());
+        payload.extend_from_slice(&output_size.to_le_bytes());
+        payload.push(mode);
+        payload.extend_from_slice(filename.as_bytes());
+        payload.extend_from_slice(input);
+
+        let response = self
+            .transact(
+                COMMAND_DEVICE,
+                OPTION_LUA_EXECUTE,
+                payload,
+                RequestFormat::Raw,
+            )
+            .await?;
+        let response = ensure_success(ApiFamily::State, response)?;
+
+        let count = response.payload.len().min(usize::from(output_size));
+        Ok(response.payload[..count].to_vec())
     }
 
     /// Reads a register object by name.

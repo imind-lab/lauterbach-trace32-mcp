@@ -1213,3 +1213,82 @@ async fn practice_state_decodes_running_flag() {
     client.disconnect().await.unwrap();
     server.await.unwrap();
 }
+
+#[tokio::test]
+async fn window_content_round_trip() {
+    let (listener, port) = bind_tcp().await;
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        tcp_handshake(&mut stream).await;
+
+        let (message_type, body) = read_tcp_frame(&mut stream).await;
+        assert_eq!(message_type, 0x0010);
+        // len = 15 + strlen("List"); requested/offset/print_code as u32 LE.
+        let mut expected = vec![19, 0x74, 0x70, 1];
+        expected.extend_from_slice(&4096u32.to_le_bytes());
+        expected.extend_from_slice(&0u32.to_le_bytes());
+        expected.extend_from_slice(&0x41u32.to_le_bytes()); // ASCII
+        expected.extend_from_slice(b"List\0");
+        expected.push(0); // odd-length bodies are padded for frame alignment
+        assert_eq!(body, expected);
+
+        let mut payload = Vec::new();
+        payload.extend_from_slice(&13u32.to_le_bytes()); // actual byte count
+        payload.extend_from_slice(b"Hello, World!");
+        stream
+            .write_all(&response_frame(1, 0, &payload))
+            .await
+            .unwrap();
+        stream.shutdown().await.ok();
+    });
+
+    let mut client = connect_client(port).await;
+    let text = client
+        .window_content("List", 4096, 0, 0x41)
+        .await
+        .unwrap();
+    assert_eq!(text, "Hello, World!");
+
+    client.disconnect().await.unwrap();
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn lua_execute_round_trip() {
+    let (listener, port) = bind_tcp().await;
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        tcp_handshake(&mut stream).await;
+
+        let (message_type, body) = read_tcp_frame(&mut stream).await;
+        assert_eq!(message_type, 0x0010);
+        let mut expected = vec![0x00, 0x74, 0xB0, 1];
+        let filename = b"demo.lua";
+        let input = b"Hi";
+        expected.extend_from_slice(&(filename.len() as u16).to_le_bytes());
+        expected.extend_from_slice(&(input.len() as u16).to_le_bytes());
+        expected.extend_from_slice(&2048u16.to_le_bytes()); // output len
+        expected.push(1); // mode: execute
+        expected.extend_from_slice(filename);
+        expected.extend_from_slice(input);
+        expected.push(0); // odd-length bodies are padded for frame alignment
+        assert_eq!(body, expected);
+
+        let output = b"out!";
+        stream
+            .write_all(&response_frame(1, 0, output))
+            .await
+            .unwrap();
+        stream.shutdown().await.ok();
+    });
+
+    let mut client = connect_client(port).await;
+    let output = client
+        .lua_execute("demo.lua", 1, b"Hi", 2048)
+        .await
+        .unwrap();
+    assert_eq!(output, b"out!");
+
+    client.disconnect().await.unwrap();
+    server.await.unwrap();
+}

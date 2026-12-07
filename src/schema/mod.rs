@@ -13,12 +13,14 @@ pub mod composite;
 pub mod connection;
 pub mod control;
 pub mod execution;
+pub mod lua;
 pub mod memory;
 pub mod practice;
 pub mod register;
 pub mod symbol;
 pub mod trace;
 pub mod variable;
+pub mod window;
 
 use std::sync::Arc;
 
@@ -73,5 +75,7 @@ pub fn all() -> Vec<Tool> {
     tools.extend(control::tools());
     tools.extend(composite::tools());
     tools.extend(trace::tools());
+    tools.extend(window::tools());
+    tools.extend(lua::tools());
     tools
 }

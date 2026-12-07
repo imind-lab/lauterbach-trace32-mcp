@@ -25,6 +25,7 @@ relies on the MIT or Apache-2.0 option; the LGPL-2.1-or-later option of
 | `anstyle-query` | 1.1.6 | MIT OR Apache-2.0 |
 | `anstyle-wincon` | 3.0.12 | MIT OR Apache-2.0 |
 | `autocfg` | 1.5.1 | Apache-2.0 OR MIT |
+| `base64` | 0.22.1 | MIT OR Apache-2.0 |
 | `base64` | 0.23.1 | MIT OR Apache-2.0 |
 | `bitflags` | 2.13.2 | MIT OR Apache-2.0 |
 | `block-buffer` | 0.10.4 | MIT OR Apache-2.0 |
@@ -191,6 +192,10 @@ instead.
 ### `autocfg` 1.5.1
 
 - Copyright (c) 2018 Josh Stone
+
+### `base64` 0.22.1
+
+- Copyright (c) 2015 Alice Maz
 
 ### `base64` 0.23.1
 

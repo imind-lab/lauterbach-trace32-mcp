@@ -25,6 +25,7 @@ pub mod control;
 pub mod disasm;
 pub mod docs;
 pub mod execution;
+pub mod lua;
 pub mod memory;
 pub mod peripheral;
 pub mod practice;
@@ -32,6 +33,7 @@ pub mod register;
 pub mod symbol;
 pub mod trace;
 pub mod variable;
+pub mod window;
 
 /// State handed to every tool handler invocation.
 ///
@@ -89,6 +91,8 @@ pub fn registry() -> &'static [ToolDef] {
             tools.extend(docs::tools());
             tools.extend(peripheral::tools());
             tools.extend(trace::tools());
+            tools.extend(window::tools());
+            tools.extend(lua::tools());
             tools
         })
         .as_slice()
