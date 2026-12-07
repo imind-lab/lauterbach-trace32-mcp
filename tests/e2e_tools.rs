@@ -17,6 +17,7 @@
 //! session that can exist.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 use lauterbach_trace32_mcp::config::{Config, Protocol};
@@ -122,6 +123,10 @@ struct Request {
     /// Register name carried by a `0x74/0x25` read (decoded from the `NM` tag
     /// at body offset 8); empty for other requests.
     register_name: String,
+    /// The raw RCL request body, for payload-level assertions (trace reads,
+    /// Lua, window content).
+    #[allow(dead_code)]
+    body: Vec<u8>,
 }
 
 fn parse_request(body: &[u8]) -> Request {
@@ -191,6 +196,7 @@ fn parse_request(body: &[u8]) -> Request {
         width,
         data,
         register_name,
+        body: body.to_vec(),
     }
 }
 
@@ -2156,6 +2162,387 @@ async fn address_translate_through_mcp() {
     assert_eq!(value["translation"], json!("physical"));
     assert_eq!(value["output"]["address"], json!("D:0x08004000"));
     assert_eq!(value["output"]["access_class"], json!("D"));
+
+    client.cancel().await.expect("cancel client");
+    server.await.unwrap();
+}
+
+// ---------------------------------------------------------------------------
+// Gap tools: error paths and edge behavior through the full MCP stack
+// ---------------------------------------------------------------------------
+
+fn trace_chunk_payload(records: usize, status: u32) -> Vec<u8> {
+    let mut chunk = vec![0u8; records * 64];
+    for record in chunk.as_chunks_mut::<64>().0 {
+        record[0..4].copy_from_slice(&status.to_le_bytes());
+        record[4..8].copy_from_slice(&[9u8; 4]);
+    }
+    chunk
+}
+
+#[tokio::test]
+async fn get_trace_state_short_response_is_api_error() {
+    let (client, server, _connected) = setup(|request| match (request.command, request.option) {
+        (0x74, 0x84) => (0, vec![2]), // one byte, not the required 28
+        _ => (90, b"unexpected request".to_vec()),
+    })
+    .await;
+
+    let value = call_err(&client, "get_trace_state", json!({})).await;
+    assert_eq!(value["error"], json!("ApiError"));
+    assert_eq!(
+        value["message"],
+        json!("TRACE32 API error 0: short get_trace_state response")
+    );
+    assert_eq!(
+        value["suggestion"],
+        json!("Connection state may be stale. Try calling 'ping' or reconnecting.")
+    );
+
+    client.cancel().await.expect("cancel client");
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn get_trace_state_rejects_out_of_range_tracetype() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let requests = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&requests);
+    let (client, server, _connected) = setup(move |_| {
+        seen.fetch_add(1, Ordering::SeqCst);
+        (90, b"unexpected request".to_vec())
+    })
+    .await;
+
+    let value = call_err(&client, "get_trace_state", json!({"tracetype": 300})).await;
+    assert_eq!(value["error"], json!("ValueError"));
+    assert_eq!(
+        value["message"],
+        json!("Invalid arguments: tracetype must be between 0 and 255")
+    );
+    assert_eq!(
+        value["suggestion"],
+        json!("Check the tool's input schema and retry.")
+    );
+    assert_eq!(
+        requests.load(Ordering::SeqCst),
+        0,
+        "no RCL request may be sent"
+    );
+
+    client.cancel().await.expect("cancel client");
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn read_trace_rejects_a_mask_wider_than_the_record_fields() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let requests = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&requests);
+    let (client, server, _connected) = setup(move |_| {
+        seen.fetch_add(1, Ordering::SeqCst);
+        (90, b"unexpected request".to_vec())
+    })
+    .await;
+
+    let value = call_err(&client, "read_trace", json!({"mask": 0x1_0000_0000u64})).await;
+    assert_eq!(value["error"], json!("ValueError"));
+    assert_eq!(
+        value["message"],
+        json!("Invalid arguments: read_trace 'mask' must fit the 32 record field bits")
+    );
+    assert_eq!(
+        requests.load(Ordering::SeqCst),
+        0,
+        "no RCL request may be sent"
+    );
+
+    client.cancel().await.expect("cancel client");
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn read_trace_chunks_large_counts_across_requests() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let requests = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&requests);
+    let (client, server, _connected) = setup(move |request| {
+        assert_eq!((request.command, request.option), (0x74, 0x85));
+        let index = seen.fetch_add(1, Ordering::SeqCst);
+        // Payload after the [len][74][85][id] header: tracetype, 0,
+        // start i64, mask u64, count u16.
+        assert_eq!(request.body[4], 0, "tracetype must pass through");
+        let start = i64::from_le_bytes(request.body[6..14].try_into().unwrap());
+        let count = u16::from_le_bytes(request.body[22..24].try_into().unwrap());
+        match index {
+            0 => {
+                assert_eq!(start, -10, "start_record must pass through");
+                assert_eq!(count, 32, "first chunk fits the 2048-byte budget");
+                (0, trace_chunk_payload(32, 0x11))
+            }
+            1 => {
+                assert_eq!(start, 22, "next chunk resumes at start + 32");
+                assert_eq!(count, 8, "last chunk carries the remainder");
+                (0, trace_chunk_payload(8, 0x22))
+            }
+            other => panic!("unexpected third request {other}"),
+        }
+    })
+    .await;
+
+    let value = call(
+        &client,
+        "read_trace",
+        json!({"count": 40, "start_record": -10}),
+    )
+    .await;
+    assert_eq!(value["start_record"], json!(-10));
+    assert_eq!(value["count"], json!(40));
+    let list = value["records"].as_array().expect("records array");
+    assert_eq!(list.len(), 40, "records from both chunks are assembled");
+    assert_eq!(list[0]["status"], json!(0x11));
+    assert_eq!(list[31]["status"], json!(0x11));
+    assert_eq!(list[32]["status"], json!(0x22));
+    assert_eq!(list[39]["status"], json!(0x22));
+    assert_eq!(requests.load(Ordering::SeqCst), 2);
+
+    client.cancel().await.expect("cancel client");
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn reset_cpu_rejection_carries_the_api_error_envelope() {
+    let (client, server, _connected) = setup(|request| match (request.command, request.option) {
+        (0x74, 0x11) => (90, Vec::new()), // FN1: decimal 90 (0x5a)
+        _ => (90, b"unexpected request".to_vec()),
+    })
+    .await;
+
+    let value = call_err(&client, "reset_cpu", json!({})).await;
+    assert_eq!(value["error"], json!("ApiError"));
+    assert_eq!(
+        value["message"],
+        json!("TRACE32 API error 90: TRACE32 function-specific error FN1 (status 90)")
+    );
+    assert_eq!(
+        value["suggestion"],
+        json!("Connection state may be stale. Try calling 'ping' or reconnecting.")
+    );
+
+    client.cancel().await.expect("cancel client");
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn stop_practice_script_rejection_carries_the_api_error_envelope() {
+    let (client, server, _connected) = setup(|request| match (request.command, request.option) {
+        (0x72, 0x00) => (90, Vec::new()), // FN1: decimal 90 (0x5a)
+        _ => (90, b"unexpected request".to_vec()),
+    })
+    .await;
+
+    let value = call_err(&client, "stop_practice_script", json!({})).await;
+    assert_eq!(value["error"], json!("ApiError"));
+    assert_eq!(
+        value["message"],
+        json!("TRACE32 API error 90: TRACE32 function-specific error FN1 (status 90)")
+    );
+
+    client.cancel().await.expect("cancel client");
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn get_practice_state_empty_response_is_api_error() {
+    let (client, server, _connected) = setup(|request| match (request.command, request.option) {
+        (0x72, 0x03) => (0, Vec::new()),
+        _ => (90, b"unexpected request".to_vec()),
+    })
+    .await;
+
+    let value = call_err(&client, "get_practice_state", json!({})).await;
+    assert_eq!(value["error"], json!("ApiError"));
+    assert_eq!(
+        value["message"],
+        json!("TRACE32 API error 0: empty practice_state response")
+    );
+
+    client.cancel().await.expect("cancel client");
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn get_window_content_rejects_out_of_range_requested() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let requests = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&requests);
+    let (client, server, _connected) = setup(move |_| {
+        seen.fetch_add(1, Ordering::SeqCst);
+        (90, b"unexpected request".to_vec())
+    })
+    .await;
+
+    let value = call_err(
+        &client,
+        "get_window_content",
+        json!({"command": "List", "requested": 70000}),
+    )
+    .await;
+    assert_eq!(value["error"], json!("ValueError"));
+    assert_eq!(
+        value["message"],
+        json!("Invalid arguments: get_window_content requires 'requested' between 1 and 65535")
+    );
+    assert_eq!(
+        requests.load(Ordering::SeqCst),
+        0,
+        "no RCL request may be sent"
+    );
+
+    client.cancel().await.expect("cancel client");
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn get_window_content_reports_truncation() {
+    let (client, server, _connected) = setup(|request| match (request.command, request.option) {
+        (0x74, 0x70) => {
+            let mut payload = (15u32).to_le_bytes().to_vec(); // actual = requested - 1
+            payload.extend_from_slice(&[b'x'; 15]);
+            (0, payload)
+        }
+        _ => (90, b"unexpected request".to_vec()),
+    })
+    .await;
+
+    let value = call(
+        &client,
+        "get_window_content",
+        json!({"command": "List", "requested": 16}),
+    )
+    .await;
+    assert_eq!(value["text"], json!("xxxxxxxxxxxxxxx"));
+    assert_eq!(value["bytes_read"], json!(15));
+    assert_eq!(value["truncated"], json!(true));
+
+    client.cancel().await.expect("cancel client");
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn run_lua_script_rejects_out_of_range_mode() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let requests = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&requests);
+    let (client, server, _connected) = setup(move |_| {
+        seen.fetch_add(1, Ordering::SeqCst);
+        (90, b"unexpected request".to_vec())
+    })
+    .await;
+
+    let value = call_err(
+        &client,
+        "run_lua_script",
+        json!({"script_path": "demo.lua", "mode": 256}),
+    )
+    .await;
+    assert_eq!(value["error"], json!("ValueError"));
+    assert_eq!(
+        value["message"],
+        json!("Invalid arguments: run_lua_script 'mode' must be between 0 and 255")
+    );
+    assert_eq!(
+        requests.load(Ordering::SeqCst),
+        0,
+        "no RCL request may be sent"
+    );
+
+    client.cancel().await.expect("cancel client");
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn run_lua_script_truncates_output_to_output_size() {
+    let (client, server, _connected) = setup(|request| match (request.command, request.option) {
+        (0x74, 0xB0) => (0, vec![b'A'; 3000]),
+        _ => (90, b"unexpected request".to_vec()),
+    })
+    .await;
+
+    let value = call(
+        &client,
+        "run_lua_script",
+        json!({"script_path": "demo.lua", "output_size": 2048}),
+    )
+    .await;
+    assert_eq!(value["output_size"], json!(2048));
+    // 2048 'A' bytes: 682 full base64 groups ("QUFB") plus a two-byte tail.
+    assert_eq!(
+        value["output"],
+        json!(format!("{}QUE=", "QUFB".repeat(682)))
+    );
+
+    client.cancel().await.expect("cancel client");
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn address_translate_mmu_failure_carries_the_api_error_envelope() {
+    let (client, server, _connected) = setup(|request| match (request.command, request.option) {
+        (0x74, 0x37) => (0x5a, Vec::new()),
+        _ => (90, b"unexpected request".to_vec()),
+    })
+    .await;
+
+    let value = call_err(
+        &client,
+        "address_translate",
+        json!({"address": "D:0x08004000", "translation": "physical"}),
+    )
+    .await;
+    assert_eq!(value["error"], json!("ApiError"));
+    assert_eq!(
+        value["message"],
+        json!("TRACE32 API error 90: MMU translation failed")
+    );
+    assert_eq!(
+        value["suggestion"],
+        json!("Connection state may be stale. Try calling 'ping' or reconnecting.")
+    );
+
+    client.cancel().await.expect("cancel client");
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn address_translate_rejects_unknown_translation() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let requests = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&requests);
+    let (client, server, _connected) = setup(move |_| {
+        seen.fetch_add(1, Ordering::SeqCst);
+        (90, b"unexpected request".to_vec())
+    })
+    .await;
+
+    let value = call_err(
+        &client,
+        "address_translate",
+        json!({"address": "D:0x08004000", "translation": "virtual"}),
+    )
+    .await;
+    assert_eq!(value["error"], json!("ValueError"));
+    assert_eq!(
+        value["message"],
+        json!(
+            "Invalid arguments: address_translate 'translation' must be one of physical, logical, linear"
+        )
+    );
+    assert_eq!(
+        requests.load(Ordering::SeqCst),
+        0,
+        "no RCL request may be sent"
+    );
 
     client.cancel().await.expect("cancel client");
     server.await.unwrap();
