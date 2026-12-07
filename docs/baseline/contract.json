@@ -1,5 +1,5 @@
 {
-  "tool_count": 51,
+  "tool_count": 59,
   "tools": [
     {
       "additional_properties": null,
@@ -932,6 +932,186 @@
       ],
       "input_schema_type": "object",
       "name": "write_variable"
+    },
+    {
+      "additional_properties": null,
+      "arguments": [
+        {
+          "name": "address",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "translation",
+          "required": true,
+          "schema": {
+            "enum": [
+              "physical",
+              "logical",
+              "linear"
+            ],
+            "type": "string"
+          }
+        }
+      ],
+      "input_schema_type": "object",
+      "name": "address_translate"
+    },
+    {
+      "additional_properties": null,
+      "arguments": [],
+      "input_schema_type": "object",
+      "name": "get_practice_state"
+    },
+    {
+      "additional_properties": null,
+      "arguments": [
+        {
+          "name": "tracetype",
+          "required": false,
+          "schema": {
+            "default": 0,
+            "type": "integer"
+          }
+        }
+      ],
+      "input_schema_type": "object",
+      "name": "get_trace_state"
+    },
+    {
+      "additional_properties": null,
+      "arguments": [
+        {
+          "name": "command",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "offset",
+          "required": false,
+          "schema": {
+            "default": 0,
+            "type": "integer"
+          }
+        },
+        {
+          "name": "print_code",
+          "required": false,
+          "schema": {
+            "default": "ascii",
+            "enum": [
+              "ascii",
+              "asciie",
+              "asciip",
+              "csv",
+              "xml"
+            ],
+            "type": "string"
+          }
+        },
+        {
+          "name": "requested",
+          "required": false,
+          "schema": {
+            "default": 4096,
+            "type": "integer"
+          }
+        }
+      ],
+      "input_schema_type": "object",
+      "name": "get_window_content"
+    },
+    {
+      "additional_properties": null,
+      "arguments": [
+        {
+          "name": "count",
+          "required": false,
+          "schema": {
+            "default": 16,
+            "type": "integer"
+          }
+        },
+        {
+          "name": "mask",
+          "required": false,
+          "schema": {
+            "default": 65535,
+            "type": "integer"
+          }
+        },
+        {
+          "name": "start_record",
+          "required": false,
+          "schema": {
+            "default": 0,
+            "type": "integer"
+          }
+        },
+        {
+          "name": "tracetype",
+          "required": false,
+          "schema": {
+            "default": 0,
+            "type": "integer"
+          }
+        }
+      ],
+      "input_schema_type": "object",
+      "name": "read_trace"
+    },
+    {
+      "additional_properties": null,
+      "arguments": [],
+      "input_schema_type": "object",
+      "name": "reset_cpu"
+    },
+    {
+      "additional_properties": null,
+      "arguments": [
+        {
+          "name": "input",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "mode",
+          "required": false,
+          "schema": {
+            "default": 1,
+            "type": "integer"
+          }
+        },
+        {
+          "name": "output_size",
+          "required": false,
+          "schema": {
+            "default": 2048,
+            "type": "integer"
+          }
+        },
+        {
+          "name": "script_path",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "input_schema_type": "object",
+      "name": "run_lua_script"
+    },
+    {
+      "additional_properties": null,
+      "arguments": [],
+      "input_schema_type": "object",
+      "name": "stop_practice_script"
     }
   ]
 }

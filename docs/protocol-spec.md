@@ -474,15 +474,55 @@ RCL 响应没有长度字段；其边界由 TCP 帧的 payload length 给出：
 | `0xFE` | `RAPI_DSCMD_EXP` |
 | `0xFF` | `RAPI_DSCMD_EXTENSION` |
 
+#### 3.2.1 gap-tools 落地的子命令布局
+
+以下布局由 gap-tools 设计（`docs/superpowers/specs/2026-12-07-trace32-gap-tools-design.md`）落地，顺序与 `src/rcl/op.rs` 实现一致。偏移均为 RCL 请求/响应 payload 坐标（即官方 `T32_OUTBUFFER`/`T32_INBUFFER` 减 4，见 §2.3）。
+
+**`0x11` RESET（`reset_cpu`）**
+
+- 请求：空 payload，`RequestFormat::Compact`（长度字节 0）。
+- 响应：无 payload；`status == 0` 即成功。
+
+**`0x37` ADDRESS_OBJ_QUERY（`address_translate`，id=0 = MMU translation）**
+
+- 请求：`RequestFormat::CompactLen(2)`；payload `[id:u16=0][msgsize:u16][translation:u16]` + A64 地址块（§5.1）。
+- `msgsize` = 整条消息总字节数 = `10 + 地址块长度`（自 `OUTBUFFER[0]` 计起；官方 `streamAddressParams(handle, 0, 10)` 从 offset 10 写入地址块并返回总长，`LINE_Transmit(msgsize)` 发送的正是这个字节数；与 `symbol_by_name` 的 `msgsize` 惯例一致）。
+- `translation`：`0x1=TO_PHYSICAL`、`0x2=TO_LOGICAL`、`0x3=TO_LINEAR`。
+- 响应：payload 起为 A64 地址块（官方 `extractAddressParams(handle, 4)` 从 `INBUFFER[4]` 读，换算后即 payload offset 0）。
+- 错误特例：`status == 0x5A`（FN1，官方映射 `T32_ERR_MMUTRANSLATION_FAIL` 0x10b0）→ 翻译失败；`Error::Api.code` 为 `u8` 放不下 0x10b0，报错用 FN1 状态码 `0x5A` 并附 "MMU translation failed"。
+
+**`0x70` WINDOW_CONTENT（`get_window_content`）**
+
+- 请求：`RequestFormat::Compact`；长度字节 = `15 + strlen(command)`；payload `[requested:u32][offset:u32][print_code:u32][command\0]`。
+- `print_code`：`ascii=0x41`、`asciie=0x42`、`asciip=0x43`、`csv=0x44`、`xml=0x45`。
+- 响应：payload `[actual:u32][text]`；`text` 为 `actual` 字节（lossy UTF-8）。
+
+**`0x84` TRACE_STATE_64（`get_trace_state`）**
+
+- 请求：`RequestFormat::CompactLen(4)`；payload `[tracetype:u8][0]`。
+- 响应：payload `[state:u8][0..4 未定义][size:i64][record_min:i64][record_max:i64]`（共 28 字节；官方 `T32_GetTraceState64` 的 `state`/`size`/`min`/`max` 布局换算）。
+- `state`：`0=switched off`、`1=armed`、`2=triggered`、`3=recording ended`。
+
+**`0x85` TRACE_READ_64（`read_trace`）**
+
+- 请求：`RequestFormat::CompactLen(14)`；payload `[tracetype:u8][0][start:i64][mask:u64][count:u16]`。
+- 响应：payload 为裸记录字节流；每条记录字节数 = `popcount(mask) × 4`。大读取按 `2048 / 记录字节数` 条/请求分块（`MAX_PACKET_SIZE`）。记录内位组布局由 `src/model/tracerecord.rs` 解码（status、external_data、timestamp、phys/logical addr、data、bus/cycle 等）。
+
+**`0xB0` LUA_EXECUTE（`run_lua_script`）**
+
+- 请求：`RequestFormat::Raw`（首字节 0，无通用长度字段）；payload `[filename_len:u16][input_len:u16][output_len:u16][mode:u8][filename][input]`（无 NUL、无保留字节）。
+- 约束：`filename ≤ 512`、`input < 0x1000`、`output_size 1..=4095`、`12 + filename_len + input_len ≤ 15360`。
+- 响应：payload 为输出缓冲，截断到 `output_size` 字节。
+
 ### 3.3 `RAPI_CMD_EXECUTE_PRACTICE` 的子命令
 
 `RAPI_CMD_EXECUTE_PRACTICE (0x72)` 的第二个字节不是 `RAPI_DSCMD_*`，而是 PRACTICE 子操作：
 
 | 值 | 官方用途 | 备注 |
 |---:|---|---|
-| `0x00` | PRACTICE stop（`T32_Stop`） | 空 payload |
+| `0x00` | PRACTICE stop（`T32_Stop`） | 空 payload（由 gap-tools 设计落地：`stop_practice_script`） |
 | `0x02` | 执行文本命令（`T32_Cmd`、`T32_CmdWin`） | 命令文本 + NUL |
-| `0x03` | 取 PRACTICE 运行状态（`T32_GetPracticeState`） | 响应 1 字节 |
+| `0x03` | 取 PRACTICE 运行状态（`T32_GetPracticeState`） | 响应 1 字节（由 gap-tools 设计落地：`get_practice_state`，非 0 即 running） |
 | `0x04` | 执行命令并返回错误文本（`T32_ExecuteCommand`） | 8 字节固定参数 + 文本 |
 | `0x05` | 执行函数并返回结果（`T32_ExecuteFunction`） | 8 字节固定参数 + 表达式 |
 | `0x06` | 执行函数并返回 double（`T32_ExecuteFunction_Double`） | 8 字节固定参数 + 表达式 |

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Contract tests for the 51 MCP tool definitions.
+//! Contract tests for the 59 MCP tool definitions.
 //!
 //! `docs/baseline/contract.json` freezes each tool name, its argument
 //! properties (type, default, enum) and the required list. These tests project
@@ -20,7 +20,7 @@ fn baseline() -> Value {
 
 fn tools_by_name() -> BTreeMap<String, Tool> {
     let tools = schema::all();
-    assert_eq!(tools.len(), 51, "server must expose exactly 51 tools");
+    assert_eq!(tools.len(), 59, "server must expose exactly 59 tools");
     let mut by_name = BTreeMap::new();
     for tool in tools {
         let name = tool.name.to_string();
@@ -35,7 +35,7 @@ fn tools_by_name() -> BTreeMap<String, Tool> {
 #[test]
 fn tool_count_and_names_match_the_baseline() {
     let contract = baseline();
-    assert_eq!(contract["tool_count"], Value::from(51));
+    assert_eq!(contract["tool_count"], Value::from(59));
 
     let expected: BTreeSet<String> = contract["tools"]
         .as_array()

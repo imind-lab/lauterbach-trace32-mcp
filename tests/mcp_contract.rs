@@ -93,8 +93,8 @@ async fn list_tools_returns_the_full_schema() {
     let result = client.list_tools(None).await.expect("list tools");
     assert_eq!(
         result.tools.len(),
-        51,
-        "server must expose exactly 51 tools"
+        59,
+        "server must expose exactly 59 tools"
     );
 
     let names: Vec<&str> = result.tools.iter().map(|tool| tool.name.as_ref()).collect();

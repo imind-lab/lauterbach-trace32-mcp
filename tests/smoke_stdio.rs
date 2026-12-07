@@ -6,7 +6,7 @@
 //! fake PDF), a hints file, and a closed Remote API port. The client performs
 //! the MCP initialization handshake, then lists tools and resources before
 //! closing stdin. The test pins three externally observable properties:
-//! a zero exit status, exactly 51 tools plus both resource URIs, and a clean
+//! a zero exit status, exactly 59 tools plus both resource URIs, and a clean
 //! stdout that carries only JSON-RPC messages (diagnostics go to stderr).
 
 use std::collections::BTreeMap;
@@ -180,7 +180,7 @@ fn initialize_tools_list_and_resources_list_over_stdio() {
     let tools = responses[&2]["result"]["tools"]
         .as_array()
         .expect("tools/list must return a tools array");
-    assert_eq!(tools.len(), 51, "tools/list must expose all 51 tools");
+    assert_eq!(tools.len(), 59, "tools/list must expose all 59 tools");
 
     let resources = responses[&3]["result"]["resources"]
         .as_array()

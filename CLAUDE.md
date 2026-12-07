@@ -5,7 +5,7 @@
 ## 项目概述
 
 用 **Rust** 实现 Lauterbach TRACE32 调试器的 **MCP (Model Context Protocol) 服务器**，
-提供 51 个工具与 2 个 MCP Resources 的完整调试能力。
+提供 59 个工具与 2 个 MCP Resources 的完整调试能力。
 
 - 唯一的 MCP SDK 依赖：**[modelcontextprotocol/rust-sdk](https://github.com/modelcontextprotocol/rust-sdk)**（crate 名 `rmcp`，当前使用 3.12.x）
 - TRACE32 侧通过 **Remote API**（`RCL=NETASSIST`，默认 TCP 20000 端口）通信；线协议按 Lauterbach 官方 Remote API 文档在 `src/wire/`、`src/rcl/` 中自行实现
@@ -14,13 +14,13 @@
 Remote API 资料，未复制第三方实现代码；来源声明见 `NOTICE`，洁净室流程与
 相似度审计记录见 `docs/provenance.md`。许可证为 Apache-2.0。
 
-## 功能清单（51 个工具，12 类）
+## 功能清单（59 个工具，16 类）
 
 | 类别 | 工具 |
 |---|---|
 | 连接 | `connect` `disconnect` `ping` `get_state` `get_message` |
-| 执行控制 | 运行/中断：`go` `break_`；步进：`step` `step_asm` `step_hll` `step_over`；返回：`go_up` `go_return` |
-| PRACTICE | `run_command` `evaluate_function` `run_practice_script` |
+| 执行控制 | 运行/中断：`go` `break_`；步进：`step` `step_asm` `step_hll` `step_over`；返回：`go_up` `go_return`；复位：`reset_cpu` |
+| PRACTICE | `run_command` `evaluate_function` `run_practice_script` `stop_practice_script` `get_practice_state` |
 | 内存 | `read_memory` `read_memory_typed` `write_memory_typed` |
 | 寄存器 | `read_register` `read_all_registers` `write_register` |
 | 断点 | `set_breakpoint` `list_breakpoints` `delete_breakpoint` |
@@ -30,6 +30,10 @@ Remote API 资料，未复制第三方实现代码；来源声明见 `NOTICE`，
 | 复合工具 | 上下文/源码：`snapshot` `get_context` `get_source_location` `evaluate_expression`；栈/代码：`backtrace` `disassemble` `set_breakpoint_at_symbol` `run_until`；符号/检索：`list_functions` `list_global_variables` `search_memory`；内存/系统：`read_string` `dump_memory_formatted` `write_memory` `get_system_info` |
 | TRACE32 文档 | `list_trace32_docs` `search_trace32_docs` |
 | 外设文件 | `list_per_files` `load_per_file` `per_read_register` |
+| trace 分析 | `get_trace_state` `read_trace` |
+| 窗口 | `get_window_content` |
+| Lua | `run_lua_script` |
+| 地址翻译 | `address_translate` |
 
 **MCP 资源：**
 - `trace32://docs/<filename>` — T32 安装目录 `pdf/` 下的官方 PDF 文档（`pdftotext` 文本提取 + MD5 校验的磁盘缓存）
@@ -76,6 +80,7 @@ src/
     symbol.rs      #   符号查询请求/响应
     variable.rs    #   变量与 PRACTICE 宏对象编解码
     practice.rs    #   T32_ExecuteFunction 结果类型码解码
+    tracerecord.rs #   trace 记录位组解码（mask → 命名字段）
     aarch64.rs     #   SPR 表 / FP→X29 别名 / Register(NAME) 解析
   error/
     mod.rs         #   Error 层级、错误类别名、Remote API 状态码映射
@@ -84,10 +89,15 @@ src/
     hex.rs         #   hex dump、hex 编解码、ASCII 渲染、parse_int
     typed.rs       #   类型化内存读写（宽度、字节序、范围检查）
     pdf.rs         #   pdftotext 提取 + MD5 校验 + 原子写缓存
-  schema/          # 51 个工具的 JSON Schema 声明，按类别分文件
+  schema/          # 59 个工具的 JSON Schema 声明，按类别分文件
   tools/           # 工具 handler 与分派注册表，按类别分文件
     args.rs        #   Args 类型化取值
     mod.rs         #   ToolContext / ToolOutput / registry()
+    control.rs     #   reset_cpu / stop_practice_script / get_practice_state
+    trace.rs       #   get_trace_state / read_trace
+    window.rs      #   get_window_content
+    lua.rs         #   run_lua_script
+    translate.rs   #   address_translate
   mcp/
     server.rs      #   ServerHandler：工具分派、共享连接槽、错误包装
     resources.rs   #   trace32://docs 与 trace32://hints
@@ -101,6 +111,7 @@ tests/
   rcl_op.rs                 # 请求 id、分块、状态码映射等纯逻辑
   rcl_loopback.rs           # RclClient 各操作的脚本化回环测试
   model_address.rs          # 地址解析/序列化往返
+  model_tracerecord.rs      # trace 记录位组解码
   model_objects.rs          # 断点/符号/变量/宏对象字节向量
   model_practice.rs         # evaluate_function 结果类型码
   model_register.rs         # 寄存器对象编解码与 AArch64 回退
@@ -108,7 +119,7 @@ tests/
   util_typed.rs             # 类型化内存读写
   util_pdf.rs               # PDF 缓存（注入假 pdftotext）
   error_contract.rs         # 错误 JSON 形状、类别名、状态映射、建议
-  schema_contract.rs        # 51 个工具声明对照冻结契约
+  schema_contract.rs        # 59 个工具声明对照冻结契约
   compat_contract.rs        # 外部契约回归网（工具名/参数/资源/固定文本）
   mcp_contract.rs           # MCP 初始化握手、tools/list、分派错误、instructions
   resources_contract.rs     # docs/hints 资源（真实进程内 MCP 客户端）
@@ -120,9 +131,14 @@ tests/
   tools_symbol_variable.rs  # 变量/符号工具 + registry/未连接契约
   tools_practice.rs         # PRACTICE/宏工具（回环 + 固定文本）
   tools_composite.rs        # 复合工具纯辅助与优雅降级（回环）
+  tools_trace.rs            # trace 工具（回环 + 冻结形状）
+  tools_control.rs          # 目标控制工具（回环 + 未连接契约）
+  tools_window.rs           # get_window_content（回环 + 布局）
+  tools_lua.rs              # run_lua_script（回环 + 约束）
+  tools_translate.rs        # address_translate（回环 + 三方向）
   tools_docs.rs             # 文档工具（回环，验证不发 RCL 请求）
   tools_peripheral.rs       # PER 工具（回环，验证列表不发 RCL 请求）
-  e2e_tools.rs              # 51 工具全栈端到端（进程内 rmcp + 回环 mock T32）
+  e2e_tools.rs              # 59 工具全栈端到端（进程内 rmcp + 回环 mock T32）
   smoke.rs                  # 二进制帮助/EOF 干净退出/日志走 stderr
   smoke_stdio.rs            # 真实 stdio MCP 握手 + tools/resources 列表
   integration_t32.rs        # #[ignore] 真机/模拟器联调（需 T32_INTEGRATION=1）

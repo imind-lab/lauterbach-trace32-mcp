@@ -262,7 +262,7 @@ fn registry_covers_every_schema_name_exactly_once() {
         .map(|tool| tool.name.to_string())
         .collect();
 
-    assert_eq!(names.len(), 51);
+    assert_eq!(names.len(), 59);
     assert_eq!(names.len(), schema_names.len());
 
     for name in &schema_names {
