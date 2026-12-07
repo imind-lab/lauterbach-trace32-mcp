@@ -985,7 +985,7 @@
       "arguments": [
         {
           "name": "command",
-          "required": false,
+          "required": true,
           "schema": {
             "type": "string"
           }
@@ -1098,7 +1098,7 @@
         },
         {
           "name": "script_path",
-          "required": false,
+          "required": true,
           "schema": {
             "type": "string"
           }

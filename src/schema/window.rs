@@ -18,6 +18,6 @@ pub fn tools() -> Vec<Tool> {
             "offset": {"type": "integer", "default": 0},
             "print_code": {"type": "string", "enum": ["ascii", "asciie", "asciip", "csv", "xml"], "default": "ascii"}
         }),
-        &[],
+        &["command"],
     )]
 }

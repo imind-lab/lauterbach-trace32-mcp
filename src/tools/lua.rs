@@ -58,6 +58,11 @@ pub fn run_lua_script(context: ToolContext, arguments: Value) -> ToolFuture {
             ));
         }
 
+        let mode = args.i64("mode").unwrap_or(1);
+        let mode = u8::try_from(mode).map_err(|_| {
+            Error::InvalidArgument("run_lua_script 'mode' must be between 0 and 255".to_owned())
+        })?;
+
         if 12 + script_path.len() + input.len() > LUA_TOTAL_BUDGET {
             return Err(Error::InvalidArgument(
                 "run_lua_script request exceeds the 15360-byte total budget".to_owned(),
@@ -65,7 +70,7 @@ pub fn run_lua_script(context: ToolContext, arguments: Value) -> ToolFuture {
         }
 
         let output = client
-            .lua_execute(&script_path, 1, &input, output_size as u16)
+            .lua_execute(&script_path, mode, &input, output_size as u16)
             .await?;
         Ok(ToolOutput::Json(json!({
             "script_path": script_path,

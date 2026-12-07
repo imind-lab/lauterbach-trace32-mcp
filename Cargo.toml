@@ -27,6 +27,8 @@ md-5 = "0.10"
 # (the diet build yields no mnemonic text); arch_arm64 keeps the other
 # architectures out of the runtime registration.
 capstone = { version = "0.14", default-features = false, features = ["arch_arm64", "full"] }
+# base64 for the run_lua_script input/output envelope; rmcp pulls its own
+# 0.23.x as a transitive dev dependency, so 0.22 here is the production use.
 base64 = "0.22"
 
 [dev-dependencies]

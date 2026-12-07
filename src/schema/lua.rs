@@ -18,6 +18,6 @@ pub fn tools() -> Vec<Tool> {
             "input": {"type": "string"},
             "output_size": {"type": "integer", "default": 2048}
         }),
-        &[],
+        &["script_path"],
     )]
 }

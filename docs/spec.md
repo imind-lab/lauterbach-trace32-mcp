@@ -10,7 +10,7 @@
 
 ## 1. 目的与权威链
 
-用 Rust 实现 Lauterbach TRACE32 调试器的 MCP 服务器，对外提供 51 个工具与
+用 Rust 实现 Lauterbach TRACE32 调试器的 MCP 服务器，对外提供 59 个工具与
 2 个 MCP Resources。行为依据按优先级：
 
 1. `docs/tool-spec.md` —— 工具入参、成功结果 JSON、错误语义、固定文本、降级规则；
@@ -43,7 +43,7 @@
 | `src/model/` | 与目标状态无关的模型与对象编解码 | `Address`, `Register`, `Breakpoint`, `Symbol`, `decode_eval_result`, SPR 表 |
 | `src/error/` | 错误层级、类别名、状态码映射、建议生成 | `Error`, `ApiFamily`, `ToolErrorPayload` |
 | `src/util/` | 纯函数与本地文件辅助 | `hex_dump`/`parse_int`, `encode_typed`/`decode_typed`, `PdfCache`, `expand_tilde` |
-| `src/schema/` | 51 个工具的 JSON Schema 声明（按类别分文件） | `schema::all()` |
+| `src/schema/` | 59 个工具的 JSON Schema 声明（按类别分文件） | `schema::all()` |
 | `src/tools/` | 工具 handler、参数取值、分派注册表（按类别分文件） | `ToolContext`, `ToolOutput`, `ToolDef`, `registry()` |
 | `src/mcp/` | `ServerHandler`、资源、hints、server instructions | `T32Server`, `serve`, `resources::read`, `instructions` |
 

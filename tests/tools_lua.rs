@@ -221,8 +221,12 @@ async fn run_lua_script_encodes_input_and_returns_output() {
         assert_eq!(&request.body[6..8], &2u16.to_le_bytes(), "input len");
         assert_eq!(&request.body[8..10], &2048u16.to_le_bytes(), "output len");
         assert_eq!(request.body[10], 1, "mode = execute");
-        assert_eq!(&request.body[11..19], b"demo.lua", "script path");
-        assert_eq!(&request.body[19..21], b"Hi", "input bytes");
+        assert_eq!(
+            request.body[11], 0,
+            "reserved byte (official OUTBUFFER[11])"
+        );
+        assert_eq!(&request.body[12..20], b"demo.lua", "script path");
+        assert_eq!(&request.body[20..22], b"Hi", "input bytes");
         Some((0, b"out!".to_vec()))
     })
     .await;
@@ -242,6 +246,69 @@ async fn run_lua_script_encodes_input_and_returns_output() {
             "output": "b3V0IQ==", // base64("out!")
             "output_size": 2048,
         })
+    );
+
+    let mut client = disconnect(&context).await;
+    client.disconnect().await.unwrap();
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn run_lua_script_passes_mode_through() {
+    let (listener, port) = bind_tcp().await;
+    let server = run_server(listener, |request| {
+        assert_eq!(request.body[10], 7, "mode byte on the wire");
+        Some((0, Vec::new()))
+    })
+    .await;
+
+    let context = connected_context(port).await;
+    let output = call(
+        "run_lua_script",
+        &context,
+        json!({"script_path": "demo.lua", "mode": 7}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(json_output(output)["output_size"], json!(2048));
+
+    let mut client = disconnect(&context).await;
+    client.disconnect().await.unwrap();
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn run_lua_script_rejects_out_of_range_mode() {
+    let (listener, port) = bind_tcp().await;
+    let requests = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&requests);
+    let server = run_server(listener, move |_| {
+        seen.fetch_add(1, Ordering::SeqCst);
+        None
+    })
+    .await;
+
+    let context = connected_context(port).await;
+    let result = call(
+        "run_lua_script",
+        &context,
+        json!({"script_path": "demo.lua", "mode": 256}),
+    )
+    .await;
+    match result {
+        Err(Error::InvalidArgument(message)) => {
+            assert!(
+                message.contains("'mode' must be between 0 and 255"),
+                "unexpected message: {message}"
+            );
+        }
+        Ok(_) => panic!("out-of-range mode must be rejected"),
+        Err(other) => panic!("expected InvalidArgument, got {other:?}"),
+    }
+    assert_eq!(
+        requests.load(Ordering::SeqCst),
+        0,
+        "no RCL request may be sent"
     );
 
     let mut client = disconnect(&context).await;

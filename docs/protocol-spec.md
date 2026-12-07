@@ -476,7 +476,7 @@ RCL 响应没有长度字段；其边界由 TCP 帧的 payload length 给出：
 
 #### 3.2.1 gap-tools 落地的子命令布局
 
-以下布局由 gap-tools 设计（`docs/superpowers/specs/2026-12-07-trace32-gap-tools-design.md`）落地，顺序与 `src/rcl/op.rs` 实现一致。偏移均为 RCL 请求/响应 payload 坐标（即官方 `T32_OUTBUFFER`/`T32_INBUFFER` 减 4，见 §2.3）。
+以下布局由 gap-tools 设计落地（设计文档不纳入版本库；依据以本文件与官方 hremote.c 为准），顺序与 `src/rcl/op.rs` 实现一致。偏移均为 RCL 请求/响应 payload 坐标（即官方 `T32_OUTBUFFER`/`T32_INBUFFER` 减 4，见 §2.3）。
 
 **`0x11` RESET（`reset_cpu`）**
 

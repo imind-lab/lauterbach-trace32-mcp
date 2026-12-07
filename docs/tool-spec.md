@@ -2404,7 +2404,7 @@ JSON 数组；每项：
 |---|---|---|---|---|
 | `tracetype` | integer | 否 | `0` | `0..=255` |
 | `count` | integer | 否 | `16` | `1..=65535` |
-| `mask` | integer | 否 | `0xFFFF` | 记录字段掩码；每选中一位 = 4 字节（`popcount(mask) * 4` 条记录字节） |
+| `mask` | integer | 否 | `0xFFFF` | 记录字段掩码（位 0..31），每选中一位 = 4 字节（`popcount(mask) * 4` 条记录字节）；位 32+ 被拒绝 |
 
 **成功结果**
 
@@ -2420,6 +2420,7 @@ JSON 数组；每项：
 - 未连接 → `RuntimeError`
 - `tracetype` 越界 → `ValueError`（冻结消息见上）
 - `count` 越界 → `ValueError`（冻结消息 `read_trace requires 'count' between 1 and 65535`）
+- `mask` 含位 32+ → `ValueError`（冻结消息 `read_trace 'mask' must fit the 32 record field bits`）
 - T32 拒绝（ApiFamily::State）→ `ApiError`
 - 传输失败 → `ApiConnectionError` / `TimeoutError`
 
@@ -2440,8 +2441,8 @@ JSON 数组；每项：
 | 参数 | 类型 | 必填 | 默认 | 允许值 / 说明 |
 |---|---|---|---|---|
 | `command` | string | 是 | — | PRACTICE 窗口命令（如 `List`）；≤ 240 字节 |
-| `requested` | integer | 否 | `4096` | `1..=65535` |
-| `offset` | integer | 否 | `0` | 起始偏移，负数按 0 |
+| `mask` | integer | 否 | `0xFFFF` | 记录字段掩码（位 0..31），每选中一位 = 4 字节（`popcount(mask) * 4` 条记录字节）；位 32+ 被拒绝 |
+| `offset` | integer | 否 | `0` | 起始偏移，负数按 0；`0..=4294967295` |
 | `print_code` | string | 否 | `"ascii"` | `ascii` / `asciie` / `asciip` / `csv` / `xml` |
 
 **成功结果**
@@ -2459,6 +2460,7 @@ JSON 数组；每项：
 - 未连接 → `RuntimeError`
 - `command` 缺失/超长 → `ValueError`（冻结消息 `get_window_content requires 'command' no longer than 240 bytes`）
 - `requested` 越界 → `ValueError`（冻结消息 `get_window_content requires 'requested' between 1 and 65535`）
+- `offset` 越界 → `ValueError`（冻结消息 `get_window_content 'offset' must be between 0 and 4294967295`）
 - `print_code` 非法 → `ValueError`（冻结消息 `get_window_content 'print_code' must be one of ascii, asciie, asciip, csv, xml`）
 - T32 拒绝（ApiFamily::State）→ `ApiError`
 - 传输失败 → `ApiConnectionError` / `TimeoutError`
@@ -2480,7 +2482,7 @@ JSON 数组；每项：
 | 参数 | 类型 | 必填 | 默认 | 允许值 / 说明 |
 |---|---|---|---|---|
 | `script_path` | string | 是 | — | Lua 脚本路径（T32 侧可见）；≤ 512 字节 |
-| `mode` | integer | 否 | `1` | 执行模式（固定传 1） |
+| `mode` | integer | 否 | `1` | 执行模式位组合：bit0=执行（1）、bit1=强制替换已存在脚本（2）、bit2=加载到目标（4）；`0..=255` |
 | `input` | string | 否 | — | base64 编码的输入数据；解码后 ≤ 4095 字节 |
 | `output_size` | integer | 否 | `2048` | 输出缓冲上限 `1..=4095` |
 
@@ -2499,6 +2501,7 @@ JSON 数组；每项：
 - 未连接 → `RuntimeError`
 - `script_path` 缺失/超长 → `ValueError`（冻结消息 `run_lua_script requires 'script_path' no longer than 512 bytes`）
 - `input` 非 base64 / 解码超长 → `ValueError`（冻结消息见实现）
+- `mode` 越界 → `ValueError`（冻结消息 `run_lua_script 'mode' must be between 0 and 255`）
 - `output_size` 越界 → `ValueError`（冻结消息 `run_lua_script requires 'output_size' between 1 and 4095`）
 - 总预算超限 → `ValueError`（冻结消息 `run_lua_script request exceeds the 15360-byte total budget`）
 - T32 拒绝（ApiFamily::State）→ `ApiError`

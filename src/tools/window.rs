@@ -64,6 +64,11 @@ pub fn get_window_content(context: ToolContext, arguments: Value) -> ToolFuture 
             ));
         }
         let offset = args.i64("offset").unwrap_or(0).max(0);
+        if offset > u32::MAX as i64 {
+            return Err(Error::InvalidArgument(
+                "get_window_content 'offset' must be between 0 and 4294967295".to_owned(),
+            ));
+        }
         let code = args.s("print_code").unwrap_or_else(|| "ascii".to_owned());
         let Some(print_code) = print_code_value(&code) else {
             return Err(Error::InvalidArgument(

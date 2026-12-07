@@ -347,3 +347,41 @@ async fn get_window_content_reports_not_connected_without_a_session() {
         Ok(_) => panic!("must fail without a connection"),
     }
 }
+#[tokio::test]
+async fn get_window_content_rejects_offsets_above_u32_max() {
+    let (listener, port) = bind_tcp().await;
+    let requests = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&requests);
+    let server = run_server(listener, move |_| {
+        seen.fetch_add(1, Ordering::SeqCst);
+        None
+    })
+    .await;
+
+    let context = connected_context(port).await;
+    let result = call(
+        "get_window_content",
+        &context,
+        json!({"command": "List", "offset": 4_294_967_296i64}),
+    )
+    .await;
+    match result {
+        Err(Error::InvalidArgument(message)) => {
+            assert!(
+                message.contains("'offset' must be between 0 and 4294967295"),
+                "unexpected message: {message}"
+            );
+        }
+        Ok(_) => panic!("out-of-range offset must be rejected"),
+        Err(other) => panic!("expected InvalidArgument, got {other:?}"),
+    }
+    assert_eq!(
+        requests.load(Ordering::SeqCst),
+        0,
+        "no RCL request may be sent"
+    );
+
+    let mut client = disconnect(&context).await;
+    client.disconnect().await.unwrap();
+    server.await.unwrap();
+}

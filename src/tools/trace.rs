@@ -17,6 +17,10 @@ use crate::model::tracerecord::{CycleType, TraceRecord, decode_trace_records, tr
 use crate::tools::args::Args;
 use crate::tools::{ToolContext, ToolDef, ToolFuture, ToolOutput};
 
+/// The mask selects record field bits 0..=31; the decoder consumes only
+/// those, so wider masks would silently drop chunks.
+const TRACE_FIELD_MASK_MAX: u64 = 0xFFFF_FFFF;
+
 /// Render one decoded trace record as JSON.
 ///
 /// `status` is always present; every other field appears only when its bit
@@ -116,6 +120,11 @@ pub fn read_trace(context: ToolContext, arguments: Value) -> ToolFuture {
             ));
         }
         let mask = args.u64("mask").unwrap_or(0xFFFF);
+        if mask > TRACE_FIELD_MASK_MAX {
+            return Err(Error::InvalidArgument(
+                "read_trace 'mask' must fit the 32 record field bits".to_owned(),
+            ));
+        }
 
         let raw = client
             .trace_read(tracetype, start_record, count as u16, mask)

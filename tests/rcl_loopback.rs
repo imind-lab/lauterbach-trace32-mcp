@@ -1266,9 +1266,9 @@ async fn lua_execute_round_trip() {
         expected.extend_from_slice(&(input.len() as u16).to_le_bytes());
         expected.extend_from_slice(&2048u16.to_le_bytes()); // output len
         expected.push(1); // mode: execute
+        expected.push(0); // reserved byte (official OUTBUFFER[11], untransmitted value)
         expected.extend_from_slice(filename);
         expected.extend_from_slice(input);
-        expected.push(0); // odd-length bodies are padded for frame alignment
         assert_eq!(body, expected);
 
         let output = b"out!";
