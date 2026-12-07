@@ -136,11 +136,14 @@ fn parse_request(body: &[u8]) -> Request {
     };
     let (text, address, size, data) = match command {
         0x72 => {
+            // Empty-payload requests (e.g. stop/get_practice_state) have no
+            // text field; clamp the start so the slice stays in range.
             let text_start = if body[0] == 0 && body.len() >= 10 {
                 10
             } else {
                 8
-            };
+            }
+            .min(body.len());
             let bytes = &body[text_start..];
             let end = bytes
                 .iter()
@@ -1960,6 +1963,199 @@ async fn target_running_rejection_carries_the_structured_suggestion() {
             "The target is already running. Call 'break_' first (run_until now stops a running target automatically)."
         )
     );
+
+    client.cancel().await.expect("cancel client");
+    server.await.unwrap();
+}
+
+// ---------------------------------------------------------------------------
+// Gap tools through the full MCP stack
+// ---------------------------------------------------------------------------
+
+/// An A64 address block with an access-class tag, matching `Address::encode`.
+fn a64_block(access: &str, value: u64) -> Vec<u8> {
+    let mut block = Vec::new();
+    block.extend_from_slice(&3u16.to_le_bytes()); // ADDRTYPE_A64
+    block.extend_from_slice(&value.to_le_bytes());
+    block.extend_from_slice(&0x4341u16.to_le_bytes()); // "AC"
+    let length = access.len() + 1;
+    let padded = length + (length % 2);
+    block.extend_from_slice(&(padded as u16).to_le_bytes());
+    block.extend_from_slice(access.as_bytes());
+    block.push(0);
+    if padded > length {
+        block.push(0);
+    }
+    block.extend_from_slice(&0x5858u16.to_le_bytes()); // "XX"
+    block
+}
+
+#[tokio::test]
+async fn get_trace_state_through_mcp() {
+    let (client, server, _connected) = setup(|request| match (request.command, request.option) {
+        (0x74, 0x84) => {
+            let mut payload = vec![2, 0, 0, 0]; // state = 2 (triggered)
+            payload.extend_from_slice(&65536i64.to_le_bytes());
+            payload.extend_from_slice(&(-10i64).to_le_bytes());
+            payload.extend_from_slice(&99i64.to_le_bytes());
+            (0, payload)
+        }
+        _ => (90, b"unexpected request".to_vec()),
+    })
+    .await;
+
+    let value = call(&client, "get_trace_state", json!({})).await;
+    assert_eq!(
+        value,
+        json!({"tracetype": 0, "state": 2, "state_name": "triggered",
+               "size": 65536, "record_min": -10, "record_max": 99})
+    );
+
+    client.cancel().await.expect("cancel client");
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn read_trace_through_mcp() {
+    // Two records under the default mask 0xFFFF (64 bytes each): status and
+    // external_data distinguishable, the rest zero.
+    let mut records = Vec::new();
+    for status in [2u32, 3u32] {
+        let mut record = vec![0u8; 64];
+        record[0..4].copy_from_slice(&status.to_le_bytes());
+        record[4..8].copy_from_slice(&[9u8; 4]);
+        records.extend_from_slice(&record);
+    }
+
+    let (client, server, _connected) =
+        setup(move |request| match (request.command, request.option) {
+            (0x74, 0x85) => (0, records.clone()),
+            _ => (90, b"unexpected request".to_vec()),
+        })
+        .await;
+
+    let value = call(&client, "read_trace", json!({"count": 2})).await;
+    assert_eq!(value["tracetype"], json!(0));
+    assert_eq!(value["start_record"], json!(0));
+    assert_eq!(value["count"], json!(2));
+    let list = value["records"].as_array().expect("records array");
+    assert_eq!(list.len(), 2);
+    assert_eq!(list[0]["status"], json!(2));
+    assert_eq!(list[0]["external_data"], json!([9, 9, 9, 9]));
+    assert_eq!(list[1]["status"], json!(3));
+    assert_eq!(list[1]["external_data"], json!([9, 9, 9, 9]));
+
+    client.cancel().await.expect("cancel client");
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn reset_cpu_through_mcp() {
+    let (client, server, _connected) = setup(|request| match (request.command, request.option) {
+        (0x74, 0x11) => (0, Vec::new()),
+        _ => (90, b"unexpected request".to_vec()),
+    })
+    .await;
+
+    let value = call(&client, "reset_cpu", json!({})).await;
+    assert_eq!(value, json!({"ok": true}));
+
+    client.cancel().await.expect("cancel client");
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn stop_practice_script_through_mcp() {
+    let (client, server, _connected) = setup(|request| match (request.command, request.option) {
+        (0x72, 0x00) => (0, Vec::new()),
+        _ => (90, b"unexpected request".to_vec()),
+    })
+    .await;
+
+    let value = call(&client, "stop_practice_script", json!({})).await;
+    assert_eq!(value, json!({"ok": true}));
+
+    client.cancel().await.expect("cancel client");
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn get_practice_state_through_mcp() {
+    let (client, server, _connected) = setup(|request| match (request.command, request.option) {
+        (0x72, 0x03) => (0, vec![1]),
+        _ => (90, b"unexpected request".to_vec()),
+    })
+    .await;
+
+    let value = call(&client, "get_practice_state", json!({})).await;
+    assert_eq!(value, json!({"running": true}));
+
+    client.cancel().await.expect("cancel client");
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn get_window_content_through_mcp() {
+    let (client, server, _connected) = setup(|request| match (request.command, request.option) {
+        (0x74, 0x70) => {
+            let mut payload = (5u32).to_le_bytes().to_vec(); // actual = 5
+            payload.extend_from_slice(b"hello");
+            (0, payload)
+        }
+        _ => (90, b"unexpected request".to_vec()),
+    })
+    .await;
+
+    let value = call(&client, "get_window_content", json!({"command": "List"})).await;
+    assert_eq!(value["text"], json!("hello"));
+    assert_eq!(value["bytes_read"], json!(5));
+    assert_eq!(value["truncated"], json!(false));
+    assert_eq!(value["print_code"], json!("ascii"));
+
+    client.cancel().await.expect("cancel client");
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn run_lua_script_through_mcp() {
+    let (client, server, _connected) = setup(|request| match (request.command, request.option) {
+        (0x74, 0xB0) => (0, b"out!".to_vec()),
+        _ => (90, b"unexpected request".to_vec()),
+    })
+    .await;
+
+    let value = call(
+        &client,
+        "run_lua_script",
+        json!({"script_path": "demo.lua", "input": "SGk="}),
+    )
+    .await;
+    assert_eq!(value["script_path"], json!("demo.lua"));
+    assert_eq!(value["output"], json!("b3V0IQ=="));
+    assert_eq!(value["output_size"], json!(2048));
+
+    client.cancel().await.expect("cancel client");
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn address_translate_through_mcp() {
+    let (client, server, _connected) = setup(|request| match (request.command, request.option) {
+        (0x74, 0x37) => (0, a64_block("D", 0x0800_4000)),
+        _ => (90, b"unexpected request".to_vec()),
+    })
+    .await;
+
+    let value = call(
+        &client,
+        "address_translate",
+        json!({"address": "D:0x08004000", "translation": "physical"}),
+    )
+    .await;
+    assert_eq!(value["input"], json!("D:0x08004000"));
+    assert_eq!(value["translation"], json!("physical"));
+    assert_eq!(value["output"]["address"], json!("D:0x08004000"));
+    assert_eq!(value["output"]["access_class"], json!("D"));
 
     client.cancel().await.expect("cancel client");
     server.await.unwrap();

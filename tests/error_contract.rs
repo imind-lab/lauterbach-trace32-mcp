@@ -572,3 +572,38 @@ fn suggestions_never_panic_on_arbitrary_input() {
         assert!(body["suggestion"].is_string());
     }
 }
+
+#[test]
+fn fn1_on_state_family_is_a_generic_api_error() {
+    // trace_state / reset_cpu / get_practice_state / address_translate all
+    // use the State family, which has no FN1 entry in the mapping table, so
+    // a status 90 surfaces as ApiError rather than a family error
+    // (docs/protocol-spec.md §2.6).
+    let err = Error::from_status(ApiFamily::State, 90, None);
+    assert_eq!(category(&err), "ApiError");
+    let body = message(&err);
+    assert!(body.contains("FN1"), "message must name the marker: {body}");
+    assert_eq!(
+        suggestion(&err),
+        "Connection state may be stale. Try calling 'ping' or reconnecting."
+    );
+}
+
+#[test]
+fn mmu_translation_failure_is_an_api_error() {
+    // FN1 status 0x5A carries the official T32_ERR_MMUTRANSLATION_FAIL
+    // semantics; the 0x10b0 constant does not fit Error::Api's u8 code.
+    let err = Error::Api {
+        code: 0x5A,
+        detail: Some("MMU translation failed".to_owned()),
+    };
+    assert_eq!(category(&err), "ApiError");
+    assert!(
+        message(&err).contains("MMU translation failed"),
+        "message must preserve the detail"
+    );
+    assert!(
+        suggestion(&err).contains("ping"),
+        "suggestion should point at a liveness check"
+    );
+}
