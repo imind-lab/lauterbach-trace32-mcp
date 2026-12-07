@@ -1292,3 +1292,83 @@ async fn lua_execute_round_trip() {
     client.disconnect().await.unwrap();
     server.await.unwrap();
 }
+
+/// `0x74/0x37` AddressTranslate(64): the request carries the fixed header
+/// `[len=2][74][37][id][queryid:u16][msgsize:u16][translation:u16]` followed
+/// by the A64 address block; the response payload is the translated block.
+#[tokio::test]
+async fn address_translate_round_trip() {
+    let input = address(Some("D"), 0x0800_4000);
+    let address_block = {
+        let mut writer = Writer::new();
+        input.encode(0, &mut writer);
+        writer.into_inner()
+    };
+    let message_size = 10 + address_block.len();
+
+    let (listener, port) = bind_tcp().await;
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        tcp_handshake(&mut stream).await;
+
+        let (_, body) = read_tcp_frame(&mut stream).await;
+        let mut expected = Vec::with_capacity(10 + address_block.len());
+        expected.extend_from_slice(&[0x02, 0x74, 0x37, 0x01]);
+        expected.extend_from_slice(&0u16.to_le_bytes()); // query id
+        expected.extend_from_slice(&(message_size as u16).to_le_bytes());
+        expected.extend_from_slice(&0x0001u16.to_le_bytes()); // physical
+        expected.extend_from_slice(&address_block);
+        assert_eq!(body, expected);
+
+        // The translated address comes back as A64 block "D:0x08004000".
+        let mut block = Writer::new();
+        address(Some("D"), 0x0800_4000).encode(0, &mut block);
+        stream
+            .write_all(&response_frame(1, 0, &block.into_inner()))
+            .await
+            .unwrap();
+        stream.shutdown().await.ok();
+    });
+
+    let mut client = connect_client(port).await;
+    let translated = client.address_translate(&input, 0x0001).await.unwrap();
+    assert_eq!(translated.access.as_deref(), Some("D"));
+    assert_eq!(translated.value, 0x0800_4000);
+
+    client.disconnect().await.unwrap();
+    server.await.unwrap();
+}
+
+/// MMU translation failure comes back as `Error::Api` with the FN1 status
+/// and the official error text.
+#[tokio::test]
+async fn address_translate_fail_maps_to_0x10b0() {
+    let (listener, port) = bind_tcp().await;
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        tcp_handshake(&mut stream).await;
+
+        let (_, body) = read_tcp_frame(&mut stream).await;
+        assert_eq!(body[0], 0x02);
+        assert_eq!(&body[1..3], &[0x74, 0x37]);
+        stream
+            .write_all(&response_frame(1, 0x5a, &[]))
+            .await
+            .unwrap();
+        stream.shutdown().await.ok();
+    });
+
+    let mut client = connect_client(port).await;
+    let input = address(None, 0x1234);
+    let error = client.address_translate(&input, 0x0001).await.unwrap_err();
+    match error {
+        Error::Api { code, detail } => {
+            assert_eq!(code, 0x5a, "FN1 status is carried in the u8 code");
+            assert_eq!(detail.as_deref(), Some("MMU translation failed"));
+        }
+        other => panic!("expected Api, got {other:?}"),
+    }
+
+    client.disconnect().await.unwrap();
+    server.await.unwrap();
+}

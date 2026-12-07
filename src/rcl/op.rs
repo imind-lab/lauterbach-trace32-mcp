@@ -78,6 +78,8 @@ const OPTION_TRACE_READ_64: u8 = 0x85;
 const OPTION_WINDOW_CONTENT: u8 = 0x70;
 /// `RAPI_DSCMD_LUA_EXECUTE`.
 const OPTION_LUA_EXECUTE: u8 = 0xB0;
+/// `RAPI_DSCMD_ADDRESS_OBJ_QUERY`: `T32_AddressTranslate` / `T32_AddressTranslate64`.
+const OPTION_ADDRESS_QUERY: u8 = 0x37;
 
 /// `T32_ExecuteCommand`: execute PRACTICE text and return error text.
 const PRACTICE_EXECUTE_COMMAND: u8 = 0x04;
@@ -104,6 +106,17 @@ const TRACE_READ_LENGTH: u8 = 14;
 /// Length byte of a symbol-object query; the real size is in the `msgsize`
 /// field at payload offset 0.
 const SYMBOL_QUERY_LENGTH: u8 = 2;
+
+/// Query id of an address translation request; only one request is in
+/// flight at a time, so the official client uses a constant.
+const ADDRESS_QUERY_ID: u16 = 0;
+
+/// Fixed header of an address translation: `[id][msgsize][translation]`
+/// precedes the A64 address block.
+const ADDRESS_QUERY_FIXED: usize = 10;
+
+/// `T32_FN1`: MMU translation of the address failed.
+const T32_FN1: u8 = 0x5A;
 
 /// Size of one breakpoint-list record: `addr:u32`, flags:u8, `type:u32`,
 /// `auxtype:u32`.
@@ -796,6 +809,50 @@ impl RclClient {
                 path: None,
             })
         })
+    }
+
+    /// Translates a logical/linear address to physical, or vice versa
+    /// (`0x74/0x37`).
+    ///
+    /// `translation` selects the direction: `0x1` physical, `0x2` logical,
+    /// `0x3` linear (official `T32_AddrTranslatePhysical` style constants).
+    /// The payload is the fixed `[id][msgsize][translation]` header followed
+    /// by the A64 address block; `msgsize` is the total message length, like
+    /// the `msgsize` field of `symbol_by_name`.
+    pub async fn address_translate(&mut self, address: &Address, translation: u16) -> Result<Address> {
+        let block = {
+            let mut writer = Writer::new();
+            address.encode(0, &mut writer);
+            writer.into_inner()
+        };
+        let message_size = u16::try_from(ADDRESS_QUERY_FIXED + block.len())
+            .map_err(|_| Error::InvalidArgument("address translate block too large".to_owned()))?;
+
+        let mut payload = Vec::with_capacity(6 + block.len());
+        payload.extend_from_slice(&ADDRESS_QUERY_ID.to_le_bytes());
+        payload.extend_from_slice(&message_size.to_le_bytes());
+        payload.extend_from_slice(&translation.to_le_bytes());
+        payload.extend_from_slice(&block);
+
+        let response = self
+            .transact(
+                COMMAND_DEVICE,
+                OPTION_ADDRESS_QUERY,
+                payload,
+                RequestFormat::CompactLen(2),
+            )
+            .await?;
+        // `0x5A` (FN1) is the official "address translation failed" status;
+        // `Error::Api.code` is a `u8`, so the official constant 0x10b0 is
+        // kept in the detail text only.
+        if response.status == T32_FN1 {
+            return Err(Error::Api {
+                code: T32_FN1,
+                detail: Some("MMU translation failed".to_owned()),
+            });
+        }
+        let response = ensure_success(ApiFamily::State, response)?;
+        Address::decode(&mut Reader::new(&response.payload))
     }
 
     /// Reads a variable through `Var.VALUE(<name>)` (`0x72/0x05`).

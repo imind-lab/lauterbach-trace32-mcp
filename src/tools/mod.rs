@@ -32,6 +32,7 @@ pub mod practice;
 pub mod register;
 pub mod symbol;
 pub mod trace;
+pub mod translate;
 pub mod variable;
 pub mod window;
 
@@ -93,6 +94,7 @@ pub fn registry() -> &'static [ToolDef] {
             tools.extend(trace::tools());
             tools.extend(window::tools());
             tools.extend(lua::tools());
+            tools.extend(translate::tools());
             tools
         })
         .as_slice()
