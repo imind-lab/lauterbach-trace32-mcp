@@ -950,7 +950,9 @@ op0<<16 | op1<<12 | CRn<<8 | CRm<<4 | op2
 
 **用途**：复位目标 CPU 并重新建立仿真（`SYStem.UP` + `Register.RESet`），同时恢复对崩溃目标的控制。属于目标控制工具。
 
-**参数**：无。
+**参数**
+
+无参数。
 
 **成功结果**
 
@@ -961,7 +963,7 @@ op0<<16 | op1<<12 | CRn<<8 | CRm<<4 | op2
 **错误**
 
 - 未连接 → `RuntimeError`
-- T32 拒绝（状态族 State）→ `ApiError`（FN1）；其他状态按映射
+- T32 拒绝（族 State）→ `ApiError`；其他状态按映射
 - 传输失败 → `ApiConnectionError` / `TimeoutError`
 
 **副作用**：执行 `0x74/0x11` RESET，复位 CPU；正在运行的程序被终止，寄存器/内存回到复位状态。
@@ -1090,7 +1092,9 @@ AArch64 SPR 回退：
 
 **用途**：停止正在运行的 PRACTICE 状态机，例如打断一个长时间执行的 `run_practice_script`。目标保持中断时的状态，脚本不可恢复。
 
-**参数**：无。
+**参数**
+
+无参数。
 
 **成功结果**
 
@@ -1101,7 +1105,7 @@ AArch64 SPR 回退：
 **错误**
 
 - 未连接 → `RuntimeError`
-- T32 拒绝（ApiFamily::State，非 0 状态码无专属映射）→ `ApiError`；其他状态按映射
+- T32 拒绝（族 State）→ `ApiError`；其他状态按映射
 - 传输失败 → `ApiConnectionError` / `TimeoutError`
 
 **副作用**：发送 `0x72/0x00` PRACTICE stop，中止当前脚本/命令的执行。
@@ -1114,7 +1118,9 @@ AArch64 SPR 回退：
 
 **用途**：报告 PRACTICE 状态机当前是否正在执行脚本或命令（`T32_GetPracticeState`）。
 
-**参数**：无。
+**参数**
+
+无参数。
 
 **成功结果**
 
@@ -1127,7 +1133,7 @@ AArch64 SPR 回退：
 **错误**
 
 - 未连接 → `RuntimeError`
-- T32 拒绝（ApiFamily::State，非 0 状态码无专属映射）→ `ApiError`；其他状态按映射
+- T32 拒绝（族 State）→ `ApiError`（空响应亦同）；其他状态按映射
 - 传输失败 → `ApiConnectionError` / `TimeoutError`
 
 **副作用**：无（只读查询）。
@@ -2162,7 +2168,7 @@ JSON 数组；每项：
 
 | 参数 | 类型 | 必填 | 默认 | 允许值 / 说明 |
 |---|---|---|---|---|
-| `address` | string | 是 | — | 地址形式见 §参数校验（`Address::parse`） |
+| `address` | string | 是 | — | 地址形式见 §参数校验 |
 | `translation` | string | 是 | — | `physical` / `logical` / `linear` |
 
 **成功结果**
@@ -2171,20 +2177,20 @@ JSON 数组；每项：
 {"input":"0x00100000","translation":"physical","output":{"address":"0x08004000","access_class":"D"}}
 ```
 
-- `input`：入参的 `Address::display()`。
+- `input`：入参地址的规范化显示（访问类前缀 + `0x` + 至少 8 位小写 hex）。
 - `translation`：入参原样。
-- `output.address`：翻译后地址的 `Address::display()`。
+- `output.address`：翻译后地址的规范化显示（同上）。
 - `output.access_class`：翻译结果带访问类时输出（`D`/`P`），无则省略该键。
 
 **错误**
 
 - 未连接 → `RuntimeError`
-- `address` 解析失败 → `ValueError`（冻结消息见 §参数/解析错误消息）
+- `address` 解析失败 → `ValueError`
 - `translation` 非法 → `ValueError`
-- T32 翻译失败（FN1，官方 `T32_ERR_MMUTRANSLATION_FAIL`）→ `ApiError`，`message` 含 "MMU translation failed"；其他状态按映射
+- T32 翻译失败（FN1，官方 `T32_ERR_MMUTRANSLATION_FAIL`）→ `ApiError`（`message` 含 "MMU translation failed"）；其他状态按映射
 - 传输失败 → `ApiConnectionError` / `TimeoutError`
 
-**副作用**：只读查询，无。
+**副作用**：无（只读查询）。
 
 **依赖**：活动连接；目标带 MMU（无 MMU 时翻译失败 → `ApiError`）。
 
@@ -2364,7 +2370,7 @@ JSON 数组；每项：
 
 ### `get_trace_state`
 
-**用途**：查询 trace 类型的记录状态：开关状态、已用/最小/最大记录位置（`0x74/0x84` TRACE_STATE_64）。
+**用途**：查询指定 trace 类型的记录状态：开关状态、缓冲大小、最小/最大记录号（`0x74/0x84` TRACE_STATE_64）。
 
 **参数**
 
@@ -2379,13 +2385,13 @@ JSON 数组；每项：
 ```
 
 - `state`（integer）：TRACE32 状态码；`state_name` 对应 `switched off`（0）/ `armed`（1）/ `triggered`（2）/ `recording ended`（3）。
-- `size` / `record_min` / `record_max`（integer）：trace 缓冲的当前位置，含义见 `T32_GetTraceState64`。
+- `size` / `record_min` / `record_max`（integer）：缓冲大小与最小/最大记录号，含义见 `T32_GetTraceState64`。
 
 **错误**
 
 - 未连接 → `RuntimeError`
 - `tracetype` 越界 → `ValueError`（冻结消息 `tracetype must be between 0 and 255`）
-- T32 拒绝（ApiFamily::State）→ `ApiError`；响应过短 → `ApiError`
+- T32 拒绝（族 State）→ `ApiError`（响应不足 28 字节亦同）；其他状态按映射
 - 传输失败 → `ApiConnectionError` / `TimeoutError`
 
 **副作用**：无（只读查询）。
@@ -2418,10 +2424,10 @@ JSON 数组；每项：
 **错误**
 
 - 未连接 → `RuntimeError`
-- `tracetype` 越界 → `ValueError`（冻结消息见上）
+- `tracetype` 越界 → `ValueError`（冻结消息 `tracetype must be between 0 and 255`）
 - `count` 越界 → `ValueError`（冻结消息 `read_trace requires 'count' between 1 and 65535`）
 - `mask` 含位 32+ → `ValueError`（冻结消息 `read_trace 'mask' must fit the 32 record field bits`）
-- T32 拒绝（ApiFamily::State）→ `ApiError`
+- T32 拒绝（族 State）→ `ApiError`；其他状态按映射
 - 传输失败 → `ApiConnectionError` / `TimeoutError`
 
 **副作用**：推进硬件 trace 读指针（读取即消费）。
@@ -2441,7 +2447,7 @@ JSON 数组；每项：
 | 参数 | 类型 | 必填 | 默认 | 允许值 / 说明 |
 |---|---|---|---|---|
 | `command` | string | 是 | — | PRACTICE 窗口命令（如 `List`）；≤ 240 字节 |
-| `mask` | integer | 否 | `0xFFFF` | 记录字段掩码（位 0..31），每选中一位 = 4 字节（`popcount(mask) * 4` 条记录字节）；位 32+ 被拒绝 |
+| `requested` | integer | 否 | `4096` | 读取字节上限 `1..=65535`；截断判定依据 |
 | `offset` | integer | 否 | `0` | 起始偏移，负数按 0；`0..=4294967295` |
 | `print_code` | string | 否 | `"ascii"` | `ascii` / `asciie` / `asciip` / `csv` / `xml` |
 
@@ -2462,7 +2468,7 @@ JSON 数组；每项：
 - `requested` 越界 → `ValueError`（冻结消息 `get_window_content requires 'requested' between 1 and 65535`）
 - `offset` 越界 → `ValueError`（冻结消息 `get_window_content 'offset' must be between 0 and 4294967295`）
 - `print_code` 非法 → `ValueError`（冻结消息 `get_window_content 'print_code' must be one of ascii, asciie, asciip, csv, xml`）
-- T32 拒绝（ApiFamily::State）→ `ApiError`
+- T32 拒绝（族 State）→ `ApiError`；其他状态按映射
 - 传输失败 → `ApiConnectionError` / `TimeoutError`
 
 **副作用**：打开/前置窗口（影响 GUI 焦点）；否则只读。
@@ -2483,10 +2489,8 @@ JSON 数组；每项：
 |---|---|---|---|---|
 | `script_path` | string | 是 | — | Lua 脚本路径（T32 侧可见）；≤ 512 字节 |
 | `mode` | integer | 否 | `1` | 执行模式位组合：bit0=执行（1）、bit1=强制替换已存在脚本（2）、bit2=加载到目标（4）；`0..=255` |
-| `input` | string | 否 | — | base64 编码的输入数据；解码后 ≤ 4095 字节 |
+| `input` | string | 否 | — | base64 编码的输入数据；解码后 ≤ 4095 字节；总预算 `12 + script_path 字节数 + input 解码字节数 ≤ 15360` |
 | `output_size` | integer | 否 | `2048` | 输出缓冲上限 `1..=4095` |
-
-总预算约束：`12 + script_path 字节数 + input 解码字节数 ≤ 15360`。
 
 **成功结果**
 
@@ -2500,11 +2504,11 @@ JSON 数组；每项：
 
 - 未连接 → `RuntimeError`
 - `script_path` 缺失/超长 → `ValueError`（冻结消息 `run_lua_script requires 'script_path' no longer than 512 bytes`）
-- `input` 非 base64 / 解码超长 → `ValueError`（冻结消息见实现）
+- `input` 非 base64 / 解码超长 → `ValueError`（冻结消息 `run_lua_script 'input' must be valid base64` / `run_lua_script 'input' decodes to more than 4095 bytes`）
 - `mode` 越界 → `ValueError`（冻结消息 `run_lua_script 'mode' must be between 0 and 255`）
 - `output_size` 越界 → `ValueError`（冻结消息 `run_lua_script requires 'output_size' between 1 and 4095`）
 - 总预算超限 → `ValueError`（冻结消息 `run_lua_script request exceeds the 15360-byte total budget`）
-- T32 拒绝（ApiFamily::State）→ `ApiError`
+- T32 拒绝（族 State）→ `ApiError`；其他状态按映射
 - 传输失败 → `ApiConnectionError` / `TimeoutError`
 
 **副作用**：在 T32 内执行任意 Lua 脚本。
