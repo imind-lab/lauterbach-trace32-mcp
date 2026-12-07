@@ -264,7 +264,7 @@
 | `ping` | `Ping successful — debugger is reachable.` |
 | `run_command` | `Command executed: {command}` |
 | `run_practice_script` | `Script completed: {script_path}` |
-| `delete_breakpoint` | `Breakpoint at {addr_text} deleted.` |
+| `delete_breakpoint` | `Breakpoint at {address_text} deleted.` |
 
 #### 状态与动作枚举
 
@@ -301,7 +301,7 @@ Go.Return was rejected by TRACE32 (no/too many return points in this function); 
 `read_register` 的 SPR 回退：
 
 ```text
-AArch64 system registers are not in the T32 register window (CPU/FPU/VPU only); read via the SPR access class: {expr} (SPR address = MRS encoding op0<<16|op1<<12|CRn<<8|CRm<<4|op2). The SPR read follows PowerView's current core focus; `core` is echoed only.
+AArch64 system registers are not in the T32 register window (CPU/FPU/VPU only); read via the SPR access class: {expression} (SPR address = MRS encoding op0<<16|op1<<12|CRn<<8|CRm<<4|op2). The SPR read follows PowerView's current core focus; `core` is echoed only.
 ```
 
 `read_register` 的 CurrentEL 不可读消息：
@@ -315,27 +315,27 @@ AArch64 system registers are not in the T32 register window (CPU/FPU/VPU only); 
 `read_register` 回退失败消息：
 
 ```text
-register '{name}' not found; alias read '{real}' also failed: {err}
-register '{name}' not found; SPR fallback '{expr}' also failed: {err}
+register '{name}' not found; alias read '{real}' also failed: {inner}
+register '{name}' not found; SPR fallback '{expression}' also failed: {inner}
 ```
 
 `evaluate_function` 的 `FP` 别名回退：
 
 ```text
-{name} is the AArch64 alias of {real} ({human}); read as '{expr}'.
+{name} is the AArch64 alias of {real} ({human}); read as '{expression}'.
 ```
 
 `evaluate_function` 的 SPR 回退：
 
 ```text
-Register({name}) is not in the T32 register window (CPU/FPU/VPU only); read via the SPR access class '{expr}' (MRS encoding).
+Register({name}) is not in the T32 register window (CPU/FPU/VPU only); read via the SPR access class '{expression}' (MRS encoding).
 ```
 
 `delete_breakpoint` 的两条错误消息：
 
 ```text
-No breakpoint exists at {addr_text}; nothing to delete (T32 would report a fake success here). Use list_breakpoints to see the real breakpoints.
-TRACE32 reported success but the breakpoint at {addr_text} is still listed; deletion did not take effect.
+No breakpoint exists at {address_text}; nothing to delete (T32 would report a fake success here). Use list_breakpoints to see the real breakpoints.
+TRACE32 reported success but the breakpoint at {address_text} is still listed; deletion did not take effect.
 ```
 
 `query_symbol_by_address` 的 `client_note`（name 缺失/为 null/trim 后为空时）：
@@ -405,15 +405,14 @@ invalid byteorder '{value}' (expected 'little' or 'big')
 value {value} is not an integer
 expected an integer
 expected a float
-value {value} out of range for '{dtype}' ({min}..={max})
+value {number} out of range for '{}' ({minimum}..={maximum})
 value out of range for 'float' (±3.4028235e38)
 count too large
-invalid protocol '{value}' (expected TCP or UDP)
+unsupported protocol '{other}' (expected TCP or UDP)
 invalid breakpoint type '{value}' (expected PROGRAM, READ, WRITE or RW)
 invalid breakpoint implementation '{value}' (expected AUTO, SOFT, ONCHIP, HARD or MARK)
 invalid register unit '{value}' (expected CPU, FPU or VPU)
-register serialization failed: {error}
-cannot resolve symbol '{symbol}': {err}
+cannot resolve symbol '{symbol}': symbol not found
 symbol '{symbol}' resolved without an address
 unknown tool: '{name}'
 document search task failed: {error}
@@ -1447,7 +1446,7 @@ JSON 数组；每项：
 
 **成功结果**
 
-纯文本：`Breakpoint at {address} deleted.`（`{address}` 为入参原样）。
+纯文本：`Breakpoint at {address_text} deleted.`（`{address_text}` 为入参原样）。
 
 **错误**
 
@@ -2402,13 +2401,14 @@ JSON 数组；每项：
 
 ### `read_trace`
 
-**用途**：读取 trace 记录流以供分析（`0x74/0x85` TRACE_READ_64）。一次调用按 `mask` 选中的记录字段读取 `count` 条记录。
+**用途**：读取 trace 记录流以供分析（`0x74/0x85` TRACE_READ_64）。一次调用按 `mask` 选中的记录字段从 `start_record` 起读取 `count` 条记录。
 
 **参数**
 
 | 参数 | 类型 | 必填 | 默认 | 允许值 / 说明 |
 |---|---|---|---|---|
 | `tracetype` | integer | 否 | `0` | `0..=255` |
+| `start_record` | integer | 否 | `0` | 起始记录号（i64，可为负） |
 | `count` | integer | 否 | `16` | `1..=65535` |
 | `mask` | integer | 否 | `0xFFFF` | 记录字段掩码（位 0..31），每选中一位 = 4 字节（`popcount(mask) * 4` 条记录字节）；位 32+ 被拒绝 |
 
