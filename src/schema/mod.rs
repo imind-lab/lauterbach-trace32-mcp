@@ -16,6 +16,7 @@ pub mod memory;
 pub mod practice;
 pub mod register;
 pub mod symbol;
+pub mod trace;
 pub mod variable;
 
 use std::sync::Arc;
@@ -59,7 +60,7 @@ pub(crate) fn tool(
 
 /// Every tool exposed by the server, in dispatch order.
 pub fn all() -> Vec<Tool> {
-    let mut tools = Vec::with_capacity(51);
+    let mut tools = Vec::with_capacity(59);
     tools.extend(connection::tools());
     tools.extend(execution::tools());
     tools.extend(memory::tools());
@@ -69,5 +70,6 @@ pub fn all() -> Vec<Tool> {
     tools.extend(symbol::tools());
     tools.extend(practice::tools());
     tools.extend(composite::tools());
+    tools.extend(trace::tools());
     tools
 }

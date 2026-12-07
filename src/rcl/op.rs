@@ -32,6 +32,7 @@ use crate::error::{ApiFamily, Error, Result};
 use crate::model::{
     Address, Breakpoint, BreakpointImpl, BreakpointKind, Register, RegisterWidth, Symbol,
     decode_eval_result, symbol_by_address_request, symbol_name_from_response, symbol_name_request,
+    trace_record_bytes,
 };
 use crate::rcl::status::{TargetState, status_error};
 use crate::rcl::{Transport, deadline_after};
@@ -67,6 +68,10 @@ const OPTION_BREAKPOINT_LIST: u8 = 0x64;
 const OPTION_SYMBOL_BY_ADDRESS: u8 = 0x67;
 /// `RAPI_DSCMD_SYMBOL_QUERYOBJ`.
 const OPTION_SYMBOL_QUERY: u8 = 0x68;
+/// `RAPI_DSCMD_TRACE_STATE` (64-bit variant).
+const OPTION_TRACE_STATE_64: u8 = 0x84;
+/// `RAPI_DSCMD_TRACE_READ` (64-bit variant).
+const OPTION_TRACE_READ_64: u8 = 0x85;
 
 /// `T32_ExecuteCommand`: execute PRACTICE text and return error text.
 const PRACTICE_EXECUTE_COMMAND: u8 = 0x04;
@@ -77,6 +82,14 @@ const PRACTICE_EXECUTE_FUNCTION: u8 = 0x05;
 /// and the eight fixed address/access/size bytes; trailing write data is not
 /// counted.
 const MEMORY_LENGTH: u8 = 10;
+
+/// Length byte of `T32_GetTraceState64`: command, option, and the two fixed
+/// trace-type/reserved bytes.
+const TRACE_STATE_LENGTH: u8 = 4;
+
+/// Length byte of `T32_ReadTrace64`: command, option, and the twelve fixed
+/// trace-type/start/mask bytes; the trailing count field is not counted.
+const TRACE_READ_LENGTH: u8 = 14;
 
 /// Length byte of a symbol-object query; the real size is in the `msgsize`
 /// field at payload offset 0.
@@ -339,6 +352,85 @@ impl RclClient {
             offset += chunk;
         }
         Ok(())
+    }
+
+    /// Reads the current trace state of a trace type.
+    ///
+    /// Sends `0x74/0x84` with a `[tracetype, 0]` payload. The response carries
+    /// `state` as a `u8`, then the record `size` and the `min`/`max` record
+    /// numbers as little-endian `i64` values (official `T32_GetTraceState64`).
+    pub async fn trace_state(&mut self, tracetype: u8) -> Result<(u8, i64, i64, i64)> {
+        let response = self
+            .transact(
+                COMMAND_DEVICE,
+                OPTION_TRACE_STATE_64,
+                vec![tracetype, 0],
+                RequestFormat::CompactLen(TRACE_STATE_LENGTH),
+            )
+            .await?;
+        let response = ensure_success(ApiFamily::State, response)?;
+
+        if response.payload.len() < 28 {
+            return Err(Error::Api {
+                code: 0,
+                detail: Some("short get_trace_state response".to_owned()),
+            });
+        }
+        let state = response.payload[0];
+        let size = i64::from_le_bytes(response.payload[4..12].try_into().expect("8 bytes"));
+        let min = i64::from_le_bytes(response.payload[12..20].try_into().expect("8 bytes"));
+        let max = i64::from_le_bytes(response.payload[20..28].try_into().expect("8 bytes"));
+        Ok((state, size, min, max))
+    }
+
+    /// Reads trace records of a trace type.
+    ///
+    /// Sends `0x74/0x85` requests, each bounded to [`MAX_PACKET_SIZE`] bytes of
+    /// record data (`2048 / mask byte count` records per request), until
+    /// `count` records are collected. The payload is `[tracetype, 0,
+    /// start:i64, mask:u64, count:u16]` with the fixed length byte 14; the
+    /// response is the raw record stream, decoded by the tool layer.
+    pub async fn trace_read(
+        &mut self,
+        tracetype: u8,
+        start: i64,
+        count: u16,
+        mask: u64,
+    ) -> Result<Vec<u8>> {
+        let record_bytes = trace_record_bytes(mask);
+        let per_chunk: u32 = match record_bytes {
+            0 => u32::from(count), // nothing to decode; a single request suffices
+            bytes => (MAX_PACKET_SIZE / bytes).max(1).min(u32::from(count)),
+        };
+
+        let mut remaining = u32::from(count);
+        let mut next_start = start;
+        let mut records = Vec::new();
+        while remaining > 0 {
+            let chunk_count = remaining.min(per_chunk);
+            let mut payload = Vec::with_capacity(20);
+            payload.extend_from_slice(&[tracetype, 0]);
+            payload.extend_from_slice(&next_start.to_le_bytes());
+            payload.extend_from_slice(&mask.to_le_bytes());
+            payload.extend_from_slice(&(chunk_count as u16).to_le_bytes());
+
+            let response = self
+                .transact(
+                    COMMAND_DEVICE,
+                    OPTION_TRACE_READ_64,
+                    payload,
+                    RequestFormat::CompactLen(TRACE_READ_LENGTH),
+                )
+                .await?;
+            let response = ensure_success(ApiFamily::State, response)?;
+            records.extend_from_slice(&response.payload);
+
+            next_start = next_start
+                .checked_add(i64::from(chunk_count))
+                .ok_or_else(|| Error::InvalidArgument("trace record overflow".to_owned()))?;
+            remaining -= chunk_count;
+        }
+        Ok(records)
     }
 
     /// Reads a register object by name.

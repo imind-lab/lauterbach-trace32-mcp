@@ -1,0 +1,422 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Contract tests for the trace analysis tools `get_trace_state` and
+//! `read_trace`.
+//!
+//! A scripted mock RCL server drives the handlers in-process. The tests pin
+//! the frozen result shapes (state name text, record field rendering), the
+//! default parameter encoding (`tracetype=0`), the `count` range check, and
+//! the not-connected contract.
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex as StdMutex};
+use std::time::Duration;
+
+use serde_json::{Value, json};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::Mutex;
+
+use lauterbach_trace32_mcp::config::{Config, Protocol};
+use lauterbach_trace32_mcp::error::Error;
+use lauterbach_trace32_mcp::rcl::RclClient;
+use lauterbach_trace32_mcp::tools::{self, ToolContext, ToolOutput};
+use lauterbach_trace32_mcp::wire::{Frame, FrameBody};
+
+const CLIENT_TCP_VERSION: u32 = 0x0100_0000;
+const CLIENT_RCL_VERSION: u32 = 0x0100_0000;
+const INTF_RCL: u16 = 0x0001;
+
+fn frame(body: FrameBody, data: Vec<u8>) -> Vec<u8> {
+    Frame { body, data }.encode().unwrap()
+}
+
+fn response_frame(id: u8, status: u8, payload: &[u8]) -> Vec<u8> {
+    let mut data = vec![status, id];
+    data.extend_from_slice(payload);
+    frame(FrameBody::Response, data)
+}
+
+fn server_info_frame() -> Vec<u8> {
+    let mut data = Vec::with_capacity(12);
+    data.extend_from_slice(&CLIENT_TCP_VERSION.to_le_bytes());
+    data.extend_from_slice(&INTF_RCL.to_le_bytes());
+    data.extend_from_slice(&0u16.to_le_bytes());
+    data.extend_from_slice(&CLIENT_RCL_VERSION.to_le_bytes());
+    frame(FrameBody::Other(0x0002), data)
+}
+
+async fn read_tcp_frame(stream: &mut TcpStream) -> (u32, Vec<u8>) {
+    let mut header = [0u8; 8];
+    stream.read_exact(&mut header).await.unwrap();
+    let length = u32::from_le_bytes(header[0..4].try_into().unwrap()) as usize;
+    let message_type = u32::from_le_bytes(header[4..8].try_into().unwrap());
+
+    let mut data = vec![0u8; length];
+    stream.read_exact(&mut data).await.unwrap();
+    let padded = (8 + length + 7) & !7;
+    let padding = padded - 8 - length;
+    if padding > 0 {
+        let mut pad = vec![0u8; padding];
+        stream.read_exact(&mut pad).await.unwrap();
+    }
+    (message_type, data)
+}
+
+/// Read one frame, returning `None` once the peer closes the connection.
+async fn try_read_tcp_frame(stream: &mut TcpStream) -> Option<(u32, Vec<u8>)> {
+    let mut header = [0u8; 8];
+    if stream.read_exact(&mut header).await.is_err() {
+        return None;
+    }
+    let length = u32::from_le_bytes(header[0..4].try_into().unwrap()) as usize;
+    let message_type = u32::from_le_bytes(header[4..8].try_into().unwrap());
+
+    let mut data = vec![0u8; length];
+    if stream.read_exact(&mut data).await.is_err() {
+        return None;
+    }
+    let padded = (8 + length + 7) & !7;
+    let padding = padded - 8 - length;
+    if padding > 0 {
+        let mut pad = vec![0u8; padding];
+        if stream.read_exact(&mut pad).await.is_err() {
+            return None;
+        }
+    }
+    Some((message_type, data))
+}
+
+async fn tcp_handshake(stream: &mut TcpStream) {
+    let (message_type, body) = read_tcp_frame(stream).await;
+    assert_eq!(message_type, 0x0001, "client-info frame type");
+    assert_eq!(body.len(), 32, "client-info payload is fixed at 32 bytes");
+    assert_eq!(&body[0..4], &CLIENT_TCP_VERSION.to_le_bytes());
+    assert_eq!(&body[4..6], &INTF_RCL.to_le_bytes());
+    assert_eq!(&body[8..12], &CLIENT_RCL_VERSION.to_le_bytes());
+
+    stream.write_all(&server_info_frame()).await.unwrap();
+}
+
+async fn bind_tcp() -> (TcpListener, u16) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    (listener, port)
+}
+
+async fn connect_client(port: u16) -> RclClient {
+    RclClient::connect("127.0.0.1", port, Protocol::Tcp, Duration::from_secs(2))
+        .await
+        .unwrap()
+}
+
+fn test_config() -> Config {
+    Config {
+        host: "localhost".to_owned(),
+        port: 20000,
+        protocol: Protocol::Tcp,
+        timeout: Duration::from_secs(60),
+        t32_dir: "~/t32".into(),
+        hints: None,
+        cache_dir: "~/.cache/lauterbach-trace32-mcp".into(),
+        verbose: 0,
+    }
+}
+
+fn context_without_client() -> ToolContext {
+    ToolContext {
+        client: Arc::new(Mutex::new(None)),
+        config: Arc::new(test_config()),
+        pdf_program: None,
+    }
+}
+
+async fn call(name: &str, context: &ToolContext, arguments: Value) -> Result<ToolOutput, Error> {
+    let definition = tools::registry()
+        .iter()
+        .find(|definition| definition.name == name)
+        .expect("tool must be registered");
+    let fresh = ToolContext {
+        client: Arc::clone(&context.client),
+        config: Arc::clone(&context.config),
+        pdf_program: None,
+    };
+    (definition.handler)(fresh, arguments).await
+}
+
+fn json_output(output: ToolOutput) -> Value {
+    match output {
+        ToolOutput::Json(value) => value,
+        ToolOutput::Text(text) => panic!("expected a JSON result, got text {text:?}"),
+    }
+}
+
+/// Raw decoded client request, enough to assert the trace payload layout.
+#[derive(Debug, Clone)]
+struct Request {
+    id: u8,
+    command: u8,
+    option: u8,
+    body: Vec<u8>,
+}
+
+fn parse_request(body: &[u8]) -> Request {
+    assert!(body.len() >= 4, "RCL request is too short: {body:?}");
+    Request {
+        id: body[3],
+        command: body[1],
+        option: body[2],
+        body: body.to_vec(),
+    }
+}
+
+/// Serve requests until the client disconnects, delegating each response.
+/// The closure sees every request body so tests can assert the wire layout.
+async fn run_server(
+    listener: TcpListener,
+    mut respond: impl FnMut(&Request) -> Option<(u8, Vec<u8>)> + Send + 'static,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        tcp_handshake(&mut stream).await;
+        while let Some((_, body)) = try_read_tcp_frame(&mut stream).await {
+            let request = parse_request(&body);
+            match respond(&request) {
+                Some((status, payload)) => {
+                    stream
+                        .write_all(&response_frame(request.id, status, &payload))
+                        .await
+                        .unwrap();
+                }
+                None => break,
+            }
+        }
+    })
+}
+
+async fn disconnect(context: &ToolContext) -> RclClient {
+    context
+        .client
+        .lock()
+        .await
+        .take()
+        .expect("client must still be connected")
+}
+
+/// The `0x74/0x84` get-trace-state response payload.
+fn trace_state_payload(state: u8, size: i64, min: i64, max: i64) -> Vec<u8> {
+    let mut payload = Vec::with_capacity(28);
+    payload.push(state);
+    payload.extend_from_slice(&[0, 0, 0]);
+    payload.extend_from_slice(&size.to_le_bytes());
+    payload.extend_from_slice(&min.to_le_bytes());
+    payload.extend_from_slice(&max.to_le_bytes());
+    payload
+}
+
+/// Two 64-byte records for mask 0xFFFF: record 0's chunk for bit `b` holds
+/// `[b, 0, 0, 0]` (realistic values); record 1's chunks are all
+/// `[0xFF; 4]` (status `-1`, every field saturated), so the two records are
+/// distinguishable and the decoder's record walk is exercised.
+fn two_records_mask_ffff() -> Vec<u8> {
+    let mut data = Vec::with_capacity(128);
+    for bit in 0..16u8 {
+        data.extend_from_slice(&[bit, 0, 0, 0]);
+    }
+    for _ in 0..16 {
+        data.extend_from_slice(&[0xFF; 4]);
+    }
+    data
+}
+
+// ---------------------------------------------------------------------------
+// get_trace_state
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn get_trace_state_returns_frozen_shape() {
+    let (listener, port) = bind_tcp().await;
+    let server = run_server(listener, |request| {
+        assert_eq!((request.command, request.option), (0x74, 0x84));
+        assert_eq!(request.body.len(), 6, "fixed request size");
+        assert_eq!(&request.body[4..6], &[0, 0], "tracetype and padding");
+        Some((0, trace_state_payload(1, 65536, -10, 99)))
+    })
+    .await;
+
+    let context = connected_context(port).await;
+    let output = call("get_trace_state", &context, json!({})).await.unwrap();
+    assert_eq!(
+        json_output(output),
+        json!({
+            "tracetype": 0,
+            "state": 1,
+            "state_name": "armed",
+            "size": 65536,
+            "record_min": -10,
+            "record_max": 99,
+        })
+    );
+
+    let mut client = disconnect(&context).await;
+    client.disconnect().await.unwrap();
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn get_trace_state_sends_the_requested_tracetype() {
+    let (listener, port) = bind_tcp().await;
+    let server = run_server(listener, |request| {
+        assert_eq!((request.command, request.option), (0x74, 0x84));
+        assert_eq!(request.body[4], 5, "tracetype 5 = PowerProbe");
+        Some((0, trace_state_payload(0, 0, 0, 0)))
+    })
+    .await;
+
+    let context = connected_context(port).await;
+    let output = call("get_trace_state", &context, json!({"tracetype": 5}))
+        .await
+        .unwrap();
+    assert_eq!(json_output(output)["tracetype"], json!(5));
+
+    let mut client = disconnect(&context).await;
+    client.disconnect().await.unwrap();
+    server.await.unwrap();
+}
+
+// ---------------------------------------------------------------------------
+// read_trace
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn read_trace_decodes_records_and_keeps_the_status_field() {
+    let (listener, port) = bind_tcp().await;
+    let facts = Arc::new(StdMutex::new(Vec::new()));
+    let seen_facts = Arc::clone(&facts);
+    let server = run_server(listener, move |request| {
+        assert_eq!((request.command, request.option), (0x74, 0x85));
+        assert_eq!(request.body.len(), 24, "fixed request size");
+        assert_eq!(&request.body[5..6], &[0], "padding");
+        // start_record at [6..14] is followed by the mask at [14..22].
+        let start = i64::from_le_bytes(request.body[6..14].try_into().unwrap());
+        let mask = u64::from_le_bytes(request.body[14..22].try_into().unwrap());
+        let count = u16::from_le_bytes(request.body[22..24].try_into().unwrap());
+        seen_facts.lock().unwrap().push((start, mask, count));
+        Some((0, two_records_mask_ffff()))
+    })
+    .await;
+
+    let context = connected_context(port).await;
+    let output = call("read_trace", &context, json!({"count": 2})).await.unwrap();
+    let value = json_output(output);
+
+    assert_eq!(value["tracetype"], json!(0));
+    assert_eq!(value["start_record"], json!(0));
+    assert_eq!(value["count"], json!(2));
+    let records = value["records"].as_array().expect("records array");
+    assert_eq!(records.len(), 2, "two records requested and returned");
+    assert_eq!(records[0]["status"], json!(0));
+    assert_eq!(
+        records[0]["timestamp"],
+        json!(0x0000_0003_0000_0002u64),
+        "timestamp = bit2 low, bit3 high"
+    );
+    assert_eq!(
+        records[0]["logical_addr"],
+        json!("0x0000000900000008"),
+        "logical address = bits 8+9"
+    );
+    assert_eq!(
+        records[0]["data"],
+        json!([12, 0, 0, 0, 13, 0, 0, 0]),
+        "data = bits 12+13 chunks"
+    );
+    assert_eq!(records[1]["status"], json!(-1), "status block keeps -1");
+    assert_eq!(
+        records[1]["timestamp"],
+        json!(u64::MAX),
+        "saturated second record"
+    );
+
+    let (start, mask, count) = facts.lock().unwrap()[0];
+    assert_eq!((start, mask, count), (0, 0xFFFF, 2));
+
+    let mut client = disconnect(&context).await;
+    client.disconnect().await.unwrap();
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn read_trace_rejects_count_out_of_range_without_a_request() {
+    for invalid in [json!(0), json!(65536)] {
+        let (listener, port) = bind_tcp().await;
+        let requests = Arc::new(AtomicUsize::new(0));
+        let seen = Arc::clone(&requests);
+        let server = run_server(listener, move |_| {
+            seen.fetch_add(1, Ordering::SeqCst);
+            None
+        })
+        .await;
+
+        let context = connected_context(port).await;
+        let result = call(
+            "read_trace",
+            &context,
+            json!({"count": invalid, "tracetype": 0}),
+        )
+        .await;
+        match result {
+            Err(Error::InvalidArgument(message)) => {
+                assert!(
+                    message.contains("count"),
+                    "must name the count argument: {message}"
+                );
+            }
+            Err(other) => panic!("count={invalid}: expected InvalidArgument, got {other:?}"),
+            Ok(_) => panic!("count={invalid}: expected InvalidArgument, got a result"),
+        }
+        assert_eq!(
+            requests.load(Ordering::SeqCst),
+            0,
+            "count={invalid}: no request may be sent"
+        );
+
+        let mut client = disconnect(&context).await;
+        client.disconnect().await.unwrap();
+        server.await.unwrap();
+    }
+}
+
+// ---------------------------------------------------------------------------
+// connection contract
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn trace_tools_report_not_connected_without_a_session() {
+    for name in ["get_trace_state", "read_trace"] {
+        let result = call(name, &context_without_client(), json!({})).await;
+        match result {
+            Err(error) => {
+                assert!(
+                    matches!(error, Error::NotConnected),
+                    "{name} returned {error:?}"
+                );
+                assert_eq!(error.category(), "RuntimeError", "{name}");
+                assert_eq!(
+                    error.to_string(),
+                    "Not connected to a TRACE32 debugger. Call the 'connect' tool first.",
+                    "{name}"
+                );
+            }
+            Ok(_) => panic!("{name} must fail without a connection"),
+        }
+    }
+}
+
+async fn connected_context(port: u16) -> ToolContext {
+    ToolContext {
+        client: Arc::new(Mutex::new(Some(connect_client(port).await))),
+        config: Arc::new(test_config()),
+        pdf_program: None,
+    }
+}
