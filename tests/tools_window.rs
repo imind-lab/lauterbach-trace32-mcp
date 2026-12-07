@@ -7,8 +7,8 @@
 //! byte = 15 + strlen, requested/offset/print_code as u32), the command
 //! length and print-code validation, and the not-connected contract.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -217,11 +217,7 @@ async fn get_window_content_returns_text_and_truncation() {
     let server = run_server(listener, |request| {
         assert_eq!((request.command, request.option), (0x74, 0x70));
         assert_eq!(request.body[0], 15 + 4, "length byte = 15 + strlen");
-        assert_eq!(
-            &request.body[4..8],
-            &4096u32.to_le_bytes(),
-            "requested"
-        );
+        assert_eq!(&request.body[4..8], &4096u32.to_le_bytes(), "requested");
         assert_eq!(&request.body[8..12], &0u32.to_le_bytes(), "offset");
         assert_eq!(&request.body[12..16], &0x41u32.to_le_bytes(), "ascii");
         assert_eq!(&request.body[16..21], b"List\0", "command");
@@ -232,13 +228,9 @@ async fn get_window_content_returns_text_and_truncation() {
     .await;
 
     let context = connected_context(port).await;
-    let output = call(
-        "get_window_content",
-        &context,
-        json!({"command": "List"}),
-    )
-    .await
-    .unwrap();
+    let output = call("get_window_content", &context, json!({"command": "List"}))
+        .await
+        .unwrap();
     assert_eq!(
         json_output(output),
         json!({
@@ -295,12 +287,7 @@ async fn get_window_content_rejects_long_command_without_a_request() {
 
     let context = connected_context(port).await;
     let command = "x".repeat(241);
-    let result = call(
-        "get_window_content",
-        &context,
-        json!({"command": command}),
-    )
-    .await;
+    let result = call("get_window_content", &context, json!({"command": command})).await;
     match result {
         Err(Error::InvalidArgument(message)) => {
             assert_eq!(

@@ -307,7 +307,9 @@ async fn read_trace_decodes_records_and_keeps_the_status_field() {
     .await;
 
     let context = connected_context(port).await;
-    let output = call("read_trace", &context, json!({"count": 2})).await.unwrap();
+    let output = call("read_trace", &context, json!({"count": 2}))
+        .await
+        .unwrap();
     let value = json_output(output);
 
     assert_eq!(value["tracetype"], json!(0));

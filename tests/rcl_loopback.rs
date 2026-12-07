@@ -1243,10 +1243,7 @@ async fn window_content_round_trip() {
     });
 
     let mut client = connect_client(port).await;
-    let text = client
-        .window_content("List", 4096, 0, 0x41)
-        .await
-        .unwrap();
+    let text = client.window_content("List", 4096, 0, 0x41).await.unwrap();
     assert_eq!(text, "Hello, World!");
 
     client.disconnect().await.unwrap();

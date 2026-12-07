@@ -52,7 +52,9 @@ pub fn get_window_content(context: ToolContext, arguments: Value) -> ToolFuture 
         let args = Args::new(arguments);
         let command = args.required_s("get_window_content", "command")?;
         if command.len() > WINDOW_COMMAND_MAX {
-            return Err(Error::InvalidArgument("get_window_content requires 'command' no longer than 240 bytes".to_owned()));
+            return Err(Error::InvalidArgument(
+                "get_window_content requires 'command' no longer than 240 bytes".to_owned(),
+            ));
         }
 
         let requested_value = args.i64("requested").unwrap_or(WINDOW_DEFAULT_REQUESTED);
@@ -62,9 +64,7 @@ pub fn get_window_content(context: ToolContext, arguments: Value) -> ToolFuture 
             ));
         }
         let offset = args.i64("offset").unwrap_or(0).max(0);
-        let code = args
-            .s("print_code")
-            .unwrap_or_else(|| "ascii".to_owned());
+        let code = args.s("print_code").unwrap_or_else(|| "ascii".to_owned());
         let Some(print_code) = print_code_value(&code) else {
             return Err(Error::InvalidArgument(
                 "get_window_content 'print_code' must be one of ascii, asciie, asciip, csv, xml"

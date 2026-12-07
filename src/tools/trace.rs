@@ -82,11 +82,9 @@ pub fn get_trace_state(context: ToolContext, arguments: Value) -> ToolFuture {
         let client = slot.as_mut().ok_or(Error::NotConnected)?;
 
         let args = Args::new(arguments);
-        let tracetype = args
-            .i64("tracetype")
-            .unwrap_or(0)
-            .try_into()
-            .map_err(|_| Error::InvalidArgument("tracetype must be between 0 and 255".to_owned()))?;
+        let tracetype = args.i64("tracetype").unwrap_or(0).try_into().map_err(|_| {
+            Error::InvalidArgument("tracetype must be between 0 and 255".to_owned())
+        })?;
 
         let (state, size, min, max) = client.trace_state(tracetype).await?;
         Ok(ToolOutput::Json(json!({
@@ -107,11 +105,9 @@ pub fn read_trace(context: ToolContext, arguments: Value) -> ToolFuture {
         let client = slot.as_mut().ok_or(Error::NotConnected)?;
 
         let args = Args::new(arguments);
-        let tracetype = args
-            .i64("tracetype")
-            .unwrap_or(0)
-            .try_into()
-            .map_err(|_| Error::InvalidArgument("tracetype must be between 0 and 255".to_owned()))?;
+        let tracetype = args.i64("tracetype").unwrap_or(0).try_into().map_err(|_| {
+            Error::InvalidArgument("tracetype must be between 0 and 255".to_owned())
+        })?;
         let start_record = args.i64("start_record").unwrap_or(0);
         let count = args.i64("count").unwrap_or(16);
         if !(1..=65535).contains(&count) {
@@ -204,10 +200,7 @@ mod tests {
         let value = record_to_json(&record);
         assert_eq!(value["status"], json!(-1));
         assert_eq!(value["external_data"], json!([1, 2, 3, 4]));
-        assert_eq!(
-            value["phys_addr"],
-            json!("0x123456789abcdef0")
-        );
+        assert_eq!(value["phys_addr"], json!("0x123456789abcdef0"));
         assert_eq!(value["phys_access"], json!(7));
         assert_eq!(value["logical_addr"], json!("0x0000000000001000"));
         assert_eq!(value["logical_access"], json!(8));

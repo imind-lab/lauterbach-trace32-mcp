@@ -7,8 +7,8 @@
 //! size validations (script path, input, output size, total budget), and
 //! the not-connected contract.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use base64::Engine as _;
@@ -347,8 +347,7 @@ async fn run_lua_script_rejects_huge_input() {
 
     let context = connected_context(port).await;
     // base64 of 4096 zero bytes.
-    let input = base64::engine::general_purpose::STANDARD
-        .encode(vec![0u8; 4096]);
+    let input = base64::engine::general_purpose::STANDARD.encode(vec![0u8; 4096]);
     let result = call(
         "run_lua_script",
         &context,

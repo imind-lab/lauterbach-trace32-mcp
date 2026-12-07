@@ -119,7 +119,10 @@ fn decode_one(mask: u64, chunk: &[u8]) -> TraceRecord {
             3 => timestamp_hi = u32::from_le_bytes(word.try_into().expect("4-byte chunk")),
             4 => phys_lo = u32::from_le_bytes(word.try_into().expect("4-byte chunk")),
             5 => phys_hi = u32::from_le_bytes(word.try_into().expect("4-byte chunk")),
-            6 => record.phys_access = Some(u32::from_le_bytes(word.try_into().expect("4-byte chunk"))),
+            6 => {
+                record.phys_access =
+                    Some(u32::from_le_bytes(word.try_into().expect("4-byte chunk")))
+            }
             8 => logical_lo = u32::from_le_bytes(word.try_into().expect("4-byte chunk")),
             9 => logical_hi = u32::from_le_bytes(word.try_into().expect("4-byte chunk")),
             10 => {

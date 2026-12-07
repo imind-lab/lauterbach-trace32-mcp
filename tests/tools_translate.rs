@@ -7,8 +7,8 @@
 //! address/translation validation, and the not-connected and MMU-failure
 //! contracts.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -326,7 +326,11 @@ async fn address_translate_rejects_bad_translation() {
         matches!(error, Error::InvalidArgument(_)),
         "bad translation must be InvalidArgument, got {error:?}"
     );
-    assert_eq!(requests.load(Ordering::SeqCst), 0, "no RCL request may be sent");
+    assert_eq!(
+        requests.load(Ordering::SeqCst),
+        0,
+        "no RCL request may be sent"
+    );
 
     let mut client = context
         .client
@@ -369,7 +373,11 @@ async fn address_translate_rejects_bad_address() {
         }
         other => panic!("expected InvalidArgument, got {other:?}"),
     }
-    assert_eq!(requests.load(Ordering::SeqCst), 0, "no RCL request may be sent");
+    assert_eq!(
+        requests.load(Ordering::SeqCst),
+        0,
+        "no RCL request may be sent"
+    );
 
     let mut client = context
         .client

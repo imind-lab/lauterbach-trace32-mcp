@@ -36,16 +36,11 @@ fn trace_state_name_maps_the_four_states() {
 /// low/high 32, bit 6 → physical access.
 const ONE_RECORD_7D: [u8; 24] = [
     // bit 0: status = 1
-    1, 0, 0, 0,
-    // bit 2: timestamp low = 2
-    2, 0, 0, 0,
-    // bit 3: timestamp high = 3
-    3, 0, 0, 0,
-    // bit 4: phys_addr low = 4
-    4, 0, 0, 0,
-    // bit 5: phys_addr high = 5
-    5, 0, 0, 0,
-    // bit 6: phys_access = 6
+    1, 0, 0, 0, // bit 2: timestamp low = 2
+    2, 0, 0, 0, // bit 3: timestamp high = 3
+    3, 0, 0, 0, // bit 4: phys_addr low = 4
+    4, 0, 0, 0, // bit 5: phys_addr high = 5
+    5, 0, 0, 0, // bit 6: phys_access = 6
     6, 0, 0, 0,
 ];
 
@@ -200,12 +195,15 @@ fn decode_trace_records_combines_status_timestamp_and_logical() {
     assert_eq!(record.data, Some(vec![12, 0, 0, 0, 13, 0, 0, 0]));
     assert_eq!(record.bus_mask, Some(14));
     // bit 14 chunk = [14, 0, 0, 0]: byte1 (cycle flags) is zero.
-    assert_eq!(record.cycle_type, Some(CycleType {
-        data: false,
-        program: false,
-        first_cycle: false,
-        breakpoint: false,
-        write: false,
-    }));
+    assert_eq!(
+        record.cycle_type,
+        Some(CycleType {
+            data: false,
+            program: false,
+            first_cycle: false,
+            breakpoint: false,
+            write: false,
+        })
+    );
     assert_eq!(record.bus_width, Some(0));
 }

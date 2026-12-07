@@ -819,7 +819,11 @@ impl RclClient {
     /// The payload is the fixed `[id][msgsize][translation]` header followed
     /// by the A64 address block; `msgsize` is the total message length, like
     /// the `msgsize` field of `symbol_by_name`.
-    pub async fn address_translate(&mut self, address: &Address, translation: u16) -> Result<Address> {
+    pub async fn address_translate(
+        &mut self,
+        address: &Address,
+        translation: u16,
+    ) -> Result<Address> {
         let block = {
             let mut writer = Writer::new();
             address.encode(0, &mut writer);

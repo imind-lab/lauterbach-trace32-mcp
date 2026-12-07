@@ -7,8 +7,7 @@
 //! the frozen result shapes, the zero-length request payloads, the running
 //! flag decoding, the short-response error, and the not-connected contract.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex as StdMutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -247,7 +246,9 @@ async fn stop_practice_script_returns_ok_object() {
     .await;
 
     let context = connected_context(port).await;
-    let output = call("stop_practice_script", &context, json!({})).await.unwrap();
+    let output = call("stop_practice_script", &context, json!({}))
+        .await
+        .unwrap();
     assert_eq!(json_output(output), json!({"ok": true}));
 
     let mut client = disconnect(&context).await;
@@ -269,7 +270,9 @@ async fn get_practice_state_reports_running_true() {
     .await;
 
     let context = connected_context(port).await;
-    let output = call("get_practice_state", &context, json!({})).await.unwrap();
+    let output = call("get_practice_state", &context, json!({}))
+        .await
+        .unwrap();
     assert_eq!(json_output(output), json!({"running": true}));
 
     let mut client = disconnect(&context).await;
@@ -287,7 +290,9 @@ async fn get_practice_state_reports_not_running() {
     .await;
 
     let context = connected_context(port).await;
-    let output = call("get_practice_state", &context, json!({})).await.unwrap();
+    let output = call("get_practice_state", &context, json!({}))
+        .await
+        .unwrap();
     assert_eq!(json_output(output), json!({"running": false}));
 
     let mut client = disconnect(&context).await;
@@ -323,7 +328,10 @@ async fn control_tools_report_not_connected_without_a_session() {
         let result = call(name, &context_without_client(), json!({})).await;
         match result {
             Err(error) => {
-                assert!(matches!(error, Error::NotConnected), "{name} returned {error:?}");
+                assert!(
+                    matches!(error, Error::NotConnected),
+                    "{name} returned {error:?}"
+                );
                 assert_eq!(error.category(), "RuntimeError", "{name}");
                 assert_eq!(
                     error.to_string(),

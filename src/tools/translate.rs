@@ -48,10 +48,7 @@ pub fn address_translate(context: ToolContext, arguments: Value) -> ToolFuture {
 
         let output = client.address_translate(&input, code).await?;
         let mut output_object = serde_json::Map::new();
-        output_object.insert(
-            "address".to_owned(),
-            Value::from(output.display()),
-        );
+        output_object.insert("address".to_owned(), Value::from(output.display()));
         if let Some(access) = &output.access {
             output_object.insert("access_class".to_owned(), Value::from(access.clone()));
         }

@@ -31,16 +31,20 @@ pub fn run_lua_script(context: ToolContext, arguments: Value) -> ToolFuture {
         let args = Args::new(arguments);
         let script_path = args.required_s("run_lua_script", "script_path")?;
         if script_path.len() > LUA_PATH_MAX {
-            return Err(Error::InvalidArgument("run_lua_script requires 'script_path' no longer than 512 bytes".to_owned()));
+            return Err(Error::InvalidArgument(
+                "run_lua_script requires 'script_path' no longer than 512 bytes".to_owned(),
+            ));
         }
 
         let input = match args.s("input") {
             Some(encoded) => {
-                let decoded = BASE64
-                    .decode(encoded.as_bytes())
-                    .map_err(|_| Error::InvalidArgument("run_lua_script 'input' must be valid base64".to_owned()))?;
+                let decoded = BASE64.decode(encoded.as_bytes()).map_err(|_| {
+                    Error::InvalidArgument("run_lua_script 'input' must be valid base64".to_owned())
+                })?;
                 if decoded.len() > LUA_INPUT_MAX {
-                    return Err(Error::InvalidArgument("run_lua_script 'input' decodes to more than 4095 bytes".to_owned()));
+                    return Err(Error::InvalidArgument(
+                        "run_lua_script 'input' decodes to more than 4095 bytes".to_owned(),
+                    ));
                 }
                 decoded
             }
@@ -49,11 +53,15 @@ pub fn run_lua_script(context: ToolContext, arguments: Value) -> ToolFuture {
 
         let output_size = args.i64("output_size").unwrap_or(2048);
         if !(1..=i64::from(LUA_OUTPUT_MAX)).contains(&output_size) {
-            return Err(Error::InvalidArgument("run_lua_script requires 'output_size' between 1 and 4095".to_owned()));
+            return Err(Error::InvalidArgument(
+                "run_lua_script requires 'output_size' between 1 and 4095".to_owned(),
+            ));
         }
 
         if 12 + script_path.len() + input.len() > LUA_TOTAL_BUDGET {
-            return Err(Error::InvalidArgument("run_lua_script request exceeds the 15360-byte total budget".to_owned()));
+            return Err(Error::InvalidArgument(
+                "run_lua_script request exceeds the 15360-byte total budget".to_owned(),
+            ));
         }
 
         let output = client
