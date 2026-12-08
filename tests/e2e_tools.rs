@@ -2027,7 +2027,7 @@ async fn load_per_file_loads_an_existing_file() {
     let per = demo.join("lauterbach.per");
     std::fs::write(&per, b"PER content").expect("write per");
 
-    let expected = format!("PER.Program {}", per.display());
+    let expected = format!("PER.Program \"{}\"", per.display());
     let (client, server, _connected) = setup_in(
         |_| temp.path().to_path_buf(),
         move |request| match (request.command, request.option) {

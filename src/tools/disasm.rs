@@ -60,3 +60,43 @@ pub fn decode_block(code: &[u8], address: u64) -> Option<String> {
         Some(text.trim_end().to_owned())
     }
 }
+
+/// Decode every 4-byte block of `data` with one shared capstone instance.
+///
+/// The result lines up one-to-one with `data.chunks(4)` (which is how
+/// `instruction_blocks` lays out the instruction entries): trailing partial
+/// blocks decode to `None`, exactly like [`decode_block`]. Building one
+/// capstone decoder instead of one per instruction matters at scale — a
+/// 16 MiB read is up to four million instructions, each of which used to
+/// allocate its own decoder on the async worker.
+pub fn decode_blocks(data: &[u8], base: u64) -> Vec<Option<String>> {
+    let cs = match Capstone::new()
+        .arm64()
+        .mode(capstone::arch::arm64::ArchMode::Arm)
+        .build()
+    {
+        Ok(cs) => cs,
+        Err(_) => return vec![None; data.chunks(4).count()],
+    };
+    data.chunks(4)
+        .enumerate()
+        .map(|(index, chunk)| {
+            if chunk.len() < 4 {
+                return None;
+            }
+            let address = base.wrapping_add((index as u64) * 4);
+            let instructions = cs.disasm_all(chunk, address).ok()?;
+            let first = instructions.first()?;
+            let text = format!(
+                "{} {}",
+                first.mnemonic().unwrap_or(""),
+                first.op_str().unwrap_or("")
+            );
+            if text.trim().is_empty() {
+                None
+            } else {
+                Some(text.trim_end().to_owned())
+            }
+        })
+        .collect()
+}

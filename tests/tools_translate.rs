@@ -207,7 +207,8 @@ fn translated_block() -> Vec<u8> {
         space: None,
         value: 0x0800_4000,
     }
-    .encode(0, &mut writer);
+    .encode(0, &mut writer)
+    .unwrap();
     writer.into_inner()
 }
 

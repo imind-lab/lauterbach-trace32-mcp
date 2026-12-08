@@ -1029,6 +1029,124 @@ async fn udp_notification_is_discarded_without_disturbing_the_response() {
 }
 
 #[tokio::test]
+async fn udp_raw_response_is_used_when_the_stripped_form_is_a_keepalive() {
+    // The 3-byte adaptation prefix is unverified (protocol-spec §4.2): if the
+    // stripped bytes decode to a keepalive while the raw bytes decode to a
+    // valid response for this request, the raw form must win.
+    let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let server_port = socket.local_addr().unwrap().port();
+    let server = tokio::spawn(async move {
+        let client = udp_handshake(&socket).await;
+        udp_recv_message(&socket).await;
+
+        // message[0..3] is the (unverified) prefix; [0xfe][0x07] means the
+        // stripped form decodes as a keepalive while the raw form decodes as
+        // status 0, id 0x07.
+        let message = [0x00u8, 0x07, 0x11, 0xfe, 0x07, b'p', b'o', b'n', b'g'];
+        let mut datagram = vec![0x01, 0x00, 0x00, 0x00];
+        datagram[2..4].copy_from_slice(&1u16.to_le_bytes());
+        datagram.extend_from_slice(&message);
+        socket.send_to(&datagram, client).await.unwrap();
+    });
+
+    let mut transport = Transport::open(
+        "127.0.0.1",
+        server_port,
+        Protocol::Udp,
+        Duration::from_secs(2),
+    )
+    .await
+    .unwrap();
+    transport.send_request(&ping(0x07)).await.unwrap();
+    let response = transport
+        .recv_response(0x07, Instant::now() + Duration::from_secs(2))
+        .await
+        .unwrap();
+    assert_eq!(response.status, 0);
+    assert_eq!(response.id, 0x07);
+    assert_eq!(
+        response.payload,
+        vec![0x11, 0xfe, 0x07, b'p', b'o', b'n', b'g']
+    );
+    transport.close().await;
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn udp_duplicate_replays_are_throttled_and_recover() {
+    // A peer that bounces our own message start back at us must not drive a
+    // resend livelock: a burst of duplicates triggers at most one replay,
+    // and a later duplicate (after the throttle window) triggers another.
+    let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let server_port = socket.local_addr().unwrap().port();
+    let server = tokio::spawn(async move {
+        let client = udp_handshake(&socket).await;
+        udp_recv_message(&socket).await; // initial request
+
+        // Complete response A (seq 1) with a *different* id so the client
+        // keeps waiting, then five instant duplicates of it: the first
+        // triggers one replay, the burst must not trigger five.
+        udp_send_message(&socket, &client, 1, 0, 0x50, b"other", DEFAULT_PACKLEN).await;
+        let duplicate = {
+            let mut message = vec![0u8; 3];
+            message.push(0x00);
+            message.push(0x50);
+            message.extend_from_slice(b"other");
+            let mut datagram = vec![0x01, 0x00, 0x00, 0x00];
+            datagram[2..4].copy_from_slice(&1u16.to_le_bytes());
+            datagram.extend_from_slice(&message);
+            datagram
+        };
+        for _ in 0..5 {
+            socket.send_to(&duplicate, client).await.unwrap();
+        }
+
+        // The first duplicate triggers one replay (arrives quickly).
+        let replay = udp_recv_message(&socket).await;
+        assert_eq!(
+            replay.0, 1,
+            "the replayed request must carry the original sequence"
+        );
+        // Nothing more may arrive inside the throttle window.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let mut probe = [0u8; 2048];
+        while let Ok((len, _)) = socket.try_recv_from(&mut probe) {
+            assert_eq!(
+                len, 0,
+                "unexpected extra replays while the throttle window is open"
+            );
+        }
+
+        // After the window, one more duplicate triggers the next replay.
+        socket.send_to(&duplicate, client).await.unwrap();
+        udp_recv_message(&socket).await;
+
+        // Finally deliver the real response.
+        udp_send_message(&socket, &client, 2, 0, 0x08, b"done", DEFAULT_PACKLEN).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    });
+
+    let mut transport = Transport::open(
+        "127.0.0.1",
+        server_port,
+        Protocol::Udp,
+        Duration::from_secs(2),
+    )
+    .await
+    .unwrap();
+    transport.send_request(&ping(0x08)).await.unwrap();
+    let response = transport
+        .recv_response(0x08, Instant::now() + Duration::from_secs(2))
+        .await
+        .unwrap();
+    assert_eq!(response.status, 0);
+    assert_eq!(response.id, 0x08);
+    assert_eq!(response.payload, b"done");
+    transport.close().await;
+    server.await.unwrap();
+}
+
+#[tokio::test]
 async fn udp_flood_of_notifications_cannot_outlive_the_deadline() {
     let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
     let server_port = socket.local_addr().unwrap().port();

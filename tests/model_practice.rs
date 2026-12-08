@@ -43,6 +43,25 @@ fn hex_values_parse_as_i64() {
 }
 
 #[test]
+fn hex_values_beyond_i64_fall_back_to_u64() {
+    // A 64-bit register holding -1 is printed as 0xFFFFFFFFFFFFFFFF; like the
+    // decimal path, hex must fall back to u64 instead of degrading to text.
+    assert_eq!(
+        decode_eval_result(0x0004, "0xFFFFFFFFFFFFFFFF"),
+        json!(u64::MAX)
+    );
+    assert_eq!(
+        decode_eval_result(0x0002, &format!("0b{}", "1".repeat(64))),
+        json!(u64::MAX)
+    );
+    // Values beyond u64 stay as the original text.
+    assert_eq!(
+        decode_eval_result(0x0004, "0x10000000000000000"),
+        json!("0x10000000000000000")
+    );
+}
+
+#[test]
 fn decimal_values_strip_one_trailing_dot_and_try_i64_then_u64() {
     assert_eq!(decode_eval_result(0x0008, "42"), json!(42));
     assert_eq!(decode_eval_result(0x0008, "42."), json!(42));

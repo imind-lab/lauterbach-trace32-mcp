@@ -31,14 +31,34 @@ use lauterbach_trace32_mcp::wire::{Frame, FrameBody};
 
 #[test]
 fn practice_script_timeout_accepts_json_numbers_and_numeric_strings() {
-    // Absent and non-numeric values mean "no deadline" (wait indefinitely).
-    assert_eq!(practice_script_timeout(None), None);
-    assert_eq!(practice_script_timeout(Some(&json!(null))), None);
-    assert_eq!(practice_script_timeout(Some(&json!("abc"))), None);
-    assert_eq!(practice_script_timeout(Some(&json!(" "))), None);
-    assert_eq!(practice_script_timeout(Some(&json!(true))), None);
-    assert_eq!(practice_script_timeout(Some(&json!([1]))), None);
-    assert_eq!(practice_script_timeout(Some(&json!({"seconds": 1}))), None);
+    // Absent and non-numeric values fall back to the bounded default: a
+    // never-ending script must not hold the shared client mutex forever.
+    use lauterbach_trace32_mcp::tools::practice::DEFAULT_SCRIPT_TIMEOUT;
+    assert_eq!(practice_script_timeout(None), Some(DEFAULT_SCRIPT_TIMEOUT));
+    assert_eq!(
+        practice_script_timeout(Some(&json!(null))),
+        Some(DEFAULT_SCRIPT_TIMEOUT)
+    );
+    assert_eq!(
+        practice_script_timeout(Some(&json!("abc"))),
+        Some(DEFAULT_SCRIPT_TIMEOUT)
+    );
+    assert_eq!(
+        practice_script_timeout(Some(&json!(" "))),
+        Some(DEFAULT_SCRIPT_TIMEOUT)
+    );
+    assert_eq!(
+        practice_script_timeout(Some(&json!(true))),
+        Some(DEFAULT_SCRIPT_TIMEOUT)
+    );
+    assert_eq!(
+        practice_script_timeout(Some(&json!([1]))),
+        Some(DEFAULT_SCRIPT_TIMEOUT)
+    );
+    assert_eq!(
+        practice_script_timeout(Some(&json!({"seconds": 1}))),
+        Some(DEFAULT_SCRIPT_TIMEOUT)
+    );
 
     // Numeric strings are trimmed and parsed like JSON numbers.
     assert_eq!(

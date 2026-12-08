@@ -217,7 +217,7 @@ impl Breakpoint {
     /// (which computes `index - startindex` after writing `XX`). `SZ` is
     /// always written; an absent `size` is encoded as zero. The optional `CO`
     /// tag is emitted only when `core` is present.
-    pub fn encode(&self, writer: &mut Writer) {
+    pub fn encode(&self, writer: &mut Writer) -> Result<()> {
         // Build the block in a scratch writer so the `hh` offset can be
         // patched once the final length is known. A writer that already holds
         // bytes keeps them; the offset stays relative to the block start.
@@ -226,7 +226,7 @@ impl Breakpoint {
         block.u16_le(0); // patched below
 
         block.u16_le(TAG_AD);
-        self.address.encode(0, &mut block);
+        self.address.encode(0, &mut block)?;
 
         block.u16_le(TAG_SZ);
         block.u64_le(self.size.unwrap_or(0));
@@ -252,10 +252,19 @@ impl Breakpoint {
 
         let mut bytes = block.into_inner();
         // The value is the block length including the closing "XX" tag,
-        // i.e. the official `index - startindex` computed after `XX`.
-        let offset = bytes.len() as u16;
-        bytes[2..4].copy_from_slice(&offset.to_le_bytes());
+        // i.e. the official `index - startindex` computed after `XX`. The
+        // whole object is bounded by the u16 length field, so an oversized
+        // block (only reachable through a pathological access class) is
+        // rejected rather than wrapped.
+        let length = u16::try_from(bytes.len()).map_err(|_| {
+            Error::InvalidArgument(format!(
+                "breakpoint block too large to encode ({} bytes)",
+                bytes.len()
+            ))
+        })?;
+        bytes[2..4].copy_from_slice(&length.to_le_bytes());
         writer.bytes(&bytes);
+        Ok(())
     }
 
     /// Decode a breakpoint block.

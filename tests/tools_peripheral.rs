@@ -406,8 +406,8 @@ async fn load_per_file_sends_per_program_for_relative_and_absolute_paths() {
     let absolute = temp.path().join("absolute.per");
     fs::write(&absolute, b"per file").expect("write absolute per");
 
-    let relative_command = format!("PER.Program {}", relative.display());
-    let absolute_command = format!("PER.Program {}", absolute.display());
+    let relative_command = format!("PER.Program \"{}\"", relative.display());
+    let absolute_command = format!("PER.Program \"{}\"", absolute.display());
 
     let (listener, port) = bind_tcp().await;
     let server = tokio::spawn(async move {
@@ -497,7 +497,7 @@ async fn load_per_file_executes_per_program_with_status_errors_as_command_errors
     let per = t32.join("bad.per");
     fs::write(&per, b"broken").expect("write bad per");
 
-    let command = format!("PER.Program {}", per.display());
+    let command = format!("PER.Program \"{}\"", per.display());
     let (listener, port) = bind_tcp().await;
     let server = tokio::spawn(async move {
         let (mut stream, _) = listener.accept().await.unwrap();

@@ -321,6 +321,36 @@ fn write_encoding_for_cpu_uses_twos_complement_little_endian_integers() {
     assert_eq!(bytes, 0x1122_3344_5566_7788u64.to_le_bytes().to_vec());
     assert_eq!(written, json!(0x1122_3344_5566_7788u64));
 
+    // The two's-complement range of a 32-bit register is -2^31..=2^32-1;
+    // values outside it are rejected instead of silently wrapping.
+    let (bytes, written) =
+        encode_register_value(RegisterUnit::Cpu, RegisterWidth::R32, &json!(u32::MAX))
+            .expect("u32::MAX must encode into R32");
+    assert_eq!(bytes, vec![0xff, 0xff, 0xff, 0xff]);
+    assert_eq!(written, json!(u32::MAX));
+
+    // u64::MAX fits a 64-bit register.
+    let (bytes, _) = encode_register_value(RegisterUnit::Cpu, RegisterWidth::R64, &json!(u64::MAX))
+        .expect("u64::MAX must encode into R64");
+    assert_eq!(bytes, u64::MAX.to_le_bytes().to_vec());
+
+    for (value, width) in [
+        (json!(4_294_967_296i64), RegisterWidth::R32),
+        (json!(-2_147_483_649i64), RegisterWidth::R32),
+        (json!(u64::MAX), RegisterWidth::R32),
+        (json!(i64::MIN), RegisterWidth::R32),
+    ] {
+        match encode_register_value(RegisterUnit::Cpu, width, &value) {
+            Err(Error::InvalidArgument(message)) => {
+                assert!(
+                    message.starts_with("value ") && message.contains("out of range"),
+                    "unexpected message for {value}: {message}"
+                );
+            }
+            other => panic!("expected out-of-range error for {value}, got {other:?}"),
+        }
+    }
+
     // CPU/VPU accept integer JSON values only: integral floats, fractional
     // floats, strings, booleans, and null all produce the frozen message.
     for value in [

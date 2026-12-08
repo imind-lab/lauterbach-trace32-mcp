@@ -668,7 +668,7 @@ impl RclClient {
 
         for width in widths {
             let mut writer = Writer::new();
-            Register::encode_read(name, width, core, &mut writer);
+            Register::encode_read(name, width, core, &mut writer)?;
             let payload = writer.into_inner();
             let length = object_length(&payload)?;
 
@@ -736,7 +736,7 @@ impl RclClient {
         checked_register_name(name)?;
 
         let mut writer = Writer::new();
-        Register::encode_read(name, width, core, &mut writer);
+        Register::encode_read(name, width, core, &mut writer)?;
         writer.bytes(value);
         let payload = writer.into_inner();
         let length = object_length(&payload)?;
@@ -775,11 +775,14 @@ impl RclClient {
         Ok(decode_breakpoint_list(&response.payload))
     }
 
-    /// Deletes the program breakpoint at `addr` (`set` byte `0`).
-    pub async fn delete_breakpoint(&mut self, addr: &Address) -> Result<()> {
+    /// Deletes the breakpoint at `addr` (`set` byte `0`), carrying the
+    /// breakpoint's own kind: the delete object must match the type of the
+    /// breakpoint that was created, or TRACE32 leaves data breakpoints
+    /// (READ/WRITE/RW) in place while a PROGRAM-typed delete reports success.
+    pub async fn delete_breakpoint(&mut self, addr: &Address, kind: BreakpointKind) -> Result<()> {
         let bp = Breakpoint {
             address: addr.clone(),
-            kind: BreakpointKind::Program,
+            kind,
             imp: BreakpointImpl::Auto,
             size: None,
             action: 0,
@@ -795,7 +798,7 @@ impl RclClient {
     /// means the symbol was not found.
     pub async fn symbol_by_name(&mut self, name: &str) -> Result<Option<Symbol>> {
         checked_padded_length(name)?;
-        let block = symbol_name_request(name);
+        let block = symbol_name_request(name)?;
         let message_size = block
             .len()
             .checked_add(6)
@@ -871,7 +874,7 @@ impl RclClient {
     ) -> Result<Address> {
         let block = {
             let mut writer = Writer::new();
-            address.encode(0, &mut writer);
+            address.encode(0, &mut writer)?;
             writer.into_inner()
         };
         let message_size = u16::try_from(ADDRESS_QUERY_FIXED + block.len())
@@ -1043,7 +1046,7 @@ impl RclClient {
     /// Sends a breakpoint object with the given `set` flag.
     async fn write_breakpoint_object(&mut self, set: u8, bp: &Breakpoint) -> Result<()> {
         let mut writer = Writer::new();
-        bp.encode(&mut writer);
+        bp.encode(&mut writer)?;
         let block = writer.into_inner();
 
         let mut payload = Vec::with_capacity(2 + block.len());

@@ -340,9 +340,13 @@ pub(crate) async fn backtrace_value(client: &mut RclClient, depth: usize) -> Res
     }
 
     for _ in 0..raised {
-        if client.execute("Frame.Down").await.is_err() {
-            break;
-        }
+        // Restore every raised frame even when a single `Frame.Down` fails:
+        // stopping at the first failure would leave the remaining frames
+        // raised on the target, corrupting the shared frame context for
+        // every later tool call on this connection. A restore that fails
+        // stays failed; later tools observe the stale frame instead of a
+        // silently inconsistent session state.
+        let _ = client.execute("Frame.Down").await;
     }
 
     let truncated = frames.len() >= depth;
@@ -576,27 +580,24 @@ pub fn disassemble(context: ToolContext, arguments: Value) -> ToolFuture {
         let mut output = Map::new();
         output.insert("count".to_owned(), Value::from((data.len() / 4) as u64));
         output.insert("cpu".to_owned(), option_string(cpu));
-        output.insert(
-            "instructions".to_owned(),
-            Value::Array(instruction_blocks(address.value, &data)),
-        );
-        if decode_text
-            && let Some(map) = output.get_mut("instructions").and_then(Value::as_array_mut)
-        {
-            for entry in map {
-                if let (Some(hex), Some(address)) = (
-                    entry.get("hex").and_then(Value::as_str),
-                    entry.get("address").and_then(Value::as_str),
-                ) && let Some(code) = hex_decode(hex).ok()
-                    && let Some(text) = disasm::decode_block(
-                        &code,
-                        parse_int(address).map_or(0, |value| value as u64),
-                    )
-                {
+        let mut instructions = instruction_blocks(address.value, &data);
+        if decode_text {
+            // Capstone decoding is CPU-bound and can cover up to four
+            // million instructions; run it off the async worker with one
+            // shared decoder instance (disasm::decode_blocks) instead of
+            // building a decoder per instruction inline.
+            let data = data.clone();
+            let base = address.value;
+            let texts = tokio::task::spawn_blocking(move || disasm::decode_blocks(&data, base))
+                .await
+                .unwrap_or_default();
+            for (entry, text) in instructions.iter_mut().zip(texts) {
+                if let Some(text) = text {
                     entry["text"] = Value::String(text);
                 }
             }
         }
+        output.insert("instructions".to_owned(), Value::Array(instructions));
         output.insert(
             "note".to_owned(),
             Value::String(DISASSEMBLE_NOTE.to_owned()),

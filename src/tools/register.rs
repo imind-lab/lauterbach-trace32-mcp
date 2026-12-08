@@ -247,12 +247,37 @@ pub fn encode_register_value(
         RegisterUnit::Cpu | RegisterUnit::Vpu | RegisterUnit::Spr => {
             let number = json_integer(value)
                 .ok_or_else(|| Error::InvalidArgument("expected an integer".to_owned()))?;
+            check_integer_width_range(number, width).map_err(|message| {
+                Error::InvalidArgument(format!(
+                    "value {number} out of range for a {}-bit register ({message})",
+                    width.byte_len() * 8
+                ))
+            })?;
             let raw = (number as u64).to_le_bytes();
             let bytes = raw[..width.byte_len()].to_vec();
             let echoed = decode_register_value(unit, width, &bytes);
             Ok((bytes, echoed))
         }
     }
+}
+
+/// Whether `number` fits the two's-complement range of `width` bits.
+///
+/// The range is `-2^(b-1) ..= 2^b-1`, the same low-`b`-bit window the
+/// previous wrapping cast accepted — only the out-of-width values that used
+/// to wrap silently are now rejected (negative values keep their documented
+/// two's-complement encoding).
+fn check_integer_width_range(
+    number: i128,
+    width: RegisterWidth,
+) -> std::result::Result<(), String> {
+    let bits = (width.byte_len() * 8) as i128;
+    let minimum = -(1i128 << (bits - 1));
+    let maximum = (1i128 << bits) - 1;
+    if number < minimum || number > maximum {
+        return Err(format!("{minimum}..={maximum}"));
+    }
+    Ok(())
 }
 
 /// Probe the official PRACTICE functions to classify a register.

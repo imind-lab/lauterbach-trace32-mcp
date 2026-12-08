@@ -54,12 +54,17 @@ fn decode_boolean(text: &str) -> Value {
     }
 }
 
-/// Binary and hex integers share the same `i64` parse-and-fall-back rule.
+/// Binary and hex integers follow the same parse-and-fall-back rule as the
+/// decimal path: `i64` first, then `u64` (a 64-bit register holding `-1` is
+/// printed as `0xFFFFFFFFFFFFFFFF`), and finally the raw text.
 fn decode_integer(text: &str, prefix: &str, radix: u32) -> Value {
     let digits = text.strip_prefix(prefix).unwrap_or(text);
-    match i64::from_str_radix(digits, radix) {
-        Ok(value) => json!(value),
-        Err(_) => Value::String(text.to_owned()),
+    if let Ok(value) = i64::from_str_radix(digits, radix) {
+        json!(value)
+    } else if let Ok(value) = u64::from_str_radix(digits, radix) {
+        json!(value)
+    } else {
+        Value::String(text.to_owned())
     }
 }
 

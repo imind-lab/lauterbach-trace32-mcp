@@ -60,6 +60,16 @@ const UDP_SYNC_POLLS: usize = 20;
 /// Short wait between handshake send attempts (protocol-spec §4.1).
 const UDP_HANDSHAKE_WAIT: Duration = Duration::from_millis(500);
 
+/// Bound on transmitting one request: a peer that stops reading (TCP) or
+/// whose send queue is full (UDP) must not hang the tool forever — the whole
+/// `--timeout` only ever applied to the receive phase before.
+const SEND_GRACE: Duration = Duration::from_secs(10);
+
+/// Minimum spacing between duplicate-triggered request replays, so a peer
+/// bouncing our own message back cannot drive the calls into a resend
+/// livelock at network speed.
+const DUPLICATE_RESEND_INTERVAL: Duration = Duration::from_millis(250);
+
 /// An open RCL transport.
 #[derive(Debug)]
 pub struct Transport {
@@ -91,6 +101,9 @@ struct UdpTransport {
     /// Encoded datagrams of the last transmitted message, replayed when the
     /// peer signals a duplicate fragment (protocol-spec §4.3).
     last_sent: Option<Vec<Vec<u8>>>,
+    /// When the last duplicate-triggered replay happened; throttles replays
+    /// so a mirroring peer cannot force a resend livelock.
+    last_resend: Option<Instant>,
 }
 
 impl Transport {
@@ -206,7 +219,27 @@ impl Transport {
 impl TcpTransport {
     async fn open(host: &str, port: u16, timeout: Duration) -> Result<Self> {
         let deadline = deadline_after(Some(timeout));
-        let stream = match timeout_at(deadline, TcpStream::connect((host, port))).await {
+        // Resolve the hostname first, inside the same deadline: the OS
+        // resolver can stall far past it, and `TcpStream::connect` on a
+        // hostname resolves synchronously on the async worker, which the
+        // timeout timer cannot interrupt.
+        let mut addresses = match timeout_at(deadline, lookup_host((host, port))).await {
+            Err(_) => {
+                return Err(Error::Timeout(format!("resolving {host}:{port} timed out")));
+            }
+            Ok(Err(error)) => {
+                return Err(Error::Connection(format!(
+                    "cannot resolve {host}:{port}: {error}"
+                )));
+            }
+            Ok(Ok(addresses)) => addresses,
+        };
+        let Some(address) = addresses.next() else {
+            return Err(Error::Connection(format!(
+                "cannot resolve {host}:{port}: no addresses"
+            )));
+        };
+        let stream = match timeout_at(deadline, TcpStream::connect(address)).await {
             Err(_) => {
                 return Err(Error::Timeout(format!(
                     "TCP connection to {host}:{port} timed out"
@@ -274,10 +307,17 @@ impl TcpTransport {
             other => Error::Connection(format!("cannot encode TCP frame: {other}")),
         })?;
 
-        self.stream
-            .write_all(&wire)
+        // A peer that stops reading fills the TCP send buffer and `write_all`
+        // would otherwise await forever; the grace bound converts that stall
+        // into a connection failure so the transport closes and the caller
+        // gets a real error instead of a hanging tool call.
+        timeout_at(Instant::now() + SEND_GRACE, self.stream.write_all(&wire))
             .await
-            .map_err(|error| Error::Connection(format!("TCP write failed: {error}")))
+            .map_err(|_| {
+                Error::Connection("TCP write timed out after 10s (peer stalled)".to_owned())
+            })?
+            .map_err(|error| Error::Connection(format!("TCP write failed: {error}")))?;
+        Ok(())
     }
 
     async fn recv_response(&mut self, id: u8, deadline: Instant) -> Result<Response> {
@@ -480,6 +520,7 @@ impl UdpTransport {
             receive: Reassembler::new(receive_seq),
             transmit_seq: UDP_INITIAL_SEQ,
             last_sent: None,
+            last_resend: None,
         })
     }
 
@@ -494,9 +535,13 @@ impl UdpTransport {
         let mut datagrams = Vec::with_capacity(fragments.len());
         for fragment in &fragments {
             let wire = fragment.encode();
-            self.socket
-                .send(&wire)
+            // A full send queue blocks `send` the same way a stalled TCP peer
+            // blocks `write_all`; bound it with the same grace period.
+            timeout_at(Instant::now() + SEND_GRACE, self.socket.send(&wire))
                 .await
+                .map_err(|_| {
+                    Error::Connection("UDP send timed out after 10s (peer stalled)".to_owned())
+                })?
                 .map_err(|error| Error::Connection(format!("UDP send failed: {error}")))?;
             self.transmit_seq = self.transmit_seq.wrapping_add(1);
             datagrams.push(wire);
@@ -558,7 +603,20 @@ impl UdpTransport {
             match reassembly {
                 Reassembly::Stale => continue,
                 Reassembly::Duplicate => {
-                    self.resend_last().await?;
+                    // The peer echoed our last message's start back at us.
+                    // Replaying the request helps a peer that missed it —
+                    // but only at a throttled rate: a mirroring peer (one
+                    // that answers every replay by replaying its response
+                    // again) would otherwise pin both sides in a resend
+                    // livelock at network speed.
+                    let now = Instant::now();
+                    let due = self.last_resend.is_none_or(|earlier| {
+                        now.duration_since(earlier) >= DUPLICATE_RESEND_INTERVAL
+                    });
+                    if due {
+                        self.last_resend = Some(now);
+                        self.resend_last().await?;
+                    }
                     continue;
                 }
                 Reassembly::Incomplete => {
@@ -574,28 +632,28 @@ impl UdpTransport {
                         self.send_handshake_seven().await?;
                     }
                     // The 3-byte adaptation prefix on the wire is
-                    // unverified (protocol-spec §4.2/§4.8): prefer the
-                    // stripped form and fall back to the raw datagram when
-                    // that does not decode.
-                    let response = match udp::split_response(&message)
+                    // unverified (protocol-spec §4.2/§4.8): try the stripped
+                    // form and the raw datagram. Prefer whichever decodes to
+                    // a response for this request; a stripped form that
+                    // decodes to a wrong id or a keepalive must not be
+                    // trusted over the raw bytes, so both candidates get a
+                    // chance before the message is discarded.
+                    let stripped = udp::split_response(&message)
                         .ok()
-                        .and_then(|stripped| Response::decode(stripped).ok())
+                        .and_then(|stripped| Response::decode(stripped).ok());
+                    let mut candidates =
+                        stripped.into_iter().chain(Response::decode(&message).ok());
+                    if let Some(response) = candidates
+                        .find(|response| response.status != KEEPALIVE_STATUS && response.id == id)
                     {
-                        Some(response) => response,
-                        None => match Response::decode(&message) {
-                            Ok(response) => response,
-                            // Reassembly artifacts — tail fragments of a
-                            // message interrupted by a lost datagram — may
-                            // not decode as a response at all. A lost
-                            // datagram must cost the current call, never
-                            // the session.
-                            Err(_) => continue,
-                        },
-                    };
-                    if response.status == KEEPALIVE_STATUS || response.id != id {
-                        continue;
+                        return Ok(response);
                     }
-                    return Ok(response);
+                    // Reassembly artifacts — tail fragments of a message
+                    // interrupted by a lost datagram — may not decode as a
+                    // response at all, or only as a wrong id. A lost
+                    // datagram must cost the current call, never the
+                    // session.
+                    continue;
                 }
             }
         }

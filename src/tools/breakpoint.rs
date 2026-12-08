@@ -184,7 +184,20 @@ pub fn delete_breakpoint(context: ToolContext, arguments: Value) -> ToolFuture {
             }
         }
 
-        client.delete_breakpoint(&address).await?;
+        // The delete object must carry the breakpoint's own kind: TRACE32
+        // matches the deletion against the type that was created, and a
+        // PROGRAM-typed delete object leaves data breakpoints (READ/WRITE/RW)
+        // in place. Take the kind from the pre-list; when the pre-list failed
+        // (degraded delete), fall back to the historical PROGRAM default.
+        let kind = before
+            .as_ref()
+            .and_then(|list| {
+                list.iter()
+                    .find(|breakpoint| address_matches(&breakpoint.address, &address))
+            })
+            .map(|breakpoint| breakpoint.kind)
+            .unwrap_or(BreakpointKind::Program);
+        client.delete_breakpoint(&address, kind).await?;
 
         if before.is_some()
             && let Ok(after) = client.list_breakpoints().await

@@ -136,7 +136,7 @@ fn encodes_a64_block_without_access_class() {
         value: 0x2000,
     };
     let mut writer = Writer::new();
-    address.encode(0, &mut writer);
+    address.encode(0, &mut writer).unwrap();
     assert_eq!(
         writer.into_inner(),
         vec![
@@ -156,7 +156,7 @@ fn encodes_access_class_tag() {
         value: 0x1000,
     };
     let mut writer = Writer::new();
-    address.encode(0, &mut writer);
+    address.encode(0, &mut writer).unwrap();
     let bytes = writer.into_inner();
     assert_eq!(bytes.len(), 18);
     assert_eq!(
@@ -183,7 +183,7 @@ fn encodes_access_class_with_even_padding() {
         value: 0,
     };
     let mut writer = Writer::new();
-    address.encode(0, &mut writer);
+    address.encode(0, &mut writer).unwrap();
     let bytes = writer.into_inner();
     assert_eq!(bytes.len(), 20);
     assert_eq!(&bytes[10..14], &[0x41, 0x43, 0x04, 0x00]); // "AC", length 4
@@ -200,7 +200,7 @@ fn encode_applies_offset_and_wraps() {
         value: 0x1000,
     };
     let mut writer = Writer::new();
-    address.encode(0x10, &mut writer);
+    address.encode(0x10, &mut writer).unwrap();
     let bytes = writer.into_inner();
     assert_eq!(&bytes[2..10], &0x1010u64.to_le_bytes());
 
@@ -211,7 +211,7 @@ fn encode_applies_offset_and_wraps() {
         value: u64::MAX,
     };
     let mut writer = Writer::new();
-    top.encode(1, &mut writer);
+    top.encode(1, &mut writer).unwrap();
     let bytes = writer.into_inner();
     assert_eq!(&bytes[2..10], &0u64.to_le_bytes());
 }
@@ -225,7 +225,7 @@ fn encode_decode_round_trip() {
         value: 0xdead_beef,
     };
     let mut writer = Writer::new();
-    address.encode(0x24, &mut writer);
+    address.encode(0x24, &mut writer).unwrap();
     let bytes = writer.into_inner();
 
     let decoded = Address::decode(&mut Reader::new(&bytes)).expect("round trip should decode");
@@ -401,4 +401,18 @@ fn display_uses_access_prefix_and_padded_hex() {
         value: 0x2000_0000,
     };
     assert_eq!(bare.display(), "0x20000000");
+}
+
+#[test]
+fn encode_rejects_access_classes_too_long_for_the_u16_length() {
+    let address = Address::parse(&format!("A{}:0x1000", "a".repeat(66_000)))
+        .expect("the grammar accepts any access class");
+    let mut writer = Writer::new();
+    let error = address
+        .encode(0, &mut writer)
+        .expect_err("an oversized access class must be rejected, not wrapped");
+    assert!(
+        error.to_string().contains("too long"),
+        "unexpected error: {error}"
+    );
 }

@@ -124,15 +124,28 @@ impl Register {
     /// register id is unknown for a lookup by name; `width` is the
     /// `T32_REGTYPE_*` code the caller wants to request and `core` is the
     /// optional target core written before the end marker.
-    pub fn encode_read(name: &str, width: RegisterWidth, core: Option<u16>, writer: &mut Writer) {
+    pub fn encode_read(
+        name: &str,
+        width: RegisterWidth,
+        core: Option<u16>,
+        writer: &mut Writer,
+    ) -> Result<()> {
         writer.u16_le(width.wire_type());
 
         // The length field counts the NUL and is padded to even, matching the
-        // official `streamRegisterParams` encoder.
+        // official `streamRegisterParams` encoder. A register name beyond
+        // ~65 KB (reachable through the unbounded `read_register` argument)
+        // cannot be represented and is rejected instead of wrapping.
         let unpadded = name.len() + 1;
         let padded = unpadded + (unpadded % 2);
+        let encoded_length = u16::try_from(padded).map_err(|_| {
+            Error::InvalidArgument(format!(
+                "register name longer than 65535 bytes ({} bytes) is not supported",
+                name.len()
+            ))
+        })?;
         writer.u16_le(TAG_NM);
-        writer.u16_le(padded as u16);
+        writer.u16_le(encoded_length);
         writer.bytes(name.as_bytes());
         writer.u8(0);
         if padded > unpadded {
@@ -145,6 +158,7 @@ impl Register {
         }
 
         writer.u16_le(TAG_XX);
+        Ok(())
     }
 
     /// Decode a register object response.

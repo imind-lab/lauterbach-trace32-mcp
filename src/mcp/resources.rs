@@ -30,14 +30,14 @@ pub const HINTS_URI: &str = "trace32://hints";
 /// Prefix of every TRACE32 documentation resource URI.
 pub const DOCS_PREFIX: &str = "trace32://docs/";
 
-/// MIME type advertised for PDF documentation resources.
-const PDF_MIME: &str = "application/pdf";
+/// MIME type of extracted PDF text, used for both the listing and the read
+/// of every documentation resource: `read` always serves the pdftotext
+/// extraction, never the binary PDF, so the listing must not claim
+/// `application/pdf`.
+const EXTRACTED_TEXT_MIME: &str = "text/plain";
 
 /// MIME type advertised (and returned) for the hints resource.
 const HINTS_MIME: &str = "text/markdown";
-
-/// MIME type of extracted PDF text.
-const EXTRACTED_TEXT_MIME: &str = "text/plain";
 
 /// Outcome of resolving the hints path.
 ///
@@ -134,7 +134,7 @@ pub fn list(config: &Config) -> Vec<Resource> {
                 .with_description(format!(
                     "TRACE32 documentation '{name}' from the installation's pdf directory."
                 ))
-                .with_mime_type(PDF_MIME),
+                .with_mime_type(EXTRACTED_TEXT_MIME),
         );
     }
     resources.push(

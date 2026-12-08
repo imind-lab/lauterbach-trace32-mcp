@@ -30,19 +30,31 @@ use crate::tools::args::Args;
 use crate::tools::register::{spr_read_expression, target_is_aarch64};
 use crate::tools::{ToolContext, ToolDef, ToolFuture, ToolOutput};
 
-/// Convert a PRACTICE numeric argument into an optional timeout.
+/// Default bound for `run_practice_script` when no `timeout` argument is
+/// given (or it is non-numeric). `run_practice_script` holds the single
+/// shared client mutex for its whole duration, so an unbounded default would
+/// let one never-ending script block every other tool — including
+/// `stop_practice_script`, the documented abort path — indefinitely.
+pub const DEFAULT_SCRIPT_TIMEOUT: Duration = Duration::from_secs(300);
+
+/// Convert a PRACTICE numeric argument into a bounded timeout.
 ///
 /// JSON numbers and numeric strings (trimmed, like the `run_until_timeout`
 /// sibling and the `Args` number accessors) count; absent or non-numeric
-/// values return `None`, meaning "no deadline" (wait indefinitely).
-/// Non-positive and NaN values become [`Duration::ZERO`] (do not wait for
-/// completion), and values beyond `Duration`'s range saturate to
-/// [`Duration::MAX`].
+/// values fall back to [`DEFAULT_SCRIPT_TIMEOUT`]. Non-positive and NaN
+/// values become [`Duration::ZERO`] (do not wait for completion), and values
+/// beyond `Duration`'s range saturate to [`Duration::MAX`].
 pub fn practice_script_timeout(timeout: Option<&Value>) -> Option<Duration> {
-    let seconds = match timeout? {
-        Value::Number(number) => number.as_f64()?,
-        Value::String(text) => text.trim().parse::<f64>().ok()?,
-        _ => return None,
+    let seconds = match timeout {
+        Some(Value::Number(number)) => match number.as_f64() {
+            Some(seconds) => seconds,
+            None => return Some(DEFAULT_SCRIPT_TIMEOUT),
+        },
+        Some(Value::String(text)) => match text.trim().parse::<f64>() {
+            Ok(seconds) => seconds,
+            Err(_) => return Some(DEFAULT_SCRIPT_TIMEOUT),
+        },
+        _ => return Some(DEFAULT_SCRIPT_TIMEOUT),
     };
     Some(duration_from_seconds(seconds))
 }

@@ -120,7 +120,7 @@ impl Address {
     /// includes the terminating NUL and is rounded up to 16-bit alignment,
     /// the access bytes, the NUL, and one pad byte when `len + 1` is odd.
     /// Machine and space are not encoded.
-    pub fn encode(&self, offset: u64, writer: &mut Writer) {
+    pub fn encode(&self, offset: u64, writer: &mut Writer) -> Result<()> {
         writer.u16_le(ADDRTYPE_A64);
         writer.u64_le(self.value.wrapping_add(offset));
 
@@ -135,8 +135,17 @@ impl Address {
             // accepts the colon-less form emitted here as well.
             let length = access.len() + 1;
             let padded = length + (length % 2);
+            // An access class beyond ~65 KB cannot be represented by the u16
+            // length field; reject it instead of wrapping it on the wire.
+            let encoded_length = u16::try_from(padded).map_err(|_| {
+                Error::InvalidArgument(format!(
+                    "access class '{}' is too long to encode ({} bytes)",
+                    access,
+                    access.len()
+                ))
+            })?;
             writer.u16_le(TAG_AC);
-            writer.u16_le(padded as u16);
+            writer.u16_le(encoded_length);
             writer.bytes(access.as_bytes());
             writer.u8(0);
             if padded > length {
@@ -145,6 +154,7 @@ impl Address {
         }
 
         writer.u16_le(TAG_XX);
+        Ok(())
     }
 
     /// Decode an A32 or A64 address block.

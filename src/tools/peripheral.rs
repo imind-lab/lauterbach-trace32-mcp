@@ -155,9 +155,14 @@ pub fn load_per_file(context: ToolContext, arguments: Value) -> ToolFuture {
             })));
         }
 
-        client
-            .execute(&format!("PER.Program {}", resolved.display()))
-            .await?;
+        // Quote the resolved path so spaces and other PRACTICE metacharacters
+        // in the file name are taken literally; inner quotes are doubled per
+        // PRACTICE's escape convention.
+        let quoted = format!(
+            "PER.Program \"{}\"",
+            crate::tools::practice::escape_quotes(&resolved.to_string_lossy())
+        );
+        client.execute(&quoted).await?;
         Ok(ToolOutput::Json(json!({
             "file": resolved.to_string_lossy().into_owned(),
             "loaded": true,

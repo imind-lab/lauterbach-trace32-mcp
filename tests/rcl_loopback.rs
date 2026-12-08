@@ -658,7 +658,7 @@ async fn set_and_delete_breakpoints_send_the_set_byte_and_message_size() {
     };
     client.set_breakpoint(&bp).await.unwrap();
     client
-        .delete_breakpoint(&address(None, 0x1000))
+        .delete_breakpoint(&address(None, 0x1000), BreakpointKind::Program)
         .await
         .unwrap();
     client.disconnect().await.unwrap();
@@ -1298,7 +1298,7 @@ async fn address_translate_round_trip() {
     let input = address(Some("D"), 0x0800_4000);
     let address_block = {
         let mut writer = Writer::new();
-        input.encode(0, &mut writer);
+        input.encode(0, &mut writer).unwrap();
         writer.into_inner()
     };
     let message_size = 10 + address_block.len();
@@ -1319,7 +1319,9 @@ async fn address_translate_round_trip() {
 
         // The translated address comes back as A64 block "D:0x08004000".
         let mut block = Writer::new();
-        address(Some("D"), 0x0800_4000).encode(0, &mut block);
+        address(Some("D"), 0x0800_4000)
+            .encode(0, &mut block)
+            .unwrap();
         stream
             .write_all(&response_frame(1, 0, &block.into_inner()))
             .await

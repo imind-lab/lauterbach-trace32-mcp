@@ -124,7 +124,7 @@ async fn list_resources_includes_pdf_documents_and_hints() {
 
     let first_pdf = &result.resources[0];
     assert_eq!(first_pdf.name, "a.pdf");
-    assert_eq!(first_pdf.mime_type.as_deref(), Some("application/pdf"));
+    assert_eq!(first_pdf.mime_type.as_deref(), Some("text/plain"));
     assert!(
         first_pdf
             .description

@@ -101,17 +101,17 @@ impl Symbol {
 /// first 64 bytes go to `NM` and the remainder to `NE` (byte semantics, as
 /// in the C API). The caller wraps this block in the `02 74 68` command
 /// prefix and the message size.
-pub fn symbol_name_request(name: &str) -> Vec<u8> {
+pub fn symbol_name_request(name: &str) -> Result<Vec<u8>> {
     let mut writer = Writer::new();
     let bytes = name.as_bytes();
     if bytes.len() > 64 {
-        write_padded_tag_bytes(&mut writer, TAG_NM, &bytes[..64]);
-        write_padded_tag_bytes(&mut writer, TAG_NE, &bytes[64..]);
+        write_padded_tag_bytes(&mut writer, TAG_NM, &bytes[..64])?;
+        write_padded_tag_bytes(&mut writer, TAG_NE, &bytes[64..])?;
     } else {
-        write_padded_tag_bytes(&mut writer, TAG_NM, bytes);
+        write_padded_tag_bytes(&mut writer, TAG_NM, bytes)?;
     }
     writer.u16_le(TAG_XX);
-    writer.into_inner()
+    Ok(writer.into_inner())
 }
 
 /// Encode the eight-byte payload of a query-by-address request.
@@ -139,16 +139,27 @@ pub fn symbol_name_from_response(payload: &[u8]) -> String {
 
 /// Write a padded `u16`-length byte-string tag (byte semantics, matching
 /// the official encoder's `strlen`-based lengths).
-fn write_padded_tag_bytes(writer: &mut Writer, tag: u16, text: &[u8]) {
+///
+/// A tag whose padded length does not fit a `u16` (a name over ~65.5 KB,
+/// reachable through the unbounded `query_symbol_by_name` argument) is
+/// rejected instead of silently wrapping the length field on the wire.
+fn write_padded_tag_bytes(writer: &mut Writer, tag: u16, text: &[u8]) -> Result<()> {
     let unpadded = text.len() + 1;
     let padded = unpadded + (unpadded % 2);
+    let length = u16::try_from(padded).map_err(|_| {
+        Error::InvalidArgument(format!(
+            "symbol name segment longer than 65535 bytes ({} bytes) is not supported",
+            text.len()
+        ))
+    })?;
     writer.u16_le(tag);
-    writer.u16_le(padded as u16);
+    writer.u16_le(length);
     writer.bytes(text);
     writer.u8(0);
     if padded > unpadded {
         writer.u8(0);
     }
+    Ok(())
 }
 
 /// Read a padded `u16`-length string payload (after the tag).

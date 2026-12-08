@@ -672,9 +672,75 @@ async fn backtrace_isolates_one_bad_frame_symbol_and_restores_the_stack() {
     server.await.unwrap();
 }
 
-// ---------------------------------------------------------------------------
-// run_until
-// ---------------------------------------------------------------------------
+#[tokio::test]
+async fn backtrace_keeps_restoring_frames_when_one_restore_fails() {
+    // A failed Frame.Down must not stop the restore loop: every raised frame
+    // has to come back down, otherwise the target-side frame context leaks
+    // into later tools.
+    let server_pc_calls = Arc::new(AtomicUsize::new(0));
+    let server_down_calls = Arc::new(AtomicUsize::new(0));
+    let server_log = Arc::new(StdMutex::new(Vec::<String>::new()));
+    let (listener, port) = bind_tcp().await;
+    let server = run_server(listener, {
+        let server_log = Arc::clone(&server_log);
+        let server_pc_calls = Arc::clone(&server_pc_calls);
+        let server_down_calls = Arc::clone(&server_down_calls);
+        move |request| {
+            note_requests(&server_log, request.text.clone());
+            match request.text.as_str() {
+                "Register(PC)" => {
+                    let call = server_pc_calls.fetch_add(1, Ordering::SeqCst);
+                    if call == 0 {
+                        (0, function_payload(0x0008, "4096"))
+                    } else {
+                        (0, function_payload(0x0008, "8192"))
+                    }
+                }
+                "Frame.Up" => (0, Vec::new()),
+                "Frame.Down" => {
+                    // The first restore fails; the second must still run.
+                    if server_down_calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                        (90, function_payload(0, "restore error"))
+                    } else {
+                        (0, Vec::new())
+                    }
+                }
+                "sYmbol.FUNCTION(D:0x1000)" => (90, function_payload(0, "no symbol")),
+                "sYmbol.SOURCEFILE(D:0x1000)" => (0, function_payload(0, "boot.c")),
+                "sYmbol.SOURCELINE(D:0x1000)" => (0, function_payload(0x0008, "10")),
+                "sYmbol.FUNCTION(D:0x2000)" => (0, function_payload(0, "caller")),
+                "sYmbol.SOURCEFILE(D:0x2000)" => (0, function_payload(0, "main.c")),
+                "sYmbol.SOURCELINE(D:0x2000)" => (0, function_payload(0x0008, "50")),
+                _ => (90, function_payload(0, "unexpected request")),
+            }
+        }
+    })
+    .await;
+
+    let context = ToolContext {
+        client: Arc::new(Mutex::new(Some(connect_client(port).await))),
+        config: Arc::new(test_config()),
+        pdf_program: None,
+    };
+    let output = call("backtrace", &context, json!({"depth": 3}))
+        .await
+        .expect("backtrace must not fail on frame errors");
+    assert_eq!(json_output(output)["depth"], json!(3));
+
+    let texts = server_log.lock().unwrap().clone();
+    let down_calls = texts
+        .iter()
+        .filter(|text| text.as_str() == "Frame.Down")
+        .count();
+    assert_eq!(
+        down_calls, 2,
+        "the restore loop must attempt every frame even after one failure: {texts:?}"
+    );
+
+    let mut client = disconnect(&context).await;
+    client.disconnect().await.unwrap();
+    server.await.unwrap();
+}
 
 fn location_responses(request: &Request) -> Option<(u8, Vec<u8>)> {
     match request.text.as_str() {
@@ -685,6 +751,10 @@ fn location_responses(request: &Request) -> Option<(u8, Vec<u8>)> {
         _ => None,
     }
 }
+
+// ---------------------------------------------------------------------------
+// run_until
+// ---------------------------------------------------------------------------
 
 #[tokio::test]
 async fn run_until_zero_timeout_skips_polling_and_halts_through_break() {

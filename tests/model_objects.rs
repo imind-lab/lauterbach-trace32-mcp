@@ -45,7 +45,7 @@ fn breakpoint(kind: BreakpointKind, imp: BreakpointImpl, size: Option<u64>) -> B
 
 fn encode(bp: &Breakpoint) -> Vec<u8> {
     let mut writer = Writer::new();
-    bp.encode(&mut writer);
+    bp.encode(&mut writer).unwrap();
     writer.into_inner()
 }
 
@@ -165,7 +165,7 @@ fn breakpoint_encode_offset_is_relative_to_the_block_start() {
     let bp = breakpoint(BreakpointKind::Program, BreakpointImpl::Auto, Some(1));
     let mut writer = Writer::new();
     writer.bytes(&[0xde, 0xad]); // pretend a message prefix precedes the block
-    bp.encode(&mut writer);
+    bp.encode(&mut writer).unwrap();
     let bytes = writer.into_inner();
 
     let block = &bytes[2..];
@@ -366,7 +366,7 @@ fn encode_symbol_name(name: &str) -> Vec<u8> {
 #[test]
 fn symbol_name_request_writes_the_padded_nm_block() {
     assert_eq!(
-        symbol_name_request("main"),
+        symbol_name_request("main").unwrap(),
         vec![
             0x4e, 0x4d, 0x06, 0x00, // "NM", length "main" + NUL + pad
             0x6d, 0x61, 0x69, 0x6e, 0x00, 0x00, // "main\0\0"
@@ -375,19 +375,19 @@ fn symbol_name_request_writes_the_padded_nm_block() {
     );
     // An odd-length name needs no padding after its NUL.
     assert_eq!(
-        symbol_name_request("f"),
+        symbol_name_request("f").unwrap(),
         vec![0x4e, 0x4d, 0x02, 0x00, 0x66, 0x00, 0x58, 0x58]
     );
     // A seven-byte name plus NUL is already even.
     assert_eq!(
-        symbol_name_request("counter"),
+        symbol_name_request("counter").unwrap(),
         vec![
             0x4e, 0x4d, 0x08, 0x00, 0x63, 0x6f, 0x75, 0x6e, 0x74, 0x65, 0x72, 0x00, 0x58, 0x58,
         ]
     );
     // An empty name still carries its NUL and alignment pad.
     assert_eq!(
-        symbol_name_request(""),
+        symbol_name_request("").unwrap(),
         vec![0x4e, 0x4d, 0x02, 0x00, 0x00, 0x00, 0x58, 0x58]
     );
 }
@@ -397,7 +397,7 @@ fn symbol_name_request_splits_names_longer_than_64_bytes() {
     // The official `streamSymbolParams` caps `NM` at 64 bytes and carries
     // the remainder in `NE`; mirror that for long queries.
     let name = "x".repeat(65);
-    let block = symbol_name_request(&name);
+    let block = symbol_name_request(&name).unwrap();
     assert_eq!(&block[0..4], b"NM\x42\x00", "NM holds 64 + NUL + pad");
     assert_eq!(&block[4..68], &name.as_bytes()[..64]);
     assert_eq!(&block[68..70], &[0, 0], "NUL and alignment pad");
@@ -414,7 +414,7 @@ fn symbol_name_request_splits_names_longer_than_64_bytes() {
 #[test]
 fn symbol_name_request_keeps_a_64_byte_name_in_one_nm_block() {
     let name = "y".repeat(64);
-    let block = symbol_name_request(&name);
+    let block = symbol_name_request(&name).unwrap();
     assert_eq!(&block[0..2], b"NM");
     assert!(!block.windows(2).any(|pair| pair == b"NE"));
     assert_eq!(block.len(), 2 + 2 + 64 + 1 + 1 + 2, "NM block then XX");
@@ -641,4 +641,16 @@ fn macro_decode_drops_the_two_type_marker_bytes() {
     assert_eq!(macro_decode(b"\x01\x00"), "");
     // Invalid UTF-8 is replaced rather than failing.
     assert_eq!(macro_decode(&[0x00, 0x00, 0xff, 0xfe]), "\u{fffd}\u{fffd}");
+}
+
+#[test]
+fn symbol_name_request_rejects_names_too_long_for_the_u16_length() {
+    // The NE remainder length must fit its u16 field; an oversized name used
+    // to wrap the length on the wire.
+    let name = format!("{}x", "n".repeat(66_000));
+    let error = symbol_name_request(&name).unwrap_err();
+    assert!(
+        error.to_string().contains("not supported"),
+        "unexpected error: {error}"
+    );
 }

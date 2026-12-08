@@ -21,7 +21,7 @@ use lauterbach_trace32_mcp::wire::{Reader, Writer};
 
 fn encode_read(name: &str, width: RegisterWidth, core: Option<u16>) -> Vec<u8> {
     let mut writer = Writer::new();
-    Register::encode_read(name, width, core, &mut writer);
+    Register::encode_read(name, width, core, &mut writer).expect("register block must encode");
     writer.into_inner()
 }
 
@@ -392,4 +392,15 @@ fn spr_table_rows_carry_the_documented_byte_widths() {
     assert_eq!(spr_entry("AFSR0_EL1"), Some((0x30510, 8)));
     assert_eq!(spr_entry("CPACR_EL1"), Some((0x30102, 4)));
     assert_eq!(spr_entry("CNTV_TVAL_EL0"), Some((0x33E23, 4)));
+}
+
+#[test]
+fn encode_read_rejects_names_too_long_for_the_u16_length() {
+    let mut writer = Writer::new();
+    let error = Register::encode_read(&"r".repeat(70_000), RegisterWidth::R32, None, &mut writer)
+        .expect_err("an oversized name must be rejected, not wrapped");
+    assert!(
+        error.to_string().contains("not supported"),
+        "unexpected error: {error}"
+    );
 }

@@ -1070,7 +1070,7 @@ AArch64 SPR 回退：
 | 参数 | 类型 | 必填 | 默认 | 允许值 / 说明 |
 |---|---|---|---|---|
 | `script_path` | string | 是 | — | CMM 路径，可含脚本参数 |
-| `timeout` | number/string | 否 | —（无限等待） | 任意数值；JSON 数字或数字字符串（trimmed）生效；其余值（缺失/非数字）→ 无限等待；≤0/NaN → 0 超时（fire-and-forget：命令仍会发送，但不等待完成）；极大值 → 最长可表示时长 |
+| `timeout` | number/string | 否 | `300`（秒） | 任意数值；JSON 数字或数字字符串（trimmed）生效；**其余值（缺失/非数字）→ 默认 300 秒上限**（`run_practice_script` 持有共享连接，无界默认会让永不结束的脚本阻塞全部工具与 `stop_practice_script` 中止路径）；≤0/NaN → 0 超时（fire-and-forget：命令仍会发送，但不等待完成）；显式超大值 → 最长可表示时长（此时连接占用同样具有界） |
 
 **成功结果**
 
@@ -1679,7 +1679,7 @@ JSON 数组；每项：
 **成功结果**
 
 ```json
-{"cpu":"Cortex-A53","function":"main","lr":"0x5f100","pc":"0x5f180","source_file":"main.c","source_line":42,"sp":"0x8000","state":2,"state_name":"halted"}
+{"cpu":"Cortex-A53","function":"main","lr":"0x5f100","pc":"0x5f180","source_file":"main.c","source_line":42,"sp":"0x8000","state":2,"state_name":"stopped"}
 ```
 
 - `state`/`state_name`：同 `get_state`；失败为 `null`。
@@ -2047,7 +2047,7 @@ JSON 数组；每项：
 **成功结果**
 
 ```json
-{"backtrace":{"depth":1,"frames":[{"address":"0x5f180","frame":0,"function":"main","source_file":"main.c","source_line":42}],"truncated":false},"breakpoints":[],"context":{"cpu":"Cortex-A53","function":"main","lr":"0x5f100","pc":"0x5f180","source_file":"main.c","source_line":42,"sp":"0x8000","state":2,"state_name":"halted"},"system_info":{"big_endian":false,"cpu":"Cortex-A53","cpu_family":"ARM"}}
+{"backtrace":{"depth":1,"frames":[{"address":"0x5f180","frame":0,"function":"main","source_file":"main.c","source_line":42}],"truncated":false},"breakpoints":[],"context":{"cpu":"Cortex-A53","function":"main","lr":"0x5f100","pc":"0x5f180","source_file":"main.c","source_line":42,"sp":"0x8000","state":2,"state_name":"stopped"},"system_info":{"big_endian":false,"cpu":"Cortex-A53","cpu_family":"ARM"}}
 ```
 
 `include_registers=true` 时额外出现：
