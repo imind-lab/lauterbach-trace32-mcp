@@ -57,7 +57,7 @@ async fn connect_ping_and_read_state_from_a_live_debugger() {
         .await
         .unwrap_or_else(|error| panic!("T32 get_state failed: {error}"));
     // The four documented states are 0=stopped, 1=running, 2=halted and
-    // 3=background_running; anything else is a valid raw code but unexpected.
+    // 3=running; anything else is a valid raw code but unexpected.
     assert!(
         state.0 <= 3,
         "unexpected target state code {} (docs: 0..=3)",

@@ -3,9 +3,10 @@
 //! Target-state labels and status-code decoding for the typed RCL client.
 //!
 //! [`TargetState`] wraps the first payload byte of `T32_GetState`
-//! (`0x74/0x10`). Its text labels are frozen by `docs/tool-spec.md`: `0` is
-//! `stopped`, `1` is `running`, `2` is `halted`, and `3` is
-//! `background_running`; any other value is `state_<n>`.
+//! (`0x74/0x10`). Its text labels follow the official `T32_GetState`
+//! semantics (`docs/protocol-spec.md` §6.4): `0` is `down`, `1` is
+//! `bootstall` (x86 only), `2` is `stopped`, and `3` is `running`; any other
+//! value is `state_<n>`.
 //!
 //! [`status_error`] turns a nonzero-status [`Response`] into a typed
 //! [`Error`] using [`Error::from_status`] for operations whose error payload is
@@ -26,20 +27,22 @@ pub struct TargetState(pub u64);
 impl TargetState {
     /// The frozen `state_name` label for this value.
     ///
-    /// Codes 0-3 are the documented states; every other value is `state_<n>`,
-    /// matching the labels the tools emit (docs/tool-spec.md).
+    /// Codes 0-3 follow the official `T32_GetState` semantics; every other
+    /// value is `state_<n>`, matching the labels the tools emit
+    /// (docs/tool-spec.md).
     pub fn as_str(&self) -> String {
         match self.0 {
-            0 => "stopped".to_owned(),
-            1 => "running".to_owned(),
-            2 => "halted".to_owned(),
-            3 => "background_running".to_owned(),
+            0 => "down".to_owned(),
+            1 => "bootstall".to_owned(),
+            2 => "stopped".to_owned(),
+            3 => "running".to_owned(),
             other => format!("state_{other}"),
         }
     }
 
-    /// Whether the target is halted (state `2`).
-    pub fn is_halted(&self) -> bool {
+    /// Whether execution is stopped (official state `2`), the state in which
+    /// memory and register access is safe.
+    pub fn is_stopped(&self) -> bool {
         self.0 == 2
     }
 }

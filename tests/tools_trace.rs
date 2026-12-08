@@ -203,9 +203,10 @@ async fn disconnect(context: &ToolContext) -> RclClient {
         .expect("client must still be connected")
 }
 
-/// The `0x74/0x84` get-trace-state response payload.
-fn trace_state_payload(state: u8, size: i64, min: i64, max: i64) -> Vec<u8> {
-    let mut payload = Vec::with_capacity(28);
+/// The `0x74/0x82` get-trace-state response payload: state byte, three
+/// reserved bytes, then the total size and min/max record numbers as `u32`.
+fn trace_state_payload(state: u8, size: u32, min: u32, max: u32) -> Vec<u8> {
+    let mut payload = Vec::with_capacity(16);
     payload.push(state);
     payload.extend_from_slice(&[0, 0, 0]);
     payload.extend_from_slice(&size.to_le_bytes());
@@ -237,10 +238,10 @@ fn two_records_mask_ffff() -> Vec<u8> {
 async fn get_trace_state_returns_frozen_shape() {
     let (listener, port) = bind_tcp().await;
     let server = run_server(listener, |request| {
-        assert_eq!((request.command, request.option), (0x74, 0x84));
+        assert_eq!((request.command, request.option), (0x74, 0x82));
         assert_eq!(request.body.len(), 6, "fixed request size");
         assert_eq!(&request.body[4..6], &[0, 0], "tracetype and padding");
-        Some((0, trace_state_payload(1, 65536, -10, 99)))
+        Some((0, trace_state_payload(1, 65536, 10, 99)))
     })
     .await;
 
@@ -253,7 +254,7 @@ async fn get_trace_state_returns_frozen_shape() {
             "state": 1,
             "state_name": "armed",
             "size": 65536,
-            "record_min": -10,
+            "record_min": 10,
             "record_max": 99,
         })
     );
@@ -267,7 +268,7 @@ async fn get_trace_state_returns_frozen_shape() {
 async fn get_trace_state_sends_the_requested_tracetype() {
     let (listener, port) = bind_tcp().await;
     let server = run_server(listener, |request| {
-        assert_eq!((request.command, request.option), (0x74, 0x84));
+        assert_eq!((request.command, request.option), (0x74, 0x82));
         assert_eq!(request.body[4], 5, "tracetype 5 = PowerProbe");
         Some((0, trace_state_payload(0, 0, 0, 0)))
     })
@@ -328,13 +329,13 @@ async fn read_trace_decodes_records_and_keeps_the_status_field() {
     let facts = Arc::new(StdMutex::new(Vec::new()));
     let seen_facts = Arc::clone(&facts);
     let server = run_server(listener, move |request| {
-        assert_eq!((request.command, request.option), (0x74, 0x85));
-        assert_eq!(request.body.len(), 24, "fixed request size");
+        assert_eq!((request.command, request.option), (0x74, 0x83));
+        assert_eq!(request.body.len(), 16, "fixed request size");
         assert_eq!(&request.body[5..6], &[0], "padding");
-        // start_record at [6..14] is followed by the mask at [14..22].
-        let start = i64::from_le_bytes(request.body[6..14].try_into().unwrap());
-        let mask = u64::from_le_bytes(request.body[14..22].try_into().unwrap());
-        let count = u16::from_le_bytes(request.body[22..24].try_into().unwrap());
+        // start_record at [6..10] is followed by the mask at [10..14].
+        let start = u32::from_le_bytes(request.body[6..10].try_into().unwrap());
+        let mask = u32::from_le_bytes(request.body[10..14].try_into().unwrap());
+        let count = u16::from_le_bytes(request.body[14..16].try_into().unwrap());
         seen_facts.lock().unwrap().push((start, mask, count));
         Some((0, two_records_mask_ffff()))
     })
@@ -375,7 +376,7 @@ async fn read_trace_decodes_records_and_keeps_the_status_field() {
     );
 
     let (start, mask, count) = facts.lock().unwrap()[0];
-    assert_eq!((start, mask, count), (0, 0xFFFF, 2));
+    assert_eq!((start, mask, count), (0u32, 0xFFFFu32, 2));
 
     let mut client = disconnect(&context).await;
     client.disconnect().await.unwrap();

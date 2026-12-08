@@ -80,13 +80,14 @@ pub fn resolve_connect_args(args: &Args, config: &Config) -> ConnectTarget {
 
 /// The frozen `state_name` label for a raw target state code.
 ///
-/// Codes 0–3 are the documented states; every other value is `state_<n>`.
+/// Codes 0–3 follow the official `T32_GetState` semantics; every other value
+/// is `state_<n>`.
 pub fn state_name(state: u64) -> String {
     match state {
-        0 => "stopped".to_owned(),
-        1 => "running".to_owned(),
-        2 => "halted".to_owned(),
-        3 => "background_running".to_owned(),
+        0 => "down".to_owned(),
+        1 => "bootstall".to_owned(),
+        2 => "stopped".to_owned(),
+        3 => "running".to_owned(),
         other => format!("state_{other}"),
     }
 }

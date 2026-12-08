@@ -223,7 +223,7 @@
 | `pc` | string/null | 当前 PC 的 `0x…` 最小 hex |
 | `pc_fallback` | bool | `disassemble`：PC 读取失败并用 `0x0` 时为 `true` |
 | `query` | string | `search_trace32_docs`：入参 query 原样 |
-| `reached` | bool | `run_until`：是否在超时前观测到 halted |
+| `reached` | bool | `run_until`：是否在超时前观测到目标停止（官方状态 2 = stopped） |
 | `registers` | array/null | `snapshot`：`include_registers=true` 时存在 |
 | `result` | 任意 JSON | `evaluate_function`：函数求值结果 |
 | `search_range` | string | `search_memory`：`"<start>--<end>"` 原样拼接 |
@@ -235,7 +235,7 @@
 | `sp` | string/null | `get_context`：`Register(SP)` 的 `0x…` 最小 hex |
 | `spr` | string | AArch64 SPR 回退：`0x` + 5 位大写十六进制 |
 | `start_address` | string | `disassemble`：起始地址回显 |
-| `state` | integer/null | 目标状态码：0 stopped、1 running、2 halted、3 background_running，其他为 `state_<n>` |
+| `state` | integer/null | 目标状态码：0 down、1 bootstall、2 stopped、3 running，其他为 `state_<n>` |
 | `state_name` | string/null | 状态名，见 §稳定文本 |
 | `status` | string | `running`/`halted`/`completed`/`written`/`timeout` |
 | `string` | string | `read_string`：解码后的 C 字符串 |
@@ -270,7 +270,7 @@
 
 | 名称 | 取值 |
 |---|---|
-| `state_name`（0–3） | `stopped`、`running`、`halted`、`background_running` |
+| `state_name`（0–3） | `down`、`bootstall`、`stopped`、`running` |
 | `state_name`（其他 n） | `state_<n>` |
 | `action` | `go`、`break`、`step`、`step_asm`、`step_hll`、`step_over`、`go_up`、`go_return` |
 | `status` | `running`、`halted`、`completed`、`written`、`timeout` |
@@ -681,10 +681,10 @@ op0<<16 | op1<<12 | CRn<<8 | CRm<<4 | op2
 **成功结果**
 
 ```json
-{"state":2,"state_name":"halted"}
+{"state":2,"state_name":"stopped"}
 ```
 
-- `state`（integer）：0 stopped、1 running、2 halted、3 background_running；其他值原样返回。
+- `state`（integer）：0 down、1 bootstall、2 stopped、3 running；其他值原样返回。
 - `state_name`（string）：上表名称；其他值为 `state_<n>`。
 
 **错误**
@@ -750,7 +750,7 @@ op0<<16 | op1<<12 | CRn<<8 | CRm<<4 | op2
 - T32 拒绝（族推断 Command）：FN1 → `CommandError`；状态 2（target running）→ `FunctionError`；其他按 §错误类别与映射
 - 传输失败 → `ApiConnectionError` / `TimeoutError`
 
-**副作用**：目标从 halted/stopped 进入 running。
+**副作用**：目标从 stopped 进入 running。
 
 **依赖**：活动连接；目标已加载可运行程序。
 
@@ -1603,6 +1603,8 @@ JSON 数组；每项：
 
 **用途**：读取一个全局 PRACTICE 宏的当前值。
 
+**机制**：官方 `GLOBAL` 命令没有读取值的子命令（`PRACTICE.GLOBAL.VALUE` 在 R.2023.02 文档不存在）；本工具按官方文档机制实现：先执行 `PRINT &<name>`（`0x72/0x04`，PRACTICE 将宏渲染为 `<name>=<value>` 写入消息区），再用 `T32_GetMessage`（`0x76`）取回并清除该消息行，解析 `<name>=` 前缀后的值。
+
 **参数**
 
 | 参数 | 类型 | 必填 | 默认 | 允许值 / 说明 |
@@ -1615,16 +1617,17 @@ JSON 数组；每项：
 {"name":"myMacro","value":"hello"}
 ```
 
-- `name`（string）：客户端返回的宏名（规范化规则见 §待确认项）。
-- `value`：解码结果（bool/整数/浮点/字符串/null/区间数组）。
+- `name`（string）：客户端返回的宏名。
+- `value`（string）：`PRINT &<name>` 消息行中 `<name>=` 之后的文本（trimmed）。
 
 **错误**
 
 - 未连接 → `RuntimeError`
 - `name` 缺失/类型不符 → `ValueError`
-- 宏读取失败 → 通常为 `PracticeError`（操作族待确认）；其他状态按映射
+- 消息行不以 `<name>=` 开头 → `ValueError`（冻结消息 `PRACTICE answered with an unrecognized macro line for <name>: ...`）
+- 宏不存在或 `PRINT` 失败 → `PracticeError`（`0x72/0x04` 的 FN1 映射）
 
-**副作用**：无。
+**副作用**：向消息区写入一条 `PRINT` 输出（随后被本工具自读自清除）。
 
 **依赖**：活动连接。
 
@@ -2374,7 +2377,7 @@ JSON 数组；每项：
 
 ### `get_trace_state`
 
-**用途**：查询指定 trace 类型的记录状态：开关状态、缓冲大小、最小/最大记录号（`0x74/0x84` TRACE_STATE_64）。
+**用途**：查询指定 trace 类型的记录状态：开关状态、缓冲大小、最小/最大记录号（`0x74/0x82` TRACE_STATE）。
 
 **参数**
 
@@ -2385,17 +2388,17 @@ JSON 数组；每项：
 **成功结果**
 
 ```json
-{"tracetype":0,"state":1,"state_name":"armed","size":65536,"record_min":-10,"record_max":99}
+{"tracetype":0,"state":1,"state_name":"armed","size":65536,"record_min":10,"record_max":99}
 ```
 
 - `state`（integer）：TRACE32 状态码；`state_name` 对应 `switched off`（0）/ `armed`（1）/ `triggered`（2）/ `recording ended`（3）。
-- `size` / `record_min` / `record_max`（integer）：缓冲大小与最小/最大记录号，含义见 `T32_GetTraceState64`。
+- `size` / `record_min` / `record_max`（integer）：缓冲大小（记录数）与最小/最大记录号（32 位无符号，含义见 `T32_GetTraceState`）。
 
 **错误**
 
 - 未连接 → `RuntimeError`
 - `tracetype` 越界 → `ValueError`（冻结消息 `tracetype must be between 0 and 255`）
-- T32 拒绝（族 State）→ `ApiError`（响应不足 28 字节亦同）；其他状态按映射
+- T32 拒绝（族 State）→ `ApiError`（响应不足 16 字节亦同）；其他状态按映射
 - 传输失败 → `ApiConnectionError` / `TimeoutError`
 
 **副作用**：无（只读查询）。
@@ -2406,14 +2409,14 @@ JSON 数组；每项：
 
 ### `read_trace`
 
-**用途**：读取 trace 记录流以供分析（`0x74/0x85` TRACE_READ_64）。一次调用按 `mask` 选中的记录字段从 `start_record` 起读取 `count` 条记录。
+**用途**：读取 trace 记录流以供分析（`0x74/0x83` TRACE_READ）。一次调用按 `mask` 选中的记录字段从 `start_record` 起读取 `count` 条记录。
 
 **参数**
 
 | 参数 | 类型 | 必填 | 默认 | 允许值 / 说明 |
 |---|---|---|---|---|
 | `tracetype` | integer | 否 | `0` | `0..=255` |
-| `start_record` | integer | 否 | `0` | 起始记录号（i64，可为负） |
+| `start_record` | integer | 否 | `0` | 起始记录号：`-2^31..=2^32-1`（可负 = 按官方 C API 的 `int32_t` 语义从尾部寻址；线上按 `u32` 补码传输） |
 | `count` | integer | 否 | `16` | `1..=65535` |
 | `mask` | integer | 否 | `0xFFFF` | 记录字段掩码（位 0..31），每选中一位 = 4 字节（`popcount(mask) * 4` 条记录字节）；位 32+ 被拒绝 |
 

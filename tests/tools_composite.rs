@@ -496,7 +496,7 @@ async fn get_context_keeps_pc_when_the_sp_read_fails() {
             "source_line": 42,
             "sp": null,
             "state": 2,
-            "state_name": "halted",
+            "state_name": "stopped",
         })
     );
 

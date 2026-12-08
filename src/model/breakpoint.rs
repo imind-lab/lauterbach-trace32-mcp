@@ -10,10 +10,12 @@
 //! "EN" + enable:u16 | ["CO" + core:u32] | "XX"
 //! ```
 //!
-//! `hh` carries the block-relative byte position of the final `XX`, which
-//! lets a decoder skip tags it does not understand. This decoder reads the
-//! tags sequentially instead and rejects unknown tags rather than guessing
-//! their value width. The block is what `T32_WriteBreakpointObj` appends after
+//! `hh` carries the block length including the final `XX` (the official
+//! `streamBreakpointParams` computes `index - startindex` after writing
+//! `XX`), which lets a decoder skip tags it does not understand. This
+//! decoder reads the tags sequentially instead and rejects unknown tags
+//! rather than guessing their value width. The block is what
+//! `T32_WriteBreakpointObj` appends after
 //! its six-byte `msgsize/cmd/sub/msgid/set/00` prefix; [`Breakpoint::encode`]
 //! writes only the block.
 //!
@@ -210,10 +212,11 @@ pub struct Breakpoint {
 impl Breakpoint {
     /// Encode the breakpoint block (without the RCL message prefix).
     ///
-    /// The `hh` placeholder is patched with the offset from the block start to
-    /// the final `XX` tag, matching the official `streamBreakpointParams`
-    /// encoder. `SZ` is always written; an absent `size` is encoded as zero.
-    /// The optional `CO` tag is emitted only when `core` is present.
+    /// The `hh` placeholder is patched with the block length including the
+    /// final `XX` tag, matching the official `streamBreakpointParams` encoder
+    /// (which computes `index - startindex` after writing `XX`). `SZ` is
+    /// always written; an absent `size` is encoded as zero. The optional `CO`
+    /// tag is emitted only when `core` is present.
     pub fn encode(&self, writer: &mut Writer) {
         // Build the block in a scratch writer so the `hh` offset can be
         // patched once the final length is known. A writer that already holds
@@ -248,9 +251,9 @@ impl Breakpoint {
         block.u16_le(TAG_XX);
 
         let mut bytes = block.into_inner();
-        // The offset is the position of the "XX" tag, i.e. the length of
-        // everything before it.
-        let offset = (bytes.len() - 2) as u16;
+        // The value is the block length including the closing "XX" tag,
+        // i.e. the official `index - startindex` computed after `XX`.
+        let offset = bytes.len() as u16;
         bytes[2..4].copy_from_slice(&offset.to_le_bytes());
         writer.bytes(&bytes);
     }

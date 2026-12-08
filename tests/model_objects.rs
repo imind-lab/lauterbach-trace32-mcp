@@ -60,7 +60,8 @@ fn assert_decode_error(bytes: &[u8]) {
 fn breakpoint_encodes_the_full_block_from_the_spec_example() {
     // A64 address 0x1000, size 4, PROGRAM/SOFT, action STOP, enabled. The
     // address block is A64 in this encoder (type 3), so the `hh` offset is
-    // the byte position of the final `XX` relative to the block start.
+    // the block length including the final `XX` (official
+    // `streamBreakpointParams` writes `index - startindex` after `XX`).
     let bp = Breakpoint {
         address: address(0x1000),
         kind: BreakpointKind::Program,
@@ -73,7 +74,7 @@ fn breakpoint_encodes_the_full_block_from_the_spec_example() {
     assert_eq!(
         encode(&bp),
         vec![
-            0x68, 0x68, 0x32, 0x00, // "hh" + offset of "XX" (50)
+            0x68, 0x68, 0x34, 0x00, // "hh" + block length including "XX" (52)
             0x41, 0x44, // "AD"
             0x03, 0x00, // A64
             0x00, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // 0x1000
@@ -154,8 +155,9 @@ fn breakpoint_encodes_absent_size_as_zero_and_optional_core() {
     assert_eq!(&bytes[56..58], b"CO");
     assert_eq!(&bytes[58..62], &2u32.to_le_bytes());
     assert_eq!(&bytes[62..64], b"XX");
-    // "XX" begins at 62: the `hh` offset is block-relative, not absolute.
-    assert_eq!(&bytes[2..4], &62u16.to_le_bytes());
+    // "XX" begins at 62 and closes the block: the `hh` offset is the block
+    // length including "XX" (62 + 2).
+    assert_eq!(&bytes[2..4], &64u16.to_le_bytes());
 }
 
 #[test]
@@ -168,7 +170,7 @@ fn breakpoint_encode_offset_is_relative_to_the_block_start() {
 
     let block = &bytes[2..];
     assert_eq!(&block[0..2], b"hh");
-    assert_eq!(&block[2..4], &50u16.to_le_bytes());
+    assert_eq!(&block[2..4], &52u16.to_le_bytes());
     assert_eq!(&block[50..52], b"XX");
 }
 
@@ -388,6 +390,34 @@ fn symbol_name_request_writes_the_padded_nm_block() {
         symbol_name_request(""),
         vec![0x4e, 0x4d, 0x02, 0x00, 0x00, 0x00, 0x58, 0x58]
     );
+}
+
+#[test]
+fn symbol_name_request_splits_names_longer_than_64_bytes() {
+    // The official `streamSymbolParams` caps `NM` at 64 bytes and carries
+    // the remainder in `NE`; mirror that for long queries.
+    let name = "x".repeat(65);
+    let block = symbol_name_request(&name);
+    assert_eq!(&block[0..4], b"NM\x42\x00", "NM holds 64 + NUL + pad");
+    assert_eq!(&block[4..68], &name.as_bytes()[..64]);
+    assert_eq!(&block[68..70], &[0, 0], "NUL and alignment pad");
+    assert_eq!(&block[70..72], b"NE", "remainder goes to NE");
+    assert_eq!(
+        &block[72..74],
+        &[2u16.to_le_bytes()[0], 2u16.to_le_bytes()[1]],
+        "NE length 1 + NUL = 2 (already even)"
+    );
+    assert_eq!(&block[74..76], b"x\x00", "the 65th byte plus NUL");
+    assert_eq!(&block[76..78], b"XX", "block ends with XX");
+}
+
+#[test]
+fn symbol_name_request_keeps_a_64_byte_name_in_one_nm_block() {
+    let name = "y".repeat(64);
+    let block = symbol_name_request(&name);
+    assert_eq!(&block[0..2], b"NM");
+    assert!(!block.windows(2).any(|pair| pair == b"NE"));
+    assert_eq!(block.len(), 2 + 2 + 64 + 1 + 1 + 2, "NM block then XX");
 }
 
 #[test]

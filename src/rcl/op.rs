@@ -12,9 +12,9 @@
 //!
 //! * memory reads/writes (`0x74/0x30`, `0x74/0x31`) use the fixed length byte
 //!   `10` and split at [`MAX_PACKET_SIZE`] (2048) bytes;
-//! * `execute`/`evaluate` (`0x72/0x04`, `0x72/0x05`) carry an eight-byte
-//!   `BufferSize` plus NUL-terminated text and switch to `Long16` when the
-//!   compact length no longer fits;
+//! * `execute`/`evaluate` (`0x72/0x04`, `0x72/0x05`) carry a `BufferSize:u32`
+//!   plus NUL-terminated text and switch to `Long16` when the compact length
+//!   no longer fits;
 //! * object subcommands (register, breakpoint, symbol) carry a
 //!   command-specific first length byte through
 //!   [`RequestFormat::CompactLen`].
@@ -81,9 +81,9 @@ const OPTION_SYMBOL_BY_ADDRESS: u8 = 0x67;
 /// `RAPI_DSCMD_SYMBOL_QUERYOBJ`.
 const OPTION_SYMBOL_QUERY: u8 = 0x68;
 /// `RAPI_DSCMD_TRACE_STATE` (64-bit variant).
-const OPTION_TRACE_STATE_64: u8 = 0x84;
-/// `RAPI_DSCMD_TRACE_READ` (64-bit variant).
-const OPTION_TRACE_READ_64: u8 = 0x85;
+const OPTION_TRACE_STATE: u8 = 0x82;
+/// `RAPI_DSCMD_TRACE_READ`.
+const OPTION_TRACE_READ: u8 = 0x83;
 /// `RAPI_DSCMD_WINDOW_CONTENT`.
 const OPTION_WINDOW_CONTENT: u8 = 0x70;
 /// `RAPI_DSCMD_LUA_EXECUTE`.
@@ -105,11 +105,11 @@ const PRACTICE_STATE: u8 = 0x03;
 /// counted.
 const MEMORY_LENGTH: u8 = 10;
 
-/// Length byte of `T32_GetTraceState64`: command, option, and the two fixed
+/// Length byte of `T32_GetTraceState`: command, option, and the two fixed
 /// trace-type/reserved bytes.
 const TRACE_STATE_LENGTH: u8 = 4;
 
-/// Length byte of `T32_ReadTrace64`: command, option, and the twelve fixed
+/// Length byte of `T32_ReadTrace`: command, option, and the ten fixed
 /// trace-type/start/mask bytes; the trailing count field is not counted.
 const TRACE_READ_LENGTH: u8 = 14;
 
@@ -398,46 +398,48 @@ impl RclClient {
 
     /// Reads the current trace state of a trace type.
     ///
-    /// Sends `0x74/0x84` with a `[tracetype, 0]` payload. The response carries
-    /// `state` as a `u8`, then the record `size` and the `min`/`max` record
-    /// numbers as little-endian `i64` values (official `T32_GetTraceState64`).
-    pub async fn trace_state(&mut self, tracetype: u8) -> Result<(u8, i64, i64, i64)> {
+    /// Sends `0x74/0x82` (`T32_GetTraceState`) with a `[tracetype, 0]`
+    /// payload. The response carries `state` as a `u8`, then the record
+    /// `total` and the `min`/`max` record numbers as little-endian `u32`
+    /// values (official `T32_GetTraceState` response layout).
+    pub async fn trace_state(&mut self, tracetype: u8) -> Result<(u8, u32, u32, u32)> {
         let response = self
             .transact(
                 COMMAND_DEVICE,
-                OPTION_TRACE_STATE_64,
+                OPTION_TRACE_STATE,
                 vec![tracetype, 0],
                 RequestFormat::CompactLen(TRACE_STATE_LENGTH),
             )
             .await?;
         let response = ensure_success(ApiFamily::State, response)?;
 
-        if response.payload.len() < 28 {
+        if response.payload.len() < 16 {
             return Err(Error::Api {
                 code: 0,
                 detail: Some("short get_trace_state response".to_owned()),
             });
         }
         let state = response.payload[0];
-        let size = i64::from_le_bytes(response.payload[4..12].try_into().expect("8 bytes"));
-        let min = i64::from_le_bytes(response.payload[12..20].try_into().expect("8 bytes"));
-        let max = i64::from_le_bytes(response.payload[20..28].try_into().expect("8 bytes"));
+        let size = u32::from_le_bytes(response.payload[4..8].try_into().expect("4 bytes"));
+        let min = u32::from_le_bytes(response.payload[8..12].try_into().expect("4 bytes"));
+        let max = u32::from_le_bytes(response.payload[12..16].try_into().expect("4 bytes"));
         Ok((state, size, min, max))
     }
 
     /// Reads trace records of a trace type.
     ///
-    /// Sends `0x74/0x85` requests, each bounded to [`MAX_PACKET_SIZE`] bytes of
-    /// record data (`2048 / mask byte count` records per request), until
-    /// `count` records are collected. The payload is `[tracetype, 0,
-    /// start:i64, mask:u64, count:u16]` with the fixed length byte 14; the
-    /// response is the raw record stream, decoded by the tool layer.
+    /// Sends `0x74/0x83` (`T32_ReadTrace`) requests, each bounded to
+    /// [`MAX_PACKET_SIZE`] bytes of record data (`2048 / mask byte count`
+    /// records per request), until `count` records are collected. The payload
+    /// is `[tracetype, 0, start:u32, mask:u32, count:u16]` with the fixed
+    /// length byte 14; the response is the raw record stream, decoded by the
+    /// tool layer.
     pub async fn trace_read(
         &mut self,
         tracetype: u8,
-        start: i64,
+        start: u32,
         count: u16,
-        mask: u64,
+        mask: u32,
     ) -> Result<Vec<u8>> {
         let record_bytes = trace_record_bytes(mask);
         let per_chunk: u32 = match record_bytes {
@@ -450,7 +452,7 @@ impl RclClient {
         let mut records = Vec::new();
         while remaining > 0 {
             let chunk_count = remaining.min(per_chunk);
-            let mut payload = Vec::with_capacity(20);
+            let mut payload = Vec::with_capacity(12);
             payload.extend_from_slice(&[tracetype, 0]);
             payload.extend_from_slice(&next_start.to_le_bytes());
             payload.extend_from_slice(&mask.to_le_bytes());
@@ -459,7 +461,7 @@ impl RclClient {
             let response = self
                 .transact(
                     COMMAND_DEVICE,
-                    OPTION_TRACE_READ_64,
+                    OPTION_TRACE_READ,
                     payload,
                     RequestFormat::CompactLen(TRACE_READ_LENGTH),
                 )
@@ -467,9 +469,9 @@ impl RclClient {
             let response = ensure_success(ApiFamily::State, response)?;
             records.extend_from_slice(&response.payload);
 
-            next_start = next_start
-                .checked_add(i64::from(chunk_count))
-                .ok_or_else(|| Error::InvalidArgument("trace record overflow".to_owned()))?;
+            // The record number wraps mod 2^32, matching the official
+            // `(uint32_t) StartRecord` semantics.
+            next_start = next_start.wrapping_add(chunk_count);
             remaining -= chunk_count;
         }
         Ok(records)
@@ -498,7 +500,8 @@ impl RclClient {
     ///
     /// Sends `0x72/0x00` (`T32_Stop`) with an empty payload. Useful to break
     /// out of a long-running `run_practice_script`. A stopped script leaves
-    /// the target in whatever state it reached; there is no resume.
+    /// the target in whatever state it reached; there is no resume. The
+    /// official `T32_Stop` returns "0 or 1 for ok", so status 1 is success.
     pub async fn stop_practice(&mut self) -> Result<()> {
         let response = self
             .transact(
@@ -508,7 +511,9 @@ impl RclClient {
                 RequestFormat::Compact,
             )
             .await?;
-        ensure_success(ApiFamily::State, response)?;
+        if response.status > 1 {
+            return Err(status_error(ApiFamily::State, &response));
+        }
         Ok(())
     }
 
@@ -573,6 +578,15 @@ impl RclClient {
         } else {
             0
         };
+        // The official `T32_GetWindowContent` clamps the server's count at
+        // `requested - 1` when it is `>= requested` (the caller's buffer must
+        // keep one byte for the NUL); mirror that so an oversized reply
+        // cannot overflow the reported length.
+        let actual = if actual >= requested {
+            requested.saturating_sub(1)
+        } else {
+            actual
+        };
         // A payload shorter than the count field has no text bytes at all;
         // slicing unconditionally at offset 4 would panic.
         let text_bytes = response.payload.get(4..).unwrap_or(&[]);
@@ -616,7 +630,12 @@ impl RclClient {
                 RequestFormat::Raw,
             )
             .await?;
-        let response = ensure_success(ApiFamily::State, response)?;
+        if response.status != 0 {
+            // The official `T32_ExecuteLua` reads only the status byte on
+            // failure (hremote.c: `T32_Errno = INBUFFER[2]`); the payload is
+            // script output, not error text, so never render it as detail.
+            return Err(Error::from_status(ApiFamily::State, response.status, None));
+        }
 
         let count = response.payload.len().min(usize::from(output_size));
         Ok(response.payload[..count].to_vec())
@@ -637,7 +656,7 @@ impl RclClient {
     /// five attempts fail, the first error is returned. An optional `core`
     /// is written as the `CO` tag of every request.
     pub async fn read_register_on(&mut self, name: &str, core: Option<u16>) -> Result<Register> {
-        checked_padded_length(name)?;
+        checked_register_name(name)?;
         let widths = [
             RegisterWidth::R64,
             RegisterWidth::R32,
@@ -714,7 +733,7 @@ impl RclClient {
                 )));
             }
         };
-        checked_padded_length(name)?;
+        checked_register_name(name)?;
 
         let mut writer = Writer::new();
         Register::encode_read(name, width, core, &mut writer);
@@ -1215,6 +1234,24 @@ fn checked_padded_length(name: &str) -> Result<usize> {
         return Err(name_too_long(name.len()));
     }
     Ok(padded)
+}
+
+/// The official `T32_MAX_REGNAME` limit for register names (t32.h: 15).
+const T32_MAX_REGNAME: usize = 15;
+
+/// Validates a register name against the official `T32_MAX_REGNAME` bound.
+///
+/// The official C API rejects longer names up front (`strlen > 15` →
+/// `T32_COM_PARA_FAIL`); mirror that so the wire stays within the register
+/// object's name buffer.
+fn checked_register_name(name: &str) -> Result<()> {
+    if name.len() > T32_MAX_REGNAME {
+        return Err(Error::InvalidArgument(format!(
+            "register name is too long ({} bytes; the official limit is {T32_MAX_REGNAME})",
+            name.len()
+        )));
+    }
+    Ok(())
 }
 
 fn name_too_long(length: usize) -> Error {

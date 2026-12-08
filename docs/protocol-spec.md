@@ -463,8 +463,6 @@ RCL 响应没有长度字段；其边界由 TCP 帧的 payload length 给出：
 | `0x81` | `RAPI_DSCMD_ANALYZER_READ` |
 | `0x82` | `RAPI_DSCMD_TRACE_STATE` |
 | `0x83` | `RAPI_DSCMD_TRACE_READ` |
-| `0x84` | `RAPI_DSCMD_TRACE_STATE_64` |
-| `0x85` | `RAPI_DSCMD_TRACE_READ_64` |
 | `0x92` | `RAPI_DSCMD_DAAPI` |
 | `0x93` | `RAPI_DSCMD_DAAPI_HOLD` |
 | `0x94` | `RAPI_DSCMD_API_LOCK` |
@@ -498,22 +496,22 @@ RCL 响应没有长度字段；其边界由 TCP 帧的 payload length 给出：
 - `print_code`：`ascii=0x41`、`asciie=0x42`、`asciip=0x43`、`csv=0x44`、`xml=0x45`。
 - 响应：payload `[actual:u32][text]`；`text` 为 `actual` 字节（lossy UTF-8）。
 
-**`0x84` TRACE_STATE_64（`get_trace_state`）**
+**`0x82` TRACE_STATE（`get_trace_state`）**
 
 - 请求：`RequestFormat::CompactLen(4)`；payload `[tracetype:u8][0]`。
-- 响应：payload `[state:u8][0..4 未定义][size:i64][record_min:i64][record_max:i64]`（共 28 字节；官方 `T32_GetTraceState64` 的 `state`/`size`/`min`/`max` 布局换算）。
+- 响应：payload `[state:u8][1..4 未定义][total:u32][record_min:u32][record_max:u32]`（共 16 字节；官方 `T32_GetTraceState` 读 `INBUFFER[4]/[8]/[12]/[16]`，即 payload offset 0/4/8/12；`state` 1 字节，`total`/`min`/`max` 均为 32 位无符号）。
 - `state`：`0=switched off`、`1=armed`、`2=triggered`、`3=recording ended`。
 
-**`0x85` TRACE_READ_64（`read_trace`）**
+**`0x83` TRACE_READ（`read_trace`）**
 
-- 请求：`RequestFormat::CompactLen(14)`；payload `[tracetype:u8][0][start:i64][mask:u64][count:u16]`。
+- 请求：`RequestFormat::CompactLen(14)`；payload `[tracetype:u8][0][start:u32][mask:u32][count:u16]`（共 12 字节；官方 `T32_ReadTrace` 布局，`start` 为 `int32_t` 以 `uint32_t` 补码传输）。
 - 响应：payload 为裸记录字节流；每条记录字节数 = `popcount(mask) × 4`。大读取按 `2048 / 记录字节数` 条/请求分块（`MAX_PACKET_SIZE`）。记录内位组布局由 `src/model/tracerecord.rs` 解码（status、external_data、timestamp、phys/logical addr、data、bus/cycle 等）。
 
 **`0xB0` LUA_EXECUTE（`run_lua_script`）**
 
-- 请求：`RequestFormat::Raw`（首字节 0，无通用长度字段）；payload `[filename_len:u16][input_len:u16][output_len:u16][mode:u8][filename][input]`（无 NUL、无保留字节）。
+- 请求：`RequestFormat::Raw`（首字节 0，无通用长度字段）；payload `[filename_len:u16][input_len:u16][output_len:u16][mode:u8][保留:u8][filename][input]`（无 NUL；`mode` 写于 `OUTBUFFER[10]`、文件名起始于 `OUTBUFFER[12]`，`OUTBUFFER[11]` 为保留字节随消息发送，与官方 `T32_ExecuteLua` 逐字节一致）。
 - 约束：`filename ≤ 512`、`input < 0x1000`、`output_size 1..=4095`、`12 + filename_len + input_len ≤ 15360`。
-- 响应：payload 为输出缓冲，截断到 `output_size` 字节。
+- 响应：payload 为输出缓冲，截断到 `output_size` 字节；**错误时只读取状态字节**（官方 `T32_Errno = INBUFFER[2]`，从不解析 payload）。
 
 ### 3.3 `RAPI_CMD_EXECUTE_PRACTICE` 的子命令
 

@@ -59,14 +59,14 @@ pub struct CycleType {
 }
 
 /// Byte count of one record for a mask (4 bytes per selected bit).
-pub fn trace_record_bytes(mask: u64) -> u32 {
+pub fn trace_record_bytes(mask: u32) -> u32 {
     mask.count_ones().saturating_mul(4)
 }
 
 /// Decode a raw record stream into records, keeping only the field groups
 /// the mask selects. Records are `mask.count_ones() × 4` bytes each; a
 /// trailing partial record is dropped.
-pub fn decode_trace_records(mask: u64, raw: &[u8]) -> Vec<TraceRecord> {
+pub fn decode_trace_records(mask: u32, raw: &[u8]) -> Vec<TraceRecord> {
     let bytes = trace_record_bytes(mask) as usize;
     if bytes == 0 {
         return Vec::new();
@@ -80,7 +80,7 @@ pub fn decode_trace_records(mask: u64, raw: &[u8]) -> Vec<TraceRecord> {
     records
 }
 
-fn decode_one(mask: u64, chunk: &[u8]) -> TraceRecord {
+fn decode_one(mask: u32, chunk: &[u8]) -> TraceRecord {
     let mut record = TraceRecord {
         status: 0,
         external_data: None,

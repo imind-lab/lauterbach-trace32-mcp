@@ -249,11 +249,11 @@ fn resolve_connect_falls_back_for_a_nan_timeout() {
 }
 
 #[test]
-fn state_names_cover_the_frozen_labels_and_generic_values() {
-    assert_eq!(state_name(0), "stopped");
-    assert_eq!(state_name(1), "running");
-    assert_eq!(state_name(2), "halted");
-    assert_eq!(state_name(3), "background_running");
+fn state_names_follow_the_official_labels_and_generic_values() {
+    assert_eq!(state_name(0), "down");
+    assert_eq!(state_name(1), "bootstall");
+    assert_eq!(state_name(2), "stopped");
+    assert_eq!(state_name(3), "running");
     assert_eq!(state_name(7), "state_7");
     assert_eq!(state_name(u64::MAX), "state_18446744073709551615");
 }

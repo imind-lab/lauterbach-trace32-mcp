@@ -112,7 +112,16 @@ pub fn read_trace(context: ToolContext, arguments: Value) -> ToolFuture {
         let tracetype = args.i64("tracetype").unwrap_or(0).try_into().map_err(|_| {
             Error::InvalidArgument("tracetype must be between 0 and 255".to_owned())
         })?;
+        // The official `T32_ReadTrace` takes an `int32_t` start record that is
+        // transmitted as `uint32_t`; accept the full 2^32 wire domain plus the
+        // signed int32 range so negative starts (from-end addressing) work.
         let start_record = args.i64("start_record").unwrap_or(0);
+        if start_record < i32::MIN as i64 || start_record > u32::MAX as i64 {
+            return Err(Error::InvalidArgument(
+                "start_record must fit the signed or unsigned 32-bit record domain".to_owned(),
+            ));
+        }
+        let start_wire = start_record as u32;
         let count = args.i64("count").unwrap_or(16);
         if !(1..=65535).contains(&count) {
             return Err(Error::InvalidArgument(
@@ -125,9 +134,10 @@ pub fn read_trace(context: ToolContext, arguments: Value) -> ToolFuture {
                 "read_trace 'mask' must fit the 32 record field bits".to_owned(),
             ));
         }
+        let mask = mask as u32;
 
         let raw = client
-            .trace_read(tracetype, start_record, count as u16, mask)
+            .trace_read(tracetype, start_wire, count as u16, mask)
             .await?;
         let records: Vec<Value> = decode_trace_records(mask, &raw)
             .iter()

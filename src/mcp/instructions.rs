@@ -25,12 +25,12 @@ Connection
   require a connection, matching the rest of the tool surface.
 
 Target state
-- `get_state` returns a numeric code and its name: 0 = stopped, 1 = running,
-  2 = halted, 3 = background_running. Any other value is returned as
-  `state_<n>`.
-- Read or write memory and registers only while the target is halted. If the
-  state is running, call `break_` before inspecting the target; stepping may
-  change the state, so re-check with `get_state`.
+- `get_state` returns a numeric code and its name: 0 = down, 1 = bootstall
+  (x86 only), 2 = stopped, 3 = running, following the official
+  `T32_GetState` semantics. Any other value is returned as `state_<n>`.
+- Read or write memory and registers only while the target is stopped (state
+  2). If the state is running, call `break_` before inspecting the target;
+  stepping may change the state, so re-check with `get_state`.
 - `run_until` treats a timeout as a successful `reached=false` result, not an
   error.
 

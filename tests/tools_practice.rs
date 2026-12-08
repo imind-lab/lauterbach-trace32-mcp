@@ -247,6 +247,15 @@ fn function_payload(result_type: u32, text: &str) -> Vec<u8> {
     payload
 }
 
+/// Hand-written `0x76` GETMSG response payload: `[message type:u32][text NUL]`.
+fn message_payload(kind: u32, text: &str) -> Vec<u8> {
+    let mut payload = Vec::with_capacity(4 + text.len() + 1);
+    payload.extend_from_slice(&kind.to_le_bytes());
+    payload.extend_from_slice(text.as_bytes());
+    payload.push(0);
+    payload
+}
+
 fn json_output(output: ToolOutput) -> Value {
     match output {
         ToolOutput::Json(value) => value,
@@ -365,19 +374,24 @@ async fn run_practice_script_sends_a_raw_do_command_and_reports_practice_errors(
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn get_practice_macro_evaluates_the_global_value_and_echoes_the_name() {
+async fn get_practice_macro_prints_the_macro_and_reads_the_message() {
     let (listener, port) = bind_tcp().await;
     let server = tokio::spawn(async move {
         let (mut stream, _) = listener.accept().await.unwrap();
         tcp_handshake(&mut stream).await;
 
+        // `PRINT &myMacro` (0x72/0x04), then `T32_GetMessage` (0x76).
         let (_, body) = read_tcp_frame(&mut stream).await;
-        assert_eq!(
-            body,
-            text_request_body(1, 0x05, "PRACTICE.GLOBAL.VALUE(\"myMacro\")")
-        );
+        assert_eq!(body, text_request_body(1, 0x04, "PRINT &myMacro"));
         stream
-            .write_all(&response_frame(1, 0, &function_payload(0, "hello")))
+            .write_all(&response_frame(1, 0, &function_payload(0, "")))
+            .await
+            .unwrap();
+
+        let (_, body) = read_tcp_frame(&mut stream).await;
+        assert_eq!(body, [2, 0x76, 0x00, 2]);
+        stream
+            .write_all(&response_frame(2, 0, &message_payload(0, "myMacro=hello")))
             .await
             .unwrap();
         stream.shutdown().await.ok();
@@ -395,6 +409,53 @@ async fn get_practice_macro_evaluates_the_global_value_and_echoes_the_name() {
         json_output(output),
         json!({"name": "myMacro", "value": "hello"})
     );
+
+    let mut client = disconnect(&context).await;
+    client.disconnect().await.unwrap();
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn get_practice_macro_rejects_an_unrecognized_message_line() {
+    // A message that does not start with `<name>=` cannot be parsed into a
+    // macro value; the tool must fail rather than guess.
+    let (listener, port) = bind_tcp().await;
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        tcp_handshake(&mut stream).await;
+
+        let (_, body) = read_tcp_frame(&mut stream).await;
+        assert_eq!(body, text_request_body(1, 0x04, "PRINT &myMacro"));
+        stream
+            .write_all(&response_frame(1, 0, &function_payload(0, "")))
+            .await
+            .unwrap();
+
+        let (_, body) = read_tcp_frame(&mut stream).await;
+        assert_eq!(body, [2, 0x76, 0x00, 2]);
+        stream
+            .write_all(&response_frame(2, 0, &message_payload(0, "unrelated text")))
+            .await
+            .unwrap();
+        stream.shutdown().await.ok();
+    });
+
+    let context = ToolContext {
+        client: Arc::new(Mutex::new(Some(connect_client(port).await))),
+        config: Arc::new(test_config()),
+        pdf_program: None,
+    };
+    let result = call("get_practice_macro", &context, json!({"name": "myMacro"})).await;
+    match result {
+        Err(Error::InvalidArgument(message)) => {
+            assert!(
+                message.contains("unrecognized macro line"),
+                "unexpected message: {message}"
+            );
+        }
+        Ok(_) => panic!("expected InvalidArgument, got a result"),
+        Err(other) => panic!("expected InvalidArgument, got {other:?}"),
+    }
 
     let mut client = disconnect(&context).await;
     client.disconnect().await.unwrap();

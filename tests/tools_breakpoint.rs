@@ -296,7 +296,7 @@ async fn call(name: &str, context: &ToolContext, arguments: Value) -> Result<Too
 /// size, action 0, enabled, and no core: `TY` is `0x02` and `IM` is `0x04`.
 fn read_hard_breakpoint_block() -> Vec<u8> {
     vec![
-        0x68, 0x68, 0x32, 0x00, // "hh" + offset of the final "XX" (50)
+        0x68, 0x68, 0x34, 0x00, // "hh" + block length including "XX" (52)
         0x41, 0x44, // "AD"
         0x03, 0x00, // A64
         0x00, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // 0x1000
@@ -353,7 +353,7 @@ fn program_auto_breakpoint_block(core: Option<u32>) -> Vec<u8> {
         block.extend_from_slice(&core.to_le_bytes());
     }
     block.extend_from_slice(b"XX");
-    let offset = (block.len() - 2) as u16;
+    let offset = block.len() as u16; // block length including "XX"
     block[2..4].copy_from_slice(&offset.to_le_bytes());
     block
 }

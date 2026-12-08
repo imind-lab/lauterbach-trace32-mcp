@@ -445,3 +445,42 @@ async fn run_lua_script_reports_not_connected_without_a_session() {
         Ok(_) => panic!("must fail without a connection"),
     }
 }
+
+#[tokio::test]
+async fn run_lua_script_status_error_ignores_payload_bytes() {
+    // The official `T32_ExecuteLua` reads only the status byte on failure;
+    // the payload is script output, not error text, so it must not leak
+    // into the error message as garbled detail.
+    let (listener, port) = bind_tcp().await;
+    let server = run_server(listener, move |_| {
+        Some((90, b"\xde\xad\xbe\xef garbage\x00".to_vec()))
+    })
+    .await;
+
+    let context = connected_context(port).await;
+    let result = call(
+        "run_lua_script",
+        &context,
+        json!({"script_path": "demo.lua"}),
+    )
+    .await;
+    match result {
+        Err(error) => {
+            assert_eq!(error.category(), "ApiError");
+            let message = error.to_string();
+            assert!(
+                !message.contains("garbage"),
+                "payload bytes must not become error detail: {message}"
+            );
+            assert!(
+                message.contains("90"),
+                "the status byte must be reported: {message}"
+            );
+        }
+        Ok(_) => panic!("status 90 must fail the call"),
+    }
+
+    let mut client = disconnect(&context).await;
+    client.disconnect().await.unwrap();
+    server.await.unwrap();
+}

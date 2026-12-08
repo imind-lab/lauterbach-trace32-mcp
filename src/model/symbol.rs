@@ -96,11 +96,20 @@ impl Symbol {
 /// Encode the symbol block of a query-by-name request.
 ///
 /// The block is `"NM" + u16 length + name + NUL [+ pad] + "XX"`. The length
-/// includes the NUL and is rounded up to 16-bit alignment. The caller wraps
-/// this block in the `02 74 68` command prefix and the message size.
+/// includes the NUL and is rounded up to 16-bit alignment. Names longer than
+/// 64 bytes are split like the official `streamSymbolParams` encoder: the
+/// first 64 bytes go to `NM` and the remainder to `NE` (byte semantics, as
+/// in the C API). The caller wraps this block in the `02 74 68` command
+/// prefix and the message size.
 pub fn symbol_name_request(name: &str) -> Vec<u8> {
     let mut writer = Writer::new();
-    write_padded_tag(&mut writer, TAG_NM, name);
+    let bytes = name.as_bytes();
+    if bytes.len() > 64 {
+        write_padded_tag_bytes(&mut writer, TAG_NM, &bytes[..64]);
+        write_padded_tag_bytes(&mut writer, TAG_NE, &bytes[64..]);
+    } else {
+        write_padded_tag_bytes(&mut writer, TAG_NM, bytes);
+    }
     writer.u16_le(TAG_XX);
     writer.into_inner()
 }
@@ -128,16 +137,14 @@ pub fn symbol_name_from_response(payload: &[u8]) -> String {
     String::from_utf8_lossy(&payload[..end]).into_owned()
 }
 
-/// Write a padded `u16`-length string tag.
-///
-/// The length field counts the terminating NUL and is padded to 16-bit
-/// alignment; one zero byte follows the NUL when required.
-fn write_padded_tag(writer: &mut Writer, tag: u16, text: &str) {
+/// Write a padded `u16`-length byte-string tag (byte semantics, matching
+/// the official encoder's `strlen`-based lengths).
+fn write_padded_tag_bytes(writer: &mut Writer, tag: u16, text: &[u8]) {
     let unpadded = text.len() + 1;
     let padded = unpadded + (unpadded % 2);
     writer.u16_le(tag);
     writer.u16_le(padded as u16);
-    writer.bytes(text.as_bytes());
+    writer.bytes(text);
     writer.u8(0);
     if padded > unpadded {
         writer.u8(0);

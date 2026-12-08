@@ -52,23 +52,23 @@ fn memory_read_total_is_bounded_at_16_mib() {
 }
 
 #[test]
-fn target_state_uses_the_frozen_labels_and_halt_test() {
+fn target_state_uses_the_official_labels_and_stop_test() {
     let cases = [
-        (0, "stopped", false),
-        (1, "running", false),
-        (2, "halted", true),
-        (3, "background_running", false),
+        (0, "down", false),
+        (1, "bootstall", false),
+        (2, "stopped", true),
+        (3, "running", false),
         (4, "state_4", false),
         (u64::MAX, "state_18446744073709551615", false),
     ];
-    for (value, label, halted) in cases {
+    for (value, label, stopped) in cases {
         let state = TargetState(value);
         assert_eq!(state.0, value);
         assert_eq!(state.as_str(), label, "state {value}");
-        assert_eq!(state.is_halted(), halted, "state {value}");
+        assert_eq!(state.is_stopped(), stopped, "state {value}");
     }
-    assert!(TargetState(2).is_halted());
-    assert!(!TargetState(3).is_halted());
+    assert!(TargetState(2).is_stopped());
+    assert!(!TargetState(3).is_stopped());
 }
 
 #[test]

@@ -256,6 +256,28 @@ async fn stop_practice_script_returns_ok_object() {
     server.await.unwrap();
 }
 
+#[tokio::test]
+async fn stop_practice_script_accepts_status_one_as_success() {
+    // The official `T32_Stop` returns "0 or 1 for ok"; status 1 must not
+    // surface as an API error.
+    let (listener, port) = bind_tcp().await;
+    let server = run_server(listener, |request| {
+        assert_eq!((request.command, request.option), (0x72, 0x00));
+        Some((1, Vec::new()))
+    })
+    .await;
+
+    let context = connected_context(port).await;
+    let output = call("stop_practice_script", &context, json!({}))
+        .await
+        .expect("status 1 must be treated as success");
+    assert_eq!(json_output(output), json!({"ok": true}));
+
+    let mut client = disconnect(&context).await;
+    client.disconnect().await.unwrap();
+    server.await.unwrap();
+}
+
 // ---------------------------------------------------------------------------
 // get_practice_state
 // ---------------------------------------------------------------------------

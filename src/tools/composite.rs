@@ -363,10 +363,10 @@ fn poll_deadline(timeout: Duration) -> Instant {
         .unwrap_or(now)
 }
 
-/// Poll the target state every [`POLL_INTERVAL`] until halted or timed out.
+/// Poll the target state every [`POLL_INTERVAL`] until stopped or timed out.
 ///
 /// A zero timeout skips polling entirely; `true` is returned only when the raw
-/// state code `2` (halted) was observed.
+/// state code `2` (official `stopped`) was observed.
 async fn wait_until_halted(client: &mut RclClient, timeout: Duration) -> bool {
     if timeout.is_zero() {
         return false;

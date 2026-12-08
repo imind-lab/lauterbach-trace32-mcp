@@ -104,16 +104,16 @@ fn memory_request_body(id: u8, command: u8, address: u32, access: u8, size: u16)
     body
 }
 
-/// `0x74/0x84` GetTraceState64 request: `[len=4][74][84][id][tracetype][0]`.
+/// `0x74/0x82` GetTraceState request: `[len=4][74][82][id][tracetype][0]`.
 fn trace_state_request_body(id: u8, tracetype: u8) -> Vec<u8> {
-    vec![4, 0x74, 0x84, id, tracetype, 0]
+    vec![4, 0x74, 0x82, id, tracetype, 0]
 }
 
-/// `0x74/0x85` ReadTrace64 request: `[len=14][74][85][id][tracetype][0]`
-/// followed by `start:i64 LE`, `mask:u64 LE`, `count:u16 LE`.
-fn trace_read_request_body(id: u8, tracetype: u8, start: i64, mask: u64, count: u16) -> Vec<u8> {
-    let mut body = Vec::with_capacity(24);
-    body.extend_from_slice(&[14, 0x74, 0x85, id, tracetype, 0]);
+/// `0x74/0x83` ReadTrace request: `[len=14][74][83][id][tracetype][0]`
+/// followed by `start:u32 LE`, `mask:u32 LE`, `count:u16 LE`.
+fn trace_read_request_body(id: u8, tracetype: u8, start: u32, mask: u32, count: u16) -> Vec<u8> {
+    let mut body = Vec::with_capacity(18);
+    body.extend_from_slice(&[14, 0x74, 0x83, id, tracetype, 0]);
     body.extend_from_slice(&start.to_le_bytes());
     body.extend_from_slice(&mask.to_le_bytes());
     body.extend_from_slice(&count.to_le_bytes());
@@ -149,7 +149,7 @@ fn function_payload(result_type: u32, text: &str) -> Vec<u8> {
 /// A64 address 0x1000, PROGRAM/AUTO, size absent, action 0, enabled.
 fn default_breakpoint_block() -> Vec<u8> {
     vec![
-        0x68, 0x68, 0x32, 0x00, // "hh" + offset of the final "XX" (50)
+        0x68, 0x68, 0x34, 0x00, // "hh" + block length including "XX" (52)
         0x41, 0x44, // "AD"
         0x03, 0x00, // A64
         0x00, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // 0x1000
@@ -415,8 +415,8 @@ async fn target_state_reads_the_first_byte_and_rejects_an_empty_payload() {
     let mut client = connect_client(port).await;
     let state = client.target_state().await.unwrap();
     assert_eq!(state.0, 2);
-    assert_eq!(state.as_str(), "halted");
-    assert!(state.is_halted());
+    assert_eq!(state.as_str(), "stopped");
+    assert!(state.is_stopped());
 
     let error = client.target_state().await.unwrap_err();
     match error {
@@ -1053,14 +1053,14 @@ async fn trace_state_round_trip() {
         assert_eq!(message_type, 0x0010);
         assert_eq!(body, trace_state_request_body(1, 0), "tracetype 0");
 
-        // 28-byte payload: state at [0], size at [4..12], min at [12..20],
-        // max at [20..28] (official INBUFFER[n+4] = payload[n]).
-        let mut payload = Vec::with_capacity(28);
+        // 16-byte payload: state at [0], total/min/max at [4]/[8]/[12] as
+        // u32 (official INBUFFER[n+4] = payload[n]).
+        let mut payload = Vec::with_capacity(16);
         payload.push(2); // state = triggered
         payload.extend_from_slice(&[0, 0, 0]); // reserved padding
-        payload.extend_from_slice(&65536i64.to_le_bytes());
-        payload.extend_from_slice(&(-10i64).to_le_bytes());
-        payload.extend_from_slice(&99i64.to_le_bytes());
+        payload.extend_from_slice(&65536u32.to_le_bytes());
+        payload.extend_from_slice(&10u32.to_le_bytes());
+        payload.extend_from_slice(&99u32.to_le_bytes());
         stream
             .write_all(&response_frame(1, 0, &payload))
             .await
@@ -1070,7 +1070,7 @@ async fn trace_state_round_trip() {
 
     let mut client = connect_client(port).await;
     let (state, size, min, max) = client.trace_state(0).await.unwrap();
-    assert_eq!((state, size, min, max), (2, 65536, -10, 99));
+    assert_eq!((state, size, min, max), (2, 65536, 10, 99));
 
     client.disconnect().await.unwrap();
     server.await.unwrap();
@@ -1088,7 +1088,7 @@ async fn trace_read_sends_chunked_requests() {
         tcp_handshake(&mut stream).await;
 
         let mut remaining = total;
-        let mut start: i64 = 0;
+        let mut start: u32 = 0;
         let mut index = 1u8;
         while remaining > 0 {
             let count = remaining.min(PER_CHUNK);
@@ -1106,7 +1106,7 @@ async fn trace_read_sends_chunked_requests() {
                 .await
                 .unwrap();
             remaining -= count;
-            start += i64::from(count);
+            start += u32::from(count);
             index += 1;
         }
         stream.shutdown().await.ok();

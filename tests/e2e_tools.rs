@@ -209,6 +209,15 @@ fn function_payload(result_type: u32, text: &str) -> Vec<u8> {
     payload
 }
 
+/// Hand-written `0x76` GETMSG response payload: `[message type:u32][text NUL]`.
+fn message_payload(kind: u32, text: &str) -> Vec<u8> {
+    let mut payload = Vec::with_capacity(4 + text.len() + 1);
+    payload.extend_from_slice(&kind.to_le_bytes());
+    payload.extend_from_slice(text.as_bytes());
+    payload.push(0);
+    payload
+}
+
 // ---------------------------------------------------------------------------
 // Harness
 // ---------------------------------------------------------------------------
@@ -478,9 +487,8 @@ async fn run_practice_script_reports_completion() {
 #[tokio::test]
 async fn get_and_set_practice_macro_round_trip() {
     let (client, server, _connected) = setup(|request| match (request.command, request.option) {
-        (0x72, 0x05) if request.text == r#"PRACTICE.GLOBAL.VALUE("g_cnt")"# => {
-            (0, function_payload(0, "7"))
-        }
+        (0x72, 0x04) if request.text == "PRINT &g_cnt" => (0, Vec::new()),
+        (0x76, 0x00) => (0, message_payload(0, "g_cnt=7")),
         (0x72, 0x04) if request.text == "GLOBAL &g_cnt" || request.text == r#"&g_cnt="v""# => {
             (0, Vec::new())
         }
@@ -1393,7 +1401,7 @@ async fn get_state_returns_state_code_and_frozen_label() {
     .await;
 
     let value = call(&client, "get_state", json!({})).await;
-    assert_eq!(value, json!({"state": 2, "state_name": "halted"}));
+    assert_eq!(value, json!({"state": 2, "state_name": "stopped"}));
 
     client.cancel().await.expect("cancel client");
     server.await.unwrap();
@@ -1471,7 +1479,7 @@ async fn get_context_returns_state_location_fields() {
             "source_line": 42,
             "sp": null,
             "state": 2,
-            "state_name": "halted",
+            "state_name": "stopped",
         })
     );
 
@@ -2210,11 +2218,11 @@ fn a64_block(access: &str, value: u64) -> Vec<u8> {
 #[tokio::test]
 async fn get_trace_state_through_mcp() {
     let (client, server, _connected) = setup(|request| match (request.command, request.option) {
-        (0x74, 0x84) => {
+        (0x74, 0x82) => {
             let mut payload = vec![2, 0, 0, 0]; // state = 2 (triggered)
-            payload.extend_from_slice(&65536i64.to_le_bytes());
-            payload.extend_from_slice(&(-10i64).to_le_bytes());
-            payload.extend_from_slice(&99i64.to_le_bytes());
+            payload.extend_from_slice(&65536u32.to_le_bytes());
+            payload.extend_from_slice(&10u32.to_le_bytes());
+            payload.extend_from_slice(&99u32.to_le_bytes());
             (0, payload)
         }
         _ => (90, b"unexpected request".to_vec()),
@@ -2225,7 +2233,7 @@ async fn get_trace_state_through_mcp() {
     assert_eq!(
         value,
         json!({"tracetype": 0, "state": 2, "state_name": "triggered",
-               "size": 65536, "record_min": -10, "record_max": 99})
+               "size": 65536, "record_min": 10, "record_max": 99})
     );
 
     client.cancel().await.expect("cancel client");
@@ -2246,7 +2254,7 @@ async fn read_trace_through_mcp() {
 
     let (client, server, _connected) =
         setup(move |request| match (request.command, request.option) {
-            (0x74, 0x85) => (0, records.clone()),
+            (0x74, 0x83) => (0, records.clone()),
             _ => (90, b"unexpected request".to_vec()),
         })
         .await;
@@ -2394,7 +2402,7 @@ fn trace_chunk_payload(records: usize, status: u32) -> Vec<u8> {
 #[tokio::test]
 async fn get_trace_state_short_response_is_api_error() {
     let (client, server, _connected) = setup(|request| match (request.command, request.option) {
-        (0x74, 0x84) => (0, vec![2]), // one byte, not the required 28
+        (0x74, 0x82) => (0, vec![2]), // one byte, not the required 16
         _ => (90, b"unexpected request".to_vec()),
     })
     .await;
@@ -2478,21 +2486,21 @@ async fn read_trace_chunks_large_counts_across_requests() {
     let requests = Arc::new(AtomicUsize::new(0));
     let seen = Arc::clone(&requests);
     let (client, server, _connected) = setup(move |request| {
-        assert_eq!((request.command, request.option), (0x74, 0x85));
+        assert_eq!((request.command, request.option), (0x74, 0x83));
         let index = seen.fetch_add(1, Ordering::SeqCst);
-        // Payload after the [len][74][85][id] header: tracetype, 0,
-        // start i64, mask u64, count u16.
+        // Payload after the [len][74][83][id] header: tracetype, 0,
+        // start u32, mask u32, count u16.
         assert_eq!(request.body[4], 0, "tracetype must pass through");
-        let start = i64::from_le_bytes(request.body[6..14].try_into().unwrap());
-        let count = u16::from_le_bytes(request.body[22..24].try_into().unwrap());
+        let start = u32::from_le_bytes(request.body[6..10].try_into().unwrap());
+        let count = u16::from_le_bytes(request.body[14..16].try_into().unwrap());
         match index {
             0 => {
-                assert_eq!(start, -10, "start_record must pass through");
+                assert_eq!(start, (-10i32) as u32, "start_record must pass through");
                 assert_eq!(count, 32, "first chunk fits the 2048-byte budget");
                 (0, trace_chunk_payload(32, 0x11))
             }
             1 => {
-                assert_eq!(start, 22, "next chunk resumes at start + 32");
+                assert_eq!(start, 22, "next chunk resumes after wrapped start + 32");
                 assert_eq!(count, 8, "last chunk carries the remainder");
                 (0, trace_chunk_payload(8, 0x22))
             }

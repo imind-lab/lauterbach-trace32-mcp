@@ -12,7 +12,7 @@ pub fn tools() -> Vec<Tool> {
     vec![
         tool(
             "get_trace_state",
-            "Report the trace buffer state of a trace type: state code and name, buffer capacity in records, and the stored record number range, with negative numbers allowed.",
+            "Report the trace buffer state of a trace type: state code and name, buffer capacity in records, and the stored record number range.",
             json!({
                 "tracetype": {"type": "integer", "default": 0}
             }),

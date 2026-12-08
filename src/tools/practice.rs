@@ -11,10 +11,13 @@
 //! system registers are read through the SPR access class. A failed fallback
 //! returns the original error.
 //!
-//! Global macros are read through `PRACTICE.GLOBAL.VALUE("<name>")` and
-//! written with `GLOBAL &<name>` (an existing macro makes that declaration
-//! fail, which is ignored) followed by `&<name>="<value>"` with every double
-//! quote doubled, mirroring the official `STRing.ESCapeQuotes` semantics.
+//! Global macros are read with the documented `PRINT &<name>` mechanism:
+//! PRACTICE renders `<name>=<value>` into the message area and
+//! `T32_GetMessage` (`0x76`) returns and clears that line — there is no
+//! official `PRACTICE.GLOBAL.VALUE` command. Macros are written with
+//! `GLOBAL &<name>` (an existing macro makes that declaration fail, which
+//! is ignored) followed by `&<name>="<value>"` with every double quote
+//! doubled, mirroring the official `STRing.ESCapeQuotes` semantics.
 
 use std::time::Duration;
 
@@ -76,6 +79,17 @@ pub fn register_name(expression: &str) -> Option<String> {
         return None;
     }
     Some(compact[9..compact.len() - 1].to_owned())
+}
+
+/// Extract a global macro's value from the `PRINT &name` message line.
+///
+/// PRACTICE renders `PRINT &<name>` as `<name>=<value>` in the message area;
+/// the value is everything after the first `name=` prefix, trimmed.
+pub fn macro_value(print_line: &str, name: &str) -> Option<String> {
+    let line = print_line.trim();
+    let prefix = format!("{name}=");
+    line.strip_prefix(&prefix)
+        .map(|value| value.trim().to_owned())
 }
 
 /// The frozen `evaluate_function` `FP` alias note.
@@ -199,8 +213,17 @@ pub fn get_practice_macro(context: ToolContext, arguments: Value) -> ToolFuture 
 
         let args = Args::new(arguments);
         let name = args.required_s("get_practice_macro", "name")?;
-        let expression = format!("PRACTICE.GLOBAL.VALUE(\"{name}\")");
-        let value = client.evaluate_practice(&expression).await?;
+        // There is no official command to read a macro value; the documented
+        // mechanism is `PRINT &<name>` (renders "name=value" into the
+        // message area) followed by `T32_GetMessage`, which returns and
+        // clears the last message line.
+        client.execute_practice(&format!("PRINT &{name}")).await?;
+        let line = client.last_message().await?;
+        let Some(value) = macro_value(&line, &name) else {
+            return Err(Error::InvalidArgument(format!(
+                "PRACTICE answered with an unrecognized macro line for {name}: {line:?}"
+            )));
+        };
         Ok(ToolOutput::Json(json!({"name": name, "value": value})))
     })
 }

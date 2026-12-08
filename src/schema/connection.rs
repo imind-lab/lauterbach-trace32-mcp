@@ -39,7 +39,7 @@ pub fn tools() -> Vec<Tool> {
         ),
         tool(
             "get_state",
-            "Read the target execution state and return the numeric state code plus its state_name (stopped, running, halted or background_running).",
+            "Read the target execution state and return the numeric state code plus its state_name (down, bootstall, stopped or running).",
             json!({}),
             &[],
         ),

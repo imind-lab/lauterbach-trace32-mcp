@@ -150,7 +150,7 @@ async fn initialize_advertises_guidance_for_using_the_server() {
     let instructions = info.instructions.as_deref().expect("instructions");
 
     // Target-state table.
-    for state in ["stopped", "running", "halted", "background_running"] {
+    for state in ["down", "bootstall", "stopped", "running"] {
         assert!(instructions.contains(state), "missing state {state}");
     }
     // Address access classes.

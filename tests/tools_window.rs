@@ -275,6 +275,38 @@ async fn get_window_content_returns_text_and_truncation() {
 }
 
 #[tokio::test]
+async fn get_window_content_clamps_a_reply_count_at_requested_minus_one() {
+    // The official client clamps the server's reported count at
+    // `requested - 1` when it is `>= requested`; mirror that defense so an
+    // oversized reply cannot overflow the reported bytes_read.
+    let (listener, port) = bind_tcp().await;
+    let server = run_server(listener, |_| {
+        // Server reports 4096 bytes (== requested) but supplies all of them.
+        let mut payload = (4096u32).to_le_bytes().to_vec();
+        payload.extend_from_slice(&vec![0x61; 4096]);
+        Some((0, payload))
+    })
+    .await;
+
+    let context = connected_context(port).await;
+    let output = call(
+        "get_window_content",
+        &context,
+        json!({"command": "List", "requested": 4096}),
+    )
+    .await
+    .expect("clamped window read must succeed");
+    let value = json_output(output);
+    assert_eq!(value["bytes_read"], json!(4095), "clamped to requested - 1");
+    assert_eq!(value["truncated"], json!(true));
+    assert_eq!(value["text"].as_str().unwrap().len(), 4095);
+
+    let mut client = disconnect(&context).await;
+    client.disconnect().await.unwrap();
+    server.await.unwrap();
+}
+
+#[tokio::test]
 async fn get_window_content_empty_reply_is_not_truncated() {
     // requested=1 must not report truncation for a genuinely empty window:
     // the truncation flag requires at least one byte read.
