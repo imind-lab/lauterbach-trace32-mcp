@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! PDF text extraction with a checksum-validated on-disk cache.
+//! PDF text extraction with a checksum-addressed on-disk cache.
 //!
-//! The cache stores `<root>/<stem>.txt` next to `<root>/<stem>.md5`, where the
-//! checksum is the MD5 of the PDF file. A cached text is reused only when the
-//! stored checksum matches the current PDF; otherwise the PDF is extracted
-//! again. Both files are replaced atomically through a temporary file in the
-//! same directory.
+//! The cache stores one file per PDF version, `<root>/<stem>.<md5>.txt`,
+//! where the checksum is the MD5 of the PDF file. A cached text is reused
+//! when that exact file exists; otherwise the PDF is extracted again. Each
+//! entry is replaced atomically through a temporary file in the same
+//! directory, and the checksum in the file name makes concurrent extractions
+//! of different versions of the same document write different files.
 //!
 //! `pdftotext` runs as a child process under a deadline. A missing executable
 //! yields [`Error::Unsupported`], a deadline breach yields [`Error::Timeout`],
@@ -68,7 +69,7 @@ impl PdfCache {
         self
     }
 
-    /// Extracting text from `pdf`, reusing a checksum-valid cache hit.
+    /// Extracting text from `pdf`, reusing a checksum-addressed cache hit.
     pub fn extract(&self, pdf: &Path) -> Result<String> {
         validate_pdf(pdf)?;
 
@@ -86,30 +87,34 @@ impl PdfCache {
                 pdf.display()
             ))
         })?;
-        let text_path = self.cache_path(stem, "txt");
-        let checksum_path = self.cache_path(stem, "md5");
 
-        if let Some(text) = cached_text(&text_path, &checksum_path, &checksum) {
+        if let Some(text) = cached_text(&self.root, stem, &checksum) {
             return Ok(text);
         }
 
         let output = run_pdftotext(&self.program, pdf, self.timeout)?;
         let text = String::from_utf8_lossy(&output).into_owned();
 
-        // Write the text first and the checksum last. An interrupted write
-        // therefore leaves a stale/missing checksum and triggers extraction
-        // on the next call instead of serving a partial cache entry.
-        write_atomic(&text_path, text.as_bytes())?;
-        write_atomic(&checksum_path, checksum.as_bytes())?;
+        // Cache entries are addressed by the source PDF's checksum (one atomic
+        // rename per entry), so two concurrent extractions of different
+        // versions of the same document write different files and can never
+        // tear an entry or serve one version's text under another's checksum.
+        write_atomic(&self.cache_path(stem, &checksum), text.as_bytes())?;
         Ok(text)
     }
 
-    fn cache_path(&self, stem: &std::ffi::OsStr, extension: &str) -> PathBuf {
-        let mut name = OsString::from(stem);
-        name.push(".");
-        name.push(extension);
-        self.root.join(name)
+    fn cache_path(&self, stem: &std::ffi::OsStr, checksum: &str) -> PathBuf {
+        content_path(&self.root, stem, checksum)
     }
+}
+
+/// The content-addressed cache file for one PDF version.
+fn content_path(root: &Path, stem: &std::ffi::OsStr, checksum: &str) -> PathBuf {
+    let mut name = OsString::from(stem);
+    name.push(".");
+    name.push(checksum);
+    name.push(".txt");
+    root.join(name)
 }
 
 fn validate_pdf(pdf: &Path) -> Result<()> {
@@ -140,16 +145,13 @@ fn validate_pdf(pdf: &Path) -> Result<()> {
     Ok(())
 }
 
-fn cached_text(text_path: &Path, checksum_path: &Path, checksum: &str) -> Option<String> {
-    let stored = fs::read_to_string(checksum_path).ok()?;
-    if !stored.trim().eq_ignore_ascii_case(checksum) {
-        return None;
-    }
-    let metadata = fs::metadata(text_path).ok()?;
+fn cached_text(root: &Path, stem: &std::ffi::OsStr, checksum: &str) -> Option<String> {
+    let path = content_path(root, stem, checksum);
+    let metadata = fs::metadata(&path).ok()?;
     if !metadata.is_file() {
         return None;
     }
-    let bytes = fs::read(text_path).ok()?;
+    let bytes = fs::read(path).ok()?;
     Some(String::from_utf8_lossy(&bytes).into_owned())
 }
 
