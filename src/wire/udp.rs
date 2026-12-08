@@ -364,10 +364,20 @@ pub enum Reassembly {
 
 /// Sequence-number-driven reassembler for server data fragments.
 ///
-/// The reassembler only advances on accepted fragments. A duplicate of the
-/// first fragment of the last completed message is reported as
+/// The reassembler advances on accepted fragments. A duplicate of the first
+/// fragment of the last completed message is reported as
 /// [`Reassembly::Duplicate`] so the transport can retransmit its previous
 /// message, mirroring the official "message-level" retry mechanism.
+///
+/// Lost fragments are handled with forward progress (unlike the official
+/// driver, which waits forever for the missing sequence): when a fragment
+/// arrives out of sequence the partial assembly is unrecoverable and is
+/// discarded. Only a fragment that can begin a new message is then accepted;
+/// a late fragment of the interrupted message (the one the assembly was
+/// still expecting) is dropped. The transport additionally calls
+/// [`Reassembler::reset`] when its receive deadline expires, so a session
+/// always recovers by the next complete message even if one datagram was
+/// lost. A lost fragment therefore costs only the current call.
 #[derive(Debug, Clone)]
 pub struct Reassembler {
     expected_seq: u16,
@@ -375,6 +385,10 @@ pub struct Reassembler {
     active: bool,
     buffer: Vec<u8>,
     last_message_start: Option<u16>,
+    /// The sequence the interrupted message still expected when the last gap
+    /// was detected. A fragment with this sequence arriving afterwards is a
+    /// late piece of the interrupted message and is dropped.
+    interrupted_expected: Option<u16>,
 }
 
 impl Reassembler {
@@ -386,6 +400,7 @@ impl Reassembler {
             active: false,
             buffer: Vec::new(),
             last_message_start: None,
+            interrupted_expected: None,
         }
     }
 
@@ -394,13 +409,44 @@ impl Reassembler {
         self.expected_seq
     }
 
+    /// Drops any partial assembly without moving the expected sequence.
+    ///
+    /// Called when a receive deadline expires so the next call starts with a
+    /// clean state; the next gap then resynchronises the expectation.
+    pub fn reset(&mut self) {
+        self.active = false;
+        self.buffer.clear();
+        self.interrupted_expected = None;
+    }
+
     /// Offers one data fragment to the reassembler.
     pub fn accept(&mut self, seq: u16, flags: u8, payload: &[u8]) -> Result<Reassembly, UdpError> {
         if self.last_message_start == Some(seq) {
             return Ok(Reassembly::Duplicate);
         }
         if seq != self.expected_seq {
-            return Ok(Reassembly::Stale);
+            // A lost fragment has desynchronised the message being
+            // assembled: its remaining fragments can never complete it, so
+            // the partial assembly is discarded (forward progress). The
+            // first gap remembers what the interrupted message was still
+            // expecting, so its late fragments are recognised and dropped
+            // instead of corrupting the next message.
+            let interrupted = match self.interrupted_expected {
+                Some(interrupted) => interrupted,
+                None => {
+                    self.interrupted_expected = Some(self.expected_seq);
+                    self.expected_seq
+                }
+            };
+            self.active = false;
+            self.buffer.clear();
+            if seq == interrupted {
+                // A late fragment of the interrupted message.
+                return Ok(Reassembly::Stale);
+            }
+            // The fragment begins a new message: jump the expectation
+            // forward and accept it as the new start.
+            self.expected_seq = seq;
         }
 
         if !self.active {
@@ -420,6 +466,9 @@ impl Reassembler {
 
         if flags == 0 {
             self.active = false;
+            // A new message completed: the interrupted one is definitively
+            // dead, so the late-fragment window closes.
+            self.interrupted_expected = None;
             self.last_message_start = Some(self.message_start);
             Ok(Reassembly::Complete(std::mem::take(&mut self.buffer)))
         } else {

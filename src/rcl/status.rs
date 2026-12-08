@@ -5,7 +5,7 @@
 //! [`TargetState`] wraps the first payload byte of `T32_GetState`
 //! (`0x74/0x10`). Its text labels are frozen by `docs/tool-spec.md`: `0` is
 //! `stopped`, `1` is `running`, `2` is `halted`, and `3` is
-//! `background_running`; any other value is `unknown`.
+//! `background_running`; any other value is `state_<n>`.
 //!
 //! [`status_error`] turns a nonzero-status [`Response`] into a typed
 //! [`Error`] using [`Error::from_status`] for operations whose error payload is
@@ -25,13 +25,16 @@ pub struct TargetState(pub u64);
 
 impl TargetState {
     /// The frozen `state_name` label for this value.
-    pub fn as_str(&self) -> &'static str {
+    ///
+    /// Codes 0-3 are the documented states; every other value is `state_<n>`,
+    /// matching the labels the tools emit (docs/tool-spec.md).
+    pub fn as_str(&self) -> String {
         match self.0 {
-            0 => "stopped",
-            1 => "running",
-            2 => "halted",
-            3 => "background_running",
-            _ => "unknown",
+            0 => "stopped".to_owned(),
+            1 => "running".to_owned(),
+            2 => "halted".to_owned(),
+            3 => "background_running".to_owned(),
+            other => format!("state_{other}"),
         }
     }
 

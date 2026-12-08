@@ -25,7 +25,7 @@
 use std::time::Duration;
 
 use serde_json::Value;
-use tokio::time::timeout_at;
+use tokio::time::{Instant, timeout_at};
 
 use crate::config::Protocol;
 use crate::error::{ApiFamily, Error, Result};
@@ -40,6 +40,16 @@ use crate::wire::{Reader, Request, RequestFormat, Response, Writer};
 
 /// Official `MAXPACKETSIZE`: the largest memory transfer per request.
 pub const MAX_PACKET_SIZE: u32 = 2048;
+
+/// Largest total `read_memory` accepted in one call (`16 MiB`); larger
+/// requests are rejected before a single byte is sent, since they would
+/// otherwise chunk into tens of thousands of round trips.
+pub const MAX_MEMORY_READ_TOTAL: u32 = 16 * 1024 * 1024;
+
+/// Send grace period for a zero-timeout (fire-and-forget) request: the
+/// command is still transmitted under this short deadline, only the
+/// response wait is skipped.
+const FIRE_AND_FORGET_SEND_GRACE: Duration = Duration::from_secs(2);
 
 /// `RAPI_CMD_DEVICE_SPECIFIC`.
 const COMMAND_DEVICE: u8 = 0x74;
@@ -221,8 +231,10 @@ impl RclClient {
     /// Executes one PRACTICE command under an explicit timeout.
     ///
     /// `None` means "no deadline" (a far-future deadline, so the transport
-    /// signatures stay unchanged); `Some(Duration::ZERO)` expires immediately.
-    /// Status errors use the `Command` family.
+    /// signatures stay unchanged). `Some(Duration::ZERO)` is fire-and-forget:
+    /// the command is still transmitted under a short send grace period, but
+    /// no response is waited for or required (tool-spec `run_practice_script`
+    /// `≤0 → 0 超时，不等待完成`). Status errors use the `Command` family.
     pub async fn execute_with_timeout(
         &mut self,
         cmd: &str,
@@ -300,12 +312,19 @@ impl RclClient {
     ///
     /// The access class maps `None`/`D` to the data class (`0`) and `P` to the
     /// program class (`1`); every other class is an invalid argument. A zero
-    /// length returns an empty vector without sending a request. A response
-    /// shorter than the requested chunk is returned as received and ends the
-    /// read; extra response bytes beyond the chunk are ignored.
+    /// length returns an empty vector without sending a request; a length
+    /// above [`MAX_MEMORY_READ_TOTAL`] is rejected before anything is sent
+    /// (it would otherwise chunk into tens of thousands of round trips). A
+    /// response shorter than the requested chunk is returned as received and
+    /// ends the read; extra response bytes beyond the chunk are ignored.
     pub async fn read_memory(&mut self, addr: &Address, len: u32) -> Result<Vec<u8>> {
         if len == 0 {
             return Ok(Vec::new());
+        }
+        if len > MAX_MEMORY_READ_TOTAL {
+            return Err(Error::InvalidArgument(format!(
+                "read_memory 'length' above {MAX_MEMORY_READ_TOTAL} bytes is not supported"
+            )));
         }
         let access = memory_access(addr)?;
         let mut address_value = addr.value;
@@ -554,7 +573,9 @@ impl RclClient {
         } else {
             0
         };
-        let text_bytes = &response.payload[4..];
+        // A payload shorter than the count field has no text bytes at all;
+        // slicing unconditionally at offset 4 would panic.
+        let text_bytes = response.payload.get(4..).unwrap_or(&[]);
         let end = (actual as usize).min(text_bytes.len());
         Ok(String::from_utf8_lossy(&text_bytes[..end]).into_owned())
     }
@@ -943,6 +964,12 @@ impl RclClient {
     /// `None` uses a far-future deadline instead of changing the transport
     /// signatures; unrepresentable spans (for example `Duration::MAX`) saturate
     /// to the same far-future deadline rather than panicking.
+    ///
+    /// `Some(Duration::ZERO)` is fire-and-forget (tool-spec
+    /// `run_practice_script`): the request is transmitted under a short send
+    /// grace period and a synthesized success response is returned without
+    /// waiting for the real one. The unread response is drained as a stale id
+    /// by the next operation.
     async fn transact_with_timeout(
         &mut self,
         command: u8,
@@ -959,17 +986,37 @@ impl RclClient {
             id,
             payload,
         };
-        let deadline = deadline_after(timeout);
+        let fire_and_forget = timeout == Some(Duration::ZERO);
+        let deadline = if fire_and_forget {
+            // A zero deadline must still transmit the command; only the
+            // response wait is skipped.
+            Instant::now() + FIRE_AND_FORGET_SEND_GRACE
+        } else {
+            deadline_after(timeout)
+        };
 
         let sent = timeout_at(deadline, self.transport.send_request_as(&request, format)).await;
         match sent {
             Err(_) => {
-                return Err(Error::Timeout(format!(
-                    "sending RCL message id {id} timed out"
-                )));
+                // A send cut short by the deadline may have left a partial
+                // TCP frame (or a partial UDP message) on the wire, so the
+                // stream can no longer be trusted. Closing it lets the
+                // client reconnect instead of mistaking the stream for a
+                // healthy one.
+                self.transport.close().await;
+                return Err(send_phase_timeout_error(id));
             }
             Ok(Err(error)) => return Err(error),
             Ok(Ok(())) => {}
+        }
+        if fire_and_forget {
+            // No response is waited for or required; the real response (if
+            // any) is discarded by its id on the next operation.
+            return Ok(Response {
+                status: 0,
+                id,
+                payload: Vec::new(),
+            });
         }
         self.transport.recv_response(id, deadline).await
     }
@@ -1267,5 +1314,31 @@ fn decode_message(payload: &[u8]) -> RemoteMessage {
     RemoteMessage {
         kind,
         text: String::from_utf8_lossy(&text[..end]).into_owned(),
+    }
+}
+
+/// The error returned when the send phase of an operation exceeds its
+/// deadline.
+///
+/// The interrupted write may have left a partial frame on the wire, so the
+/// transport is closed alongside this error; the message names the reset so
+/// the caller never mistakes the stream for a healthy one.
+fn send_phase_timeout_error(id: u8) -> Error {
+    Error::Timeout(format!(
+        "sending RCL message id {id} timed out; the connection was reset"
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::send_phase_timeout_error;
+
+    #[test]
+    fn send_phase_timeout_error_names_the_id_and_the_reset() {
+        let error = send_phase_timeout_error(7);
+        let text = error.to_string();
+        assert!(text.contains("message id 7"), "{text}");
+        assert!(text.contains("connection was reset"), "{text}");
+        assert_eq!(error.category(), "TimeoutError");
     }
 }

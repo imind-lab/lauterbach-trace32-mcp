@@ -29,8 +29,10 @@ use tokio::time::{Instant, timeout_at};
 use crate::config::Protocol;
 use crate::error::{Error, Result};
 use crate::rcl::deadline_after;
-use crate::wire::udp::{self, Reassembler, Reassembly};
-use crate::wire::{Frame, FrameBody, FrameDecoder, FrameError, Request, RequestFormat, Response};
+use crate::wire::udp::{self, Reassembler, Reassembly, UdpError};
+use crate::wire::{
+    Frame, FrameBody, FrameDecoder, FrameError, MAX_FRAME_BODY, Request, RequestFormat, Response,
+};
 
 /// TCP client-info frame type (`T32_NETTCP_CLIENT_INFO`).
 const TCP_CLIENT_INFO: u32 = 0x0001;
@@ -122,6 +124,10 @@ impl Transport {
     /// [`RequestFormat::CompactLen`] carries a command-specific length byte;
     /// both transports encode the request exactly as given and pad the total
     /// message to an even length without touching that byte.
+    ///
+    /// A request too large for one Remote API frame is a local argument
+    /// error; it is rejected here, before any socket work, so the transport
+    /// stays usable for the next call.
     pub async fn send_request_as(
         &mut self,
         request: &Request,
@@ -129,6 +135,18 @@ impl Transport {
     ) -> Result<()> {
         if self.closed {
             return Err(Error::Connection("transport is closed".to_owned()));
+        }
+        // The encoded request defines both the TCP frame body and the UDP
+        // message size, so one bound covers both transports. Encoding once
+        // here to measure is cheap; the transport re-encodes below.
+        let encoded_len = request
+            .encode(format)
+            .map_err(|error| Error::InvalidArgument(format!("cannot encode RCL request: {error}")))?
+            .len();
+        if encoded_len > MAX_FRAME_BODY {
+            return Err(Error::InvalidArgument(format!(
+                "request too large for the Remote API frame ({encoded_len} bytes, maximum {MAX_FRAME_BODY}); keep commands under 16000 bytes"
+            )));
         }
         let result = match &mut self.inner {
             Inner::Tcp(tcp) => tcp.send_request(request, format).await,
@@ -247,7 +265,14 @@ impl TcpTransport {
             data: encoded,
         }
         .encode()
-        .map_err(|error| Error::Connection(format!("cannot encode TCP frame: {error}")))?;
+        .map_err(|error| match error {
+            // A local size violation is an invalid argument, never a
+            // connection failure: the transport must survive it.
+            FrameError::BodyTooLarge { length, max } => Error::InvalidArgument(format!(
+                "request too large for the Remote API frame ({length} bytes, maximum {max}); keep commands under 16000 bytes"
+            )),
+            other => Error::Connection(format!("cannot encode TCP frame: {other}")),
+        })?;
 
         self.stream
             .write_all(&wire)
@@ -487,6 +512,10 @@ impl UdpTransport {
             // continuously (notifications, stale fragments, or a flood of
             // mismatched responses).
             if Instant::now() >= deadline {
+                // An unfinished message costs only this call: reset the
+                // assembly state so the next call starts clean instead of
+                // inheriting a partial buffer and a stale expectation.
+                self.receive.reset();
                 return Err(Error::Timeout(format!(
                     "no UDP response for message id {id} before the deadline"
                 )));
@@ -495,6 +524,7 @@ impl UdpTransport {
             let length = timeout_at(deadline, self.socket.recv(&mut buffer))
                 .await
                 .map_err(|_| {
+                    self.receive.reset();
                     Error::Timeout(format!(
                         "no UDP response for message id {id} before the deadline"
                     ))
@@ -543,12 +573,25 @@ impl UdpTransport {
                         // unverified: protocol-spec §4.3/§4.8.
                         self.send_handshake_seven().await?;
                     }
-                    let rcl = udp::split_response(&message).map_err(|error| {
-                        Error::Connection(format!("invalid UDP response: {error}"))
-                    })?;
-                    let response = Response::decode(rcl).map_err(|error| {
-                        Error::Connection(format!("malformed RCL response: {error}"))
-                    })?;
+                    // The 3-byte adaptation prefix on the wire is
+                    // unverified (protocol-spec §4.2/§4.8): prefer the
+                    // stripped form and fall back to the raw datagram when
+                    // that does not decode.
+                    let response = match udp::split_response(&message)
+                        .ok()
+                        .and_then(|stripped| Response::decode(stripped).ok())
+                    {
+                        Some(response) => response,
+                        None => match Response::decode(&message) {
+                            Ok(response) => response,
+                            // Reassembly artifacts — tail fragments of a
+                            // message interrupted by a lost datagram — may
+                            // not decode as a response at all. A lost
+                            // datagram must cost the current call, never
+                            // the session.
+                            Err(_) => continue,
+                        },
+                    };
                     if response.status == KEEPALIVE_STATUS || response.id != id {
                         continue;
                     }
@@ -629,11 +672,18 @@ async fn udp_connect(
                 )));
             }
             Ok(Ok(length)) => {
-                return udp::parse_connect_ack(&buffer[..length]).map_err(|error| {
-                    Error::Connection(format!(
-                        "invalid UDP connect acknowledgement from {remote}: {error}"
-                    ))
-                });
+                return match udp::parse_connect_ack(&buffer[..length]) {
+                    Ok(ack) => Ok(ack),
+                    Err(UdpError::Refused { value }) => Err(Error::Connection(format!(
+                        "TRACE32 refused the UDP connection (reply type 0x{value:02x})"
+                    ))),
+                    // A stray datagram in the connect window (an old sync
+                    // packet, a notification, or noise) is skipped: the
+                    // acknowledgement may arrive with the next attempt,
+                    // exactly as `udp_sync` tolerates non-ACK datagrams.
+                    // Only the bounded retry loop gives up in the end.
+                    Err(_) => continue,
+                };
             }
         }
     }
