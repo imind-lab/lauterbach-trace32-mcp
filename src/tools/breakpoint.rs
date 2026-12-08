@@ -90,6 +90,11 @@ pub fn set_breakpoint(context: ToolContext, arguments: Value) -> ToolFuture {
         let impl_text = args.s("impl").unwrap_or_else(|| "AUTO".to_owned());
         let imp = BreakpointImpl::parse(&impl_text)?;
 
+        // The symbol lookups use the parsed address value (`D:0x{value:x}`),
+        // not the raw input text: an input that already carries an access
+        // class (e.g. `D:0x5f180`) must not produce the invalid expression
+        // `sYmbol.FUNCTION(D:D:0x5f180)`.
+        let address_value = address.value;
         let breakpoint = Breakpoint {
             address,
             kind,
@@ -97,16 +102,33 @@ pub fn set_breakpoint(context: ToolContext, arguments: Value) -> ToolFuture {
             size: args.u64("size"),
             action: 0,
             enabled: args.b("enabled").unwrap_or(true),
-            core: args.i64("core").map(|value| value as u32),
+            core: resolve_set_breakpoint_core(args.i64("core"))?,
         };
         client.set_breakpoint(&breakpoint).await?;
 
-        let location = symbol_location(client, &format!("D:{address_text}")).await;
+        let location = symbol_location(client, &format!("D:0x{address_value:x}")).await;
         let mut output = set_breakpoint_result(&address_text, &breakpoint, &type_text, &impl_text);
         if let Value::Object(map) = &mut output {
             location.insert_into(map);
         }
         Ok(ToolOutput::Json(output))
+    })
+}
+
+/// Resolve the `set_breakpoint` `core` argument for the `CO` tag.
+///
+/// Negative values mean "no explicit core" (never sent), mirroring the
+/// register tools' convention; values above `u32::MAX` are an argument error
+/// rather than a silent `as` truncation.
+fn resolve_set_breakpoint_core(value: Option<i64>) -> Result<Option<u32>, Error> {
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    if value < 0 {
+        return Ok(None);
+    }
+    u32::try_from(value).map(Some).map_err(|_| {
+        Error::InvalidArgument("set_breakpoint requires 'core' between 0 and 4294967295".to_owned())
     })
 }
 

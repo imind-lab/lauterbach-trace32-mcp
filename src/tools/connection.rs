@@ -9,6 +9,7 @@
 //! other handler checks the shared slot first and reports
 //! [`Error::NotConnected`] before looking at its arguments.
 
+use std::str::FromStr;
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -58,11 +59,7 @@ pub fn resolve_connect_args(args: &Args, config: &Config) -> ConnectTarget {
         .unwrap_or(config.port);
     let protocol = args
         .s("protocol")
-        .and_then(|raw| match raw.to_ascii_uppercase().as_str() {
-            "TCP" => Some(Protocol::Tcp),
-            "UDP" => Some(Protocol::Udp),
-            _ => None,
-        })
+        .and_then(|raw| Protocol::from_str(&raw).ok())
         .unwrap_or(config.protocol);
 
     let timeout = match args.f64("timeout") {
@@ -114,14 +111,19 @@ pub fn connect(context: ToolContext, arguments: Value) -> ToolFuture {
         let connected =
             RclClient::connect(&target.host, target.port, target.protocol, target.timeout).await?;
 
-        let previous = {
+        // Replace the slot while still holding the lock, and close the old
+        // session inside it: `old.disconnect()` only shuts the transport
+        // down (it never re-enters the slot), and holding the lock across the
+        // close keeps a concurrent `disconnect` from taking and closing the
+        // new session while this call still reports success.
+        {
             let mut slot = context.client.lock().await;
-            slot.replace(connected)
-        };
-        if let Some(mut old) = previous {
-            // Replacing a session must succeed even if closing the old one
-            // reports a transport error.
-            let _ = old.disconnect().await;
+            let previous = slot.replace(connected);
+            if let Some(mut old) = previous {
+                // Replacing a session must succeed even if closing the old one
+                // reports a transport error.
+                let _ = old.disconnect().await;
+            }
         }
         Ok(ToolOutput::Text(CONNECTED.to_owned()))
     })

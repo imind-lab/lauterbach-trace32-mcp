@@ -81,13 +81,17 @@ pub fn get_window_content(context: ToolContext, arguments: Value) -> ToolFuture 
             .window_content(&command, requested_value as u32, offset as u32, print_code)
             .await?;
         let bytes_read = text.len() as u32;
+        // Truncation needs at least one byte read: an empty window must not
+        // report truncation just because requested=1 makes the bare
+        // comparison `bytes_read >= requested - 1` trivially true.
+        let truncated = bytes_read > 0 && bytes_read >= (requested_value as u32).saturating_sub(1);
         Ok(ToolOutput::Json(json!({
             "command": command,
             "offset": offset,
             "print_code": print_code_name(print_code),
             "text": text,
             "bytes_read": bytes_read,
-            "truncated": bytes_read >= (requested_value as u32).saturating_sub(1),
+            "truncated": truncated,
         })))
     })
 }

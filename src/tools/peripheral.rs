@@ -179,8 +179,15 @@ pub fn per_read_register(context: ToolContext, arguments: Value) -> ToolFuture {
         let width: u32 = match access_width.as_str() {
             "byte" => 1,
             "word" => 2,
-            // Every other spelling reads a 4-byte long but is echoed raw.
-            _ => 4,
+            "long" => 4,
+            // Any other spelling is an argument error rather than a silent
+            // 4-byte long (the schema already constrains the allowed values;
+            // this hardens non-conforming input).
+            _ => {
+                return Err(Error::InvalidArgument(
+                    "per_read_register 'access_width' must be one of byte, word, long".to_owned(),
+                ));
+            }
         };
 
         let data = client.read_memory(&address, width).await?;

@@ -24,6 +24,7 @@ use crate::error::{Error, Result};
 use crate::model::{RegisterWidth, normalize_register_name, spr_entry};
 use crate::rcl::RclClient;
 use crate::tools::args::Args;
+use crate::tools::disasm::is_aarch64_cpu;
 use crate::tools::execution::value_text;
 use crate::tools::{ToolContext, ToolDef, ToolFuture, ToolOutput};
 
@@ -183,12 +184,30 @@ pub fn send_core(core: Option<i16>) -> Option<u16> {
     core.filter(|value| *value >= 0).map(|value| value as u16)
 }
 
+/// Resolve the tool's `core` argument for the wire.
+///
+/// `None` and negative values mean "no explicit core" (nothing is sent, and
+/// the frozen convention echoes the raw argument instead). Values in
+/// `0..=i16::MAX` are sent as the `CO` tag; anything above `i16::MAX` is an
+/// argument error rather than a silent `as` truncation.
+pub fn resolve_core(value: Option<i64>) -> Result<Option<i16>> {
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    if value < 0 {
+        return Ok(None);
+    }
+    i16::try_from(value).map(Some).map_err(|_| {
+        Error::InvalidArgument("register tools require 'core' between 0 and 32767".to_owned())
+    })
+}
+
 /// Choose the `core` value echoed by a register result.
 ///
 /// An explicit argument wins; otherwise the core decoded from the register
 /// object is used.
-pub fn core_echo(argument: Option<i16>, object: Option<u16>) -> Option<i64> {
-    argument.map(i64::from).or_else(|| object.map(i64::from))
+pub fn core_echo(argument: Option<i64>, object: Option<u16>) -> Option<i64> {
+    argument.or_else(|| object.map(i64::from))
 }
 
 /// Encode a journal number into the register value bytes and the value echoed
@@ -256,23 +275,48 @@ fn is_register_not_found(error: &Error) -> bool {
         .contains("register not found")
 }
 
+/// Whether the target is an AArch64 (A64) core.
+///
+/// The SPR access class and the `FP` alias only exist on AArch64, so the
+/// fallbacks are gated on a `CPU()` probe: a failed probe or a non-AArch64
+/// core keeps the original error instead of sending AArch64-only expressions
+/// to the wrong target. Serialized the same way as `disassemble` so the
+/// quoted `CPU()` result matches the frozen `is_aarch64_cpu` matching.
+pub(crate) async fn target_is_aarch64(client: &mut RclClient) -> bool {
+    let Some(value) = client.evaluate("CPU()").await.ok() else {
+        return false;
+    };
+    let text = serde_json::to_string(&value).unwrap_or_default();
+    is_aarch64_cpu(&text)
+}
+
 /// Read one register through the ordinary path and the AArch64 fallbacks.
+///
+/// `core` is the resolved wire selection; `echoed` is the raw argument echoed
+/// by the result (negative arguments are never sent but still echoed).
 async fn read_register_object(
     client: &mut RclClient,
     name: &str,
     core: Option<i16>,
+    echoed: Option<i64>,
 ) -> Result<Value> {
     let selected_core = send_core(core);
     let register = match client.read_register_on(name, selected_core).await {
         Ok(register) => register,
         Err(error) if is_register_not_found(&error) => {
-            return fallback_object(client, name, core, error).await;
+            // The fallbacks only exist on AArch64 targets; on any other
+            // architecture the original "register not found" error is the
+            // truth and retrying X29/SPR expressions would only mislead.
+            if target_is_aarch64(client).await {
+                return fallback_object(client, name, core, echoed, error).await;
+            }
+            return Err(error);
         }
         Err(error) => return Err(error),
     };
 
     let unit = probe_unit(client, name).await;
-    let echoed = core_echo(core, register.core);
+    let echoed = core_echo(echoed, register.core);
     Ok(register_object(
         register.name.as_deref(),
         unit,
@@ -286,6 +330,7 @@ async fn fallback_object(
     client: &mut RclClient,
     name: &str,
     core: Option<i16>,
+    echoed: Option<i64>,
     original: Error,
 ) -> Result<Value> {
     if name.trim().eq_ignore_ascii_case("CurrentEL") {
@@ -297,7 +342,7 @@ async fn fallback_object(
         return match client.evaluate(&expression).await {
             Ok(value) => {
                 let mut object = Map::new();
-                if let Some(core) = core.map(i64::from) {
+                if let Some(core) = echoed {
                     object.insert("core".to_owned(), Value::from(core));
                 }
                 object.insert("name".to_owned(), Value::String(name.to_owned()));
@@ -320,7 +365,7 @@ async fn fallback_object(
     if let Some(real) = normalize_register_name(name) {
         return match client.read_register_on(&real, send_core(core)).await {
             Ok(register) => {
-                let echoed = core_echo(core, register.core);
+                let echoed = core_echo(echoed, register.core);
                 let mut object = register_object(
                     Some(name),
                     RegisterUnit::Cpu,
@@ -350,29 +395,34 @@ pub fn read_register(context: ToolContext, arguments: Value) -> ToolFuture {
 
         let args = Args::new(arguments);
         let name = args.required_s("read_register", "name")?;
-        let core = args.i64("core").map(|value| value as i16);
-        let object = read_register_object(client, &name, core).await?;
+        let raw_core = args.i64("core");
+        let core = resolve_core(raw_core)?;
+        let object = read_register_object(client, &name, core, raw_core).await?;
         Ok(ToolOutput::Json(object))
     })
 }
 
 /// Enumerate and read registers, optionally filtered by core and unit.
 ///
+/// `raw_core` is the tool's raw argument: it is resolved for the wire (an
+/// out-of-range value is an argument error before any request) and echoed
+/// verbatim by every register object, matching the single-register tools.
 /// The value helper is shared with `snapshot`, which requests every register
 /// with neither filter; a failed enumeration propagates so the composite tool
 /// can degrade the field to `null`.
 pub(crate) async fn all_registers_value(
     client: &mut RclClient,
-    core: Option<i16>,
+    raw_core: Option<i64>,
     unit_filter: Option<RegisterUnit>,
 ) -> Result<Value> {
+    let core = resolve_core(raw_core)?;
     let names = enumerate_register_names(client).await?;
     let mut registers = Vec::new();
     for name in names {
         // A register that cannot be read keeps its slot as `null`, so a
         // partial enumeration is distinguishable from a complete one
         // (docs/tool-spec.md: the failed element is `null`).
-        let object = match read_register_object(client, &name, core).await {
+        let object = match read_register_object(client, &name, core, raw_core).await {
             Ok(object) => object,
             Err(_) => {
                 registers.push(Value::Null);
@@ -400,14 +450,14 @@ pub fn read_all_registers(context: ToolContext, arguments: Value) -> ToolFuture 
         let client = slot.as_mut().ok_or(Error::NotConnected)?;
 
         let args = Args::new(arguments);
-        let core = args.i64("core").map(|value| value as i16);
+        let raw_core = args.i64("core");
         let unit_filter = match args.s("unit") {
             Some(raw) => Some(parse_unit(&raw)?),
             None => None,
         };
 
         Ok(ToolOutput::Json(
-            all_registers_value(client, core, unit_filter).await?,
+            all_registers_value(client, raw_core, unit_filter).await?,
         ))
     })
 }
@@ -480,7 +530,8 @@ pub fn write_register(context: ToolContext, arguments: Value) -> ToolFuture {
             .value("value")
             .cloned()
             .ok_or_else(|| Error::InvalidArgument("write_register requires 'value'".to_owned()))?;
-        let core = args.i64("core").map(|value| value as i16);
+        let raw_core = args.i64("core");
+        let core = resolve_core(raw_core)?;
         let selected_core = send_core(core);
 
         let register = client.read_register_on(&name, selected_core).await?;
@@ -490,7 +541,7 @@ pub fn write_register(context: ToolContext, arguments: Value) -> ToolFuture {
             .write_register_on(&name, selected_core, &bytes)
             .await?;
 
-        let echoed = core_echo(core, register.core);
+        let echoed = core_echo(raw_core, register.core);
         Ok(ToolOutput::Json(register_object(
             register.name.as_deref(),
             unit,

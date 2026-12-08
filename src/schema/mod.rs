@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Definitions of the 51 MCP tools.
+//! Definitions of the 59 MCP tools.
 //!
 //! Tool declarations are grouped by category. Each category module exposes a
 //! `tools()` function returning its slice of the registry; [`all`] concatenates

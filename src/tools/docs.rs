@@ -84,7 +84,9 @@ fn cache_text_path(cache_dir: &Path, pdf: &Path) -> Option<PathBuf> {
     Some(cache_dir.join(file_name))
 }
 
-/// Scan `<t32_dir>/pdf` for regular files whose extension is exactly `pdf`.
+/// Scan `<t32_dir>/pdf` for regular files whose extension is `pdf`, compared
+/// case-insensitively (matching how the MCP resource listing in
+/// `src/mcp/resources.rs` discovers the same files).
 ///
 /// Entries that cannot be read are skipped, and a missing directory yields an
 /// empty list. Results are sorted by file name in byte order. Takes only the
@@ -106,7 +108,10 @@ fn scan_docs_in(t32_dir: &std::path::Path, cache_dir: &std::path::Path) -> Vec<D
         }
 
         let path = entry.path();
-        if path.extension() != Some(std::ffi::OsStr::new("pdf")) {
+        if !path
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("pdf"))
+        {
             continue;
         }
         let Some(file_name) = path.file_name() else {

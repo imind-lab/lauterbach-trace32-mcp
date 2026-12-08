@@ -63,6 +63,18 @@ const POLL_INTERVAL: Duration = Duration::from_millis(10);
 /// Default number of frames returned by `backtrace`.
 const BACKTRACE_DEPTH: usize = 20;
 
+/// Hard upper bound for a single `backtrace` walk.
+///
+/// The walk issues several RCL round trips per frame while holding the shared
+/// client mutex; an unbounded depth would stall every other tool.
+const MAX_BACKTRACE_DEPTH: usize = 1024;
+
+/// Hard upper bound for one `search_memory` range, in bytes.
+///
+/// The scan reads the range in 2048-byte chunks (~8Ki round trips worst case);
+/// larger ranges are rejected instead of stalling the shared client mutex.
+const MAX_SEARCH_SPAN: u64 = 16 * 1024 * 1024;
+
 /// Default `sYmbol.COUNT` filter.
 const DEFAULT_SYMBOL_FILTER: &str = "*";
 
@@ -98,10 +110,50 @@ pub fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 
 /// Parse a `search_memory` boundary.
 ///
-/// `parse_int` failures become `0`, and the `i128` result is truncated to
-/// `u64` with Rust's wrapping `as` conversion (so `-1` becomes `u64::MAX`).
+/// The typed address grammar is tried first so access-class forms
+/// (`D:0x1000`, `P:0x2000`) resolve to their numeric value instead of
+/// silently becoming `0`; any other parse failure maps to `0`, and the `i128`
+/// result is truncated to `u64` with Rust's wrapping `as` conversion (so `-1`
+/// becomes `u64::MAX`, as documented).
 pub fn search_address(text: &str) -> u64 {
+    if let Ok(address) = Address::parse(text) {
+        return address.value;
+    }
     parse_int(text).map_or(0, |value| value as u64)
+}
+
+/// Resolve the `backtrace` depth argument.
+///
+/// Negative or non-integer values use the default (frozen), and values above
+/// [`MAX_BACKTRACE_DEPTH`] are rejected so one call cannot monopolize the
+/// shared client mutex.
+pub fn resolve_backtrace_depth(value: Option<i64>) -> Result<usize> {
+    match value {
+        Some(value) if value >= 0 => {
+            let depth = usize::try_from(value).unwrap_or(BACKTRACE_DEPTH);
+            if depth > MAX_BACKTRACE_DEPTH {
+                return Err(Error::InvalidArgument(format!(
+                    "backtrace 'depth' above {MAX_BACKTRACE_DEPTH} is not supported"
+                )));
+            }
+            Ok(depth)
+        }
+        _ => Ok(BACKTRACE_DEPTH),
+    }
+}
+
+/// Reject `search_memory` ranges too large to scan in one call.
+///
+/// `end <= start` is not an error here; the caller reports `found=false` for
+/// it, matching the frozen contract.
+pub fn check_search_span(start: u64, end: u64) -> Result<()> {
+    if end.saturating_sub(start) > MAX_SEARCH_SPAN {
+        return Err(Error::InvalidArgument(format!(
+            "search_memory range is larger than {MAX_SEARCH_SPAN} bytes; \
+             narrow start/end or use read_memory for targeted reads"
+        )));
+    }
+    Ok(())
 }
 
 /// Build the `dump_memory_formatted` result.
@@ -351,7 +403,16 @@ pub fn get_source_location(context: ToolContext, arguments: Value) -> ToolFuture
 
         let args = Args::new(arguments);
         let (address_text, expression) = match args.s("address") {
-            Some(raw) => (raw.clone(), format!("D:{raw}")),
+            Some(raw) => {
+                // Normalize parsed addresses so an access-class form
+                // (`D:0x1000` / `P:0x1000`) does not produce the double
+                // prefix `D:D:0x1000`; symbol names pass through unchanged.
+                let expression = match Address::parse(&raw) {
+                    Ok(address) => format!("D:0x{:x}", address.value),
+                    Err(_) => format!("D:{raw}"),
+                };
+                (raw.clone(), expression)
+            }
             None => match register_pc(client).await {
                 Some(pc) => (hex_value(pc), format!("D:0x{pc:x}")),
                 None => ("0x0".to_owned(), "D:0x0".to_owned()),
@@ -457,11 +518,10 @@ pub fn dump_memory_formatted(context: ToolContext, arguments: Value) -> ToolFutu
             .map_err(|_| Error::InvalidArgument("count too large".to_owned()))?;
 
         let data = client.read_memory(&address, length).await?;
-        // The dump's display base follows `parse_int` on the raw argument; an
-        // access-class form falls back to zero.
-        let base = parse_int(&address_text)
-            .map(|value| value as u64)
-            .unwrap_or(0);
+        // The dump's display base is the parsed address value, so an
+        // access-class form labels its rows with the real addresses instead
+        // of falling back to zero.
+        let base = address.value;
         Ok(ToolOutput::Json(dump_result(&address_text, base, &data)))
     })
 }
@@ -473,11 +533,7 @@ pub fn backtrace(context: ToolContext, arguments: Value) -> ToolFuture {
         let client = slot.as_mut().ok_or(Error::NotConnected)?;
 
         let args = Args::new(arguments);
-        let depth = args
-            .i64("depth")
-            .filter(|value| *value >= 0)
-            .and_then(|value| usize::try_from(value).ok())
-            .unwrap_or(BACKTRACE_DEPTH);
+        let depth = resolve_backtrace_depth(args.i64("depth"))?;
         Ok(ToolOutput::Json(backtrace_value(client, depth).await?))
     })
 }
@@ -757,6 +813,7 @@ pub fn search_memory(context: ToolContext, arguments: Value) -> ToolFuture {
 
         let start = search_address(&start_text);
         let end = search_address(&end_text);
+        check_search_span(start, end)?;
         let found = if needle.is_empty() || end <= start {
             None
         } else {

@@ -51,17 +51,31 @@ pub fn variable_decode(payload: &[u8]) -> Result<Value> {
 ///
 /// The layout is `set:u16 | name_len:u16 | name`, followed when `value` is
 /// present by `value_len:u16 | value`. All lengths and the set flag are
-/// little-endian; no NUL terminators are written.
-pub fn macro_request(name: &str, set: bool, value: Option<&str>) -> Vec<u8> {
+/// little-endian; no NUL terminators are written. A name or value longer
+/// than 65535 bytes cannot be represented by its `u16` length field and is
+/// rejected instead of being silently truncated.
+pub fn macro_request(name: &str, set: bool, value: Option<&str>) -> Result<Vec<u8>> {
+    let name_len = u16::try_from(name.len()).map_err(|_| {
+        Error::InvalidArgument(format!(
+            "macro name longer than 65535 bytes ({} bytes) is not supported",
+            name.len()
+        ))
+    })?;
     let mut writer = Writer::new();
     writer.u16_le(if set { 1 } else { 0 });
-    writer.u16_le(name.len() as u16);
+    writer.u16_le(name_len);
     writer.bytes(name.as_bytes());
     if let Some(value) = value {
-        writer.u16_le(value.len() as u16);
+        let value_len = u16::try_from(value.len()).map_err(|_| {
+            Error::InvalidArgument(format!(
+                "macro value longer than 65535 bytes ({} bytes) is not supported",
+                value.len()
+            ))
+        })?;
+        writer.u16_le(value_len);
         writer.bytes(value.as_bytes());
     }
-    writer.into_inner()
+    Ok(writer.into_inner())
 }
 
 /// Decode a PRACTICE macro response.

@@ -12,11 +12,13 @@ const BASE: &str = "\
 This server controls a Lauterbach TRACE32 debugger through its Remote API (RCL).
 
 Connection
-- Every debugger tool needs an active connection. After startup the server tries
-  to connect automatically in the background every 5 seconds, so the first
+- Every debugger tool needs an active connection. After startup the server
+  attempts the initial connection automatically in the background, retrying
+  every 5 seconds until the first session is established, so the first
   attempts may still be pending when a client starts. If a tool reports
-  RuntimeError (not connected), either wait a few seconds or call `connect`
-  with explicit host/port/protocol/timeout arguments.
+  RuntimeError (not connected) before that attempt completes, wait a few
+  seconds or call `connect` with explicit `node`/port/protocol/timeout
+  arguments.
 - `connect` may be called at any time and replaces an existing session.
   `disconnect` also succeeds when no session is open, so it is safe in cleanup.
 - `list_trace32_docs` and `search_trace32_docs` only read local files but still
@@ -35,8 +37,9 @@ Target state
 Addresses and values
 - Address arguments accept an access class: `D:` selects data space (for
   example `D:0x20000000`) and `P:` selects program space (for example
-  `P:0x8000`). A bare `0x...` literal is an integer and is rejected where a
-  tool requires an address; use a `D:`/`P:` address or a symbol name.
+  `P:0x8000`). A bare numeric literal (for example `0x20000000` or `4096`)
+  is also accepted and treated as a data-space address; symbol names are
+  accepted where a tool documents them.
 - `evaluate_expression` and `evaluate_function` evaluate PRACTICE syntax;
   `run_command` executes an arbitrary PRACTICE command.
 - The target state is not implied by a previous call: check it with

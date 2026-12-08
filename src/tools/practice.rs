@@ -6,7 +6,8 @@
 //! operation families; the script and macro tools use the dedicated Practice
 //! family so `90..=93` become `PracticeError`. `evaluate_function` adds the
 //! AArch64 fallbacks only for a failed `Register(NAME)` whose error mentions
-//! `unknown register name`: `FP` is retried as `Register(X29)`, and known
+//! `unknown register name` AND whose `CPU()` probe names an AArch64 core:
+//! `FP` is retried as `Register(X29)`, and known
 //! system registers are read through the SPR access class. A failed fallback
 //! returns the original error.
 //!
@@ -23,18 +24,21 @@ use crate::error::{Error, Result};
 use crate::model::{normalize_register_name, spr_entry};
 use crate::rcl::RclClient;
 use crate::tools::args::Args;
-use crate::tools::register::spr_read_expression;
+use crate::tools::register::{spr_read_expression, target_is_aarch64};
 use crate::tools::{ToolContext, ToolDef, ToolFuture, ToolOutput};
 
 /// Convert a PRACTICE numeric argument into an optional timeout.
 ///
-/// Only JSON numbers count; absent or non-number values return `None`, meaning
-/// "no deadline" (wait indefinitely). Non-positive and NaN values become
-/// [`Duration::ZERO`] (do not wait for completion), and values beyond
-/// `Duration`'s range saturate to [`Duration::MAX`].
+/// JSON numbers and numeric strings (trimmed, like the `run_until_timeout`
+/// sibling and the `Args` number accessors) count; absent or non-numeric
+/// values return `None`, meaning "no deadline" (wait indefinitely).
+/// Non-positive and NaN values become [`Duration::ZERO`] (do not wait for
+/// completion), and values beyond `Duration`'s range saturate to
+/// [`Duration::MAX`].
 pub fn practice_script_timeout(timeout: Option<&Value>) -> Option<Duration> {
     let seconds = match timeout? {
         Value::Number(number) => number.as_f64()?,
+        Value::String(text) => text.trim().parse::<f64>().ok()?,
         _ => return None,
     };
     Some(duration_from_seconds(seconds))
@@ -106,6 +110,12 @@ async fn evaluate_function_value(client: &mut RclClient, function: &str) -> Resu
             let Some(name) = register_name(function) else {
                 return Err(original);
             };
+            // The alias/SPR fallbacks only exist on AArch64 targets; gate
+            // them on a CPU() probe so non-AArch64 targets keep the plain
+            // "unknown register name" error.
+            if !target_is_aarch64(client).await {
+                return Err(original);
+            }
 
             if let Some(real) = normalize_register_name(&name) {
                 let expression = format!("Register({real})");
