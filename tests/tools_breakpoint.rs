@@ -327,6 +327,49 @@ fn set_breakpoint_request_body(id: u8) -> Vec<u8> {
     body
 }
 
+/// The exact `Breakpoint::encode` block for address 0x1000, PROGRAM, AUTO,
+/// no size, action 0, enabled, and the optional `CO` core tag: `TY` is `0x01`
+/// and `IM` is `0x00`.
+fn program_auto_breakpoint_block(core: Option<u32>) -> Vec<u8> {
+    let mut block = vec![
+        0x68, 0x68, 0x00, 0x00, // "hh" + offset patched below
+        0x41, 0x44, // "AD"
+        0x03, 0x00, // A64
+        0x00, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // 0x1000
+        0x58, 0x58, // address block "XX"
+        0x53, 0x5a, // "SZ"
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // size absent -> 0
+        0x54, 0x59, // "TY"
+        0x01, 0x00, 0x00, 0x00, // PROGRAM
+        0x49, 0x4d, // "IM"
+        0x00, 0x00, 0x00, 0x00, // AUTO
+        0x43, 0x41, // "CA"
+        0x00, 0x00, 0x00, 0x00, // action 0
+        0x45, 0x4e, // "EN"
+        0x01, 0x00, // enabled
+    ];
+    if let Some(core) = core {
+        block.extend_from_slice(b"CO");
+        block.extend_from_slice(&core.to_le_bytes());
+    }
+    block.extend_from_slice(b"XX");
+    let offset = (block.len() - 2) as u16;
+    block[2..4].copy_from_slice(&offset.to_le_bytes());
+    block
+}
+
+/// Hand-written `0x74/0x45` set request carrying the PROGRAM/AUTO block.
+fn set_breakpoint_request_body_with_core(id: u8, core: Option<u32>) -> Vec<u8> {
+    let block = program_auto_breakpoint_block(core);
+    let total = 4 + 2 + block.len();
+    let mut body = vec![u8::try_from(total).unwrap(), 0x74, 0x45, id, 1, 0x00];
+    body.extend_from_slice(&block);
+    if body.len() % 2 == 1 {
+        body.push(0);
+    }
+    body
+}
+
 #[tokio::test]
 async fn set_breakpoint_at_symbol_sends_the_requested_type_and_impl() {
     let (listener, port) = bind_tcp().await;
@@ -386,6 +429,152 @@ async fn set_breakpoint_at_symbol_sends_the_requested_type_and_impl() {
             "address: 0x00001000, size: None, type_: READ, impl: HARD, action: NONE, core: None, enabled: True"
         ))
     );
+
+    let mut client = context
+        .client
+        .lock()
+        .await
+        .take()
+        .expect("client must still be connected");
+    client.disconnect().await.expect("disconnect must succeed");
+    server.await.expect("server task must finish");
+}
+
+// ---------------------------------------------------------------------------
+// set_breakpoint: core resolution on the wire
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn set_breakpoint_with_negative_core_sends_no_core_tag() {
+    // A negative core follows the register convention: no explicit core, so
+    // the `CO` tag must be absent from the block on the wire.
+    let (listener, port) = bind_tcp().await;
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        tcp_handshake(&mut stream).await;
+
+        let (_, body) = read_tcp_frame(&mut stream).await;
+        assert_eq!(body, set_breakpoint_request_body_with_core(1, None));
+        stream.write_all(&response_frame(1, 0, &[])).await.unwrap();
+        stream.shutdown().await.ok();
+    });
+
+    let context = ToolContext {
+        client: Arc::new(Mutex::new(Some(connect_client(port).await))),
+        config: Arc::new(test_config()),
+        pdf_program: None,
+    };
+
+    let output = call(
+        "set_breakpoint",
+        &context,
+        json!({"address": "0x1000", "core": -1}),
+    )
+    .await
+    .expect("set_breakpoint must succeed");
+    let ToolOutput::Json(value) = output else {
+        panic!("expected a JSON result");
+    };
+    assert_eq!(value.get("address"), Some(&json!("0x1000")));
+
+    let mut client = context
+        .client
+        .lock()
+        .await
+        .take()
+        .expect("client must still be connected");
+    client.disconnect().await.expect("disconnect must succeed");
+    server.await.expect("server task must finish");
+}
+
+#[tokio::test]
+async fn set_breakpoint_with_core_sends_the_core_tag() {
+    let (listener, port) = bind_tcp().await;
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        tcp_handshake(&mut stream).await;
+
+        let (_, body) = read_tcp_frame(&mut stream).await;
+        assert_eq!(body, set_breakpoint_request_body_with_core(1, Some(3)));
+        stream.write_all(&response_frame(1, 0, &[])).await.unwrap();
+        stream.shutdown().await.ok();
+    });
+
+    let context = ToolContext {
+        client: Arc::new(Mutex::new(Some(connect_client(port).await))),
+        config: Arc::new(test_config()),
+        pdf_program: None,
+    };
+
+    let output = call(
+        "set_breakpoint",
+        &context,
+        json!({"address": "0x1000", "core": 3}),
+    )
+    .await
+    .expect("set_breakpoint must succeed");
+    let ToolOutput::Json(value) = output else {
+        panic!("expected a JSON result");
+    };
+    assert_eq!(value.get("address"), Some(&json!("0x1000")));
+    assert_eq!(
+        value.get("breakpoint"),
+        Some(&json!(
+            "address: 0x00001000, size: None, type_: PROGRAM, impl: AUTO, action: NONE, core: 3, enabled: True"
+        ))
+    );
+
+    let mut client = context
+        .client
+        .lock()
+        .await
+        .take()
+        .expect("client must still be connected");
+    client.disconnect().await.expect("disconnect must succeed");
+    server.await.expect("server task must finish");
+}
+
+#[tokio::test]
+async fn set_breakpoint_rejects_cores_above_u32_max() {
+    // Values above u32::MAX must be a ValueError instead of the old silent
+    // `as` truncation, and nothing may reach the wire.
+    let (listener, port) = bind_tcp().await;
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        tcp_handshake(&mut stream).await;
+
+        let mut received = 0usize;
+        let mut buffer = [0u8; 64];
+        loop {
+            match stream.read(&mut buffer).await {
+                Ok(0) => break,
+                Ok(read) => received += read,
+                Err(_) => break,
+            }
+        }
+        assert_eq!(received, 0, "no RCL request may be sent");
+    });
+
+    let context = ToolContext {
+        client: Arc::new(Mutex::new(Some(connect_client(port).await))),
+        config: Arc::new(test_config()),
+        pdf_program: None,
+    };
+
+    match call(
+        "set_breakpoint",
+        &context,
+        json!({"address": "0x1000", "core": 4_294_967_296i64}),
+    )
+    .await
+    {
+        Err(Error::InvalidArgument(message)) => assert_eq!(
+            message,
+            "set_breakpoint requires 'core' between 0 and 4294967295"
+        ),
+        Ok(_) => panic!("out-of-range core must be rejected"),
+        Err(other) => panic!("expected InvalidArgument, got {other:?}"),
+    }
 
     let mut client = context
         .client

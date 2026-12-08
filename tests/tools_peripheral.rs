@@ -573,7 +573,6 @@ async fn per_read_register_uses_width_mapping_and_little_endian_accumulation() {
             (1u8, 1u16, vec![0x12]),
             (2, 2, vec![0x34, 0x12]),
             (3, 4, vec![0x78, 0x56, 0x34, 0x12]),
-            (4, 4, vec![0x01, 0x02, 0x03, 0x04]),
         ] {
             let (_, body) = read_tcp_frame(&mut stream).await;
             assert_eq!(body, memory_request_body(id, ADDRESS, 0, size));
@@ -649,26 +648,24 @@ async fn per_read_register_uses_width_mapping_and_little_endian_accumulation() {
         })
     );
 
-    // Any other spelling also reads four bytes but is echoed verbatim; the
-    // address is echoed verbatim as well (D: selects the data class).
-    let unknown = json_output(
-        call(
+    // Any spelling outside byte/word/long is a ValueError, not a silent
+    // 4-byte long; nothing reaches the wire for those calls.
+    for bad_width in ["half", "octa"] {
+        match call(
             "per_read_register",
             &context,
-            json!({"access_width": "octa", "address": "D:0x40021000"}),
+            json!({"access_width": bad_width, "address": "D:0x40021000"}),
         )
         .await
-        .expect("unknown width must fall back to four bytes"),
-    );
-    assert_eq!(
-        unknown,
-        json!({
-            "access_width": "octa",
-            "address": "D:0x40021000",
-            "hex": "0x4030201",
-            "value": 67_305_985u64,
-        })
-    );
+        {
+            Err(Error::InvalidArgument(message)) => assert_eq!(
+                message, "per_read_register 'access_width' must be one of byte, word, long",
+                "width {bad_width}"
+            ),
+            Err(other) => panic!("expected InvalidArgument for {bad_width}, got {other:?}"),
+            Ok(_) => panic!("expected InvalidArgument for {bad_width}, got success"),
+        }
+    }
 
     {
         let mut slot = context.client.lock().await;

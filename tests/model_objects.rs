@@ -544,7 +544,7 @@ fn variable_decode_rejects_short_payloads() {
 #[test]
 fn macro_request_encodes_set_flag_name_length_and_value() {
     assert_eq!(
-        macro_request("myMacro", true, Some("hello")),
+        macro_request("myMacro", true, Some("hello")).unwrap(),
         vec![
             0x01, 0x00, // set = 1
             0x07, 0x00, // name length 7
@@ -558,16 +558,48 @@ fn macro_request_encodes_set_flag_name_length_and_value() {
 #[test]
 fn macro_request_omits_the_value_field_when_absent() {
     assert_eq!(
-        macro_request("m", false, None),
+        macro_request("m", false, None).unwrap(),
         vec![0x00, 0x00, 0x01, 0x00, b'm']
     );
     // An empty value is present and therefore carries a zero length.
     assert_eq!(
-        macro_request("m", true, Some("")),
+        macro_request("m", true, Some("")).unwrap(),
         vec![0x01, 0x00, 0x01, 0x00, b'm', 0x00, 0x00]
     );
     // No NUL terminators are written, even for an empty name.
-    assert_eq!(macro_request("", true, None), vec![0x01, 0x00, 0x00, 0x00]);
+    assert_eq!(
+        macro_request("", true, None).unwrap(),
+        vec![0x01, 0x00, 0x00, 0x00]
+    );
+}
+
+#[test]
+fn macro_request_rejects_oversized_names_and_values() {
+    // A name longer than 65535 bytes must be an error, not a silent
+    // truncation of its length field.
+    let huge = "x".repeat(65536);
+    match macro_request(&huge, true, None) {
+        Err(Error::InvalidArgument(text)) => assert!(text.contains("65535"), "{text}"),
+        other => panic!("expected InvalidArgument, got {other:?}"),
+    }
+    // A value longer than 65535 bytes is rejected the same way.
+    match macro_request("m", true, Some(&huge)) {
+        Err(Error::InvalidArgument(text)) => assert!(text.contains("65535"), "{text}"),
+        other => panic!("expected InvalidArgument, got {other:?}"),
+    }
+    // The boundary itself still encodes.
+    assert_eq!(
+        macro_request("m", true, Some(&"y".repeat(u16::MAX as usize)))
+            .unwrap()
+            .len(),
+        2 + 2 + 1 + 2 + u16::MAX as usize
+    );
+    assert_eq!(
+        macro_request(&"n".repeat(u16::MAX as usize), false, None)
+            .unwrap()
+            .len(),
+        2 + 2 + u16::MAX as usize
+    );
 }
 
 #[test]

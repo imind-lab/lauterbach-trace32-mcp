@@ -770,6 +770,156 @@ async fn read_all_registers_keeps_a_failed_entry_as_null() {
 }
 
 #[tokio::test]
+async fn read_register_echoes_negative_core_without_sending_it() {
+    // A negative core means "no explicit core": the wire carries no `CO`
+    // tag, but the argument is still echoed by the result.
+    let (client, server, _connected) = setup(move |request| {
+        if (request.command, request.option) == (0x74, 0x25) {
+            assert!(
+                !request.body.windows(2).any(|window| window == b"CO"),
+                "a negative core must not reach the wire: {:?}",
+                request.body
+            );
+        }
+        register_responses(b"R0", &[0x78, 0x56, 0x34, 0x12])(request)
+    })
+    .await;
+
+    let value = call(&client, "read_register", json!({"name": "R0", "core": -1})).await;
+    assert_eq!(
+        value,
+        json!({"core": -1, "name": "R0", "unit": "CPU", "value": 305419896})
+    );
+
+    client.cancel().await.expect("cancel client");
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn read_register_sends_the_resolved_core_tag() {
+    // core=32767 (i16::MAX) is the largest accepted value and is sent as the
+    // `CO` tag on every width attempt.
+    let (client, server, _connected) = setup(move |request| {
+        if (request.command, request.option) == (0x74, 0x25) && request.width == 2 {
+            let co: Vec<u8> = b"CO"
+                .iter()
+                .chain(&32767u16.to_le_bytes())
+                .copied()
+                .collect();
+            assert!(
+                request
+                    .body
+                    .windows(4)
+                    .any(|window| window == co.as_slice()),
+                "core 32767 must reach the wire as the CO tag: {:?}",
+                request.body
+            );
+        }
+        register_responses(b"R0", &[0x78, 0x56, 0x34, 0x12])(request)
+    })
+    .await;
+
+    let value = call(
+        &client,
+        "read_register",
+        json!({"name": "R0", "core": 32767}),
+    )
+    .await;
+    assert_eq!(
+        value,
+        json!({"core": 32767, "name": "R0", "unit": "CPU", "value": 305419896})
+    );
+
+    client.cancel().await.expect("cancel client");
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn read_register_rejects_cores_above_i16_max() {
+    // Values above 32767 must be a ValueError instead of the old silent `as`
+    // truncation (70000 → 4464); nothing reaches the wire.
+    let (client, server, _connected) =
+        setup(register_responses(b"R0", &[0x78, 0x56, 0x34, 0x12])).await;
+
+    for core in [70000i64, 32768, 65536] {
+        let value = call_err(
+            &client,
+            "read_register",
+            json!({"name": "R0", "core": core}),
+        )
+        .await;
+        assert_eq!(value["error"], json!("ValueError"), "core {core}");
+        assert_eq!(
+            value["message"],
+            json!("Invalid arguments: register tools require 'core' between 0 and 32767"),
+            "core {core}"
+        );
+    }
+
+    client.cancel().await.expect("cancel client");
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn read_register_skips_aarch64_fallbacks_when_the_cpu_is_not_aarch64() {
+    // On a non-AArch64 target the SPR/alias fallbacks must not fire, even
+    // when the register-window read reports "register not found": the
+    // original error is returned instead of retrying an AArch64-only
+    // expression such as Register(X29) or d.l(spr:...).
+    let (client, server, _connected) =
+        setup(move |request| match (request.command, request.option) {
+            (0x72, 0x05) if request.text == "CPU()" => (0, function_payload(0, "Infineon TriCore")),
+            (0x74, 0x25) => (92, b"register not found\0".to_vec()),
+            _ => (90, b"unexpected request".to_vec()),
+        })
+        .await;
+
+    let value = call_err(&client, "read_register", json!({"name": "FP"})).await;
+    let message = value["message"].as_str().expect("error message");
+    assert!(
+        message.contains("not found"),
+        "the original error must surface: {message}"
+    );
+    assert!(
+        !message.contains("X29"),
+        "no alias fallback may run on a non-AArch64 target: {message}"
+    );
+    assert!(
+        !message.contains("spr"),
+        "no SPR fallback may run on a non-AArch64 target: {message}"
+    );
+
+    client.cancel().await.expect("cancel client");
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn read_register_runs_aarch64_fallbacks_when_the_cpu_is_aarch64() {
+    // The SPR fallback must still fire on an AArch64 target: ESR_EL1 is not
+    // in the register window, so the read fails and the d.l(spr:...) path
+    // resolves the value through the CPU() probe.
+    let (client, server, _connected) =
+        setup(move |request| match (request.command, request.option) {
+            (0x72, 0x05) if request.text == "CPU()" => (0, function_payload(0, "Cortex-A53")),
+            (0x72, 0x05) if request.text == "d.l(spr:0x30520)" => {
+                (0, function_payload(0x0008, "16"))
+            }
+            (0x74, 0x25) => (92, b"register not found\0".to_vec()),
+            _ => (90, b"unexpected request".to_vec()),
+        })
+        .await;
+
+    let value = call(&client, "read_register", json!({"name": "ESR_EL1"})).await;
+    assert_eq!(value["spr"], json!("0x30520"));
+    assert_eq!(value["value"], json!(16));
+    assert_eq!(value["unit"], json!("SPR"));
+    assert_eq!(value["name"], json!("ESR_EL1"));
+
+    client.cancel().await.expect("cancel client");
+    server.await.unwrap();
+}
+
+#[tokio::test]
 async fn connect_ping_disconnect_lifecycle() {
     let (client, server, connected) = setup(|request| match (request.command, request.option) {
         (0x73, 0x00) => (0, Vec::new()), // ping
@@ -787,6 +937,33 @@ async fn connect_ping_disconnect_lifecycle() {
 
     client.cancel().await.expect("cancel client");
     server.await.unwrap();
+}
+
+#[tokio::test]
+async fn connect_replaces_an_existing_session_only_on_success() {
+    // A second `connect` must close the first session while holding the
+    // shared slot, so a concurrent `disconnect` cannot close the replacement.
+    // The result still reports success and the new session answers pings.
+    let (client, server_one, _connected) = setup(|_request| (0, Vec::new())).await;
+    let (listener_two, port_two) = bind_mock().await;
+    let server_two = spawn_mock(listener_two, |request| {
+        match (request.command, request.option) {
+            (0x73, 0x00) => (0, Vec::new()), // ping
+            _ => (90, b"unexpected request".to_vec()),
+        }
+    })
+    .await;
+
+    let replaced = text_of(&call_raw(&client, "connect", json!({"port": port_two})).await);
+    assert_eq!(replaced, "Connected to TRACE32 debugger.");
+
+    // The new session is the live one.
+    let pinged = text_of(&call_raw(&client, "ping", json!({})).await);
+    assert_eq!(pinged, "Ping successful — debugger is reachable.");
+
+    client.cancel().await.expect("cancel client");
+    server_one.await.unwrap();
+    server_two.await.unwrap();
 }
 
 /// The frozen breakpoint display text for the tests' PROGRAM/AUTO objects.
@@ -828,6 +1005,40 @@ async fn set_breakpoint_writes_object_and_resolves_location() {
         json!({
             "address": "0x1000",
             "breakpoint": expected_breakpoint_display("0x00001000"),
+            "function": "main",
+            "impl": "AUTO",
+            "source_file": "main.c",
+            "source_line": 42,
+            "type": "PROGRAM",
+        })
+    );
+
+    client.cancel().await.expect("cancel client");
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn set_breakpoint_with_access_class_resolves_the_normalized_location() {
+    // The symbol lookups must use the parsed address value (`D:0x5f180`),
+    // never the raw input text (which would produce the invalid
+    // `sYmbol.FUNCTION(D:D:0x5f180)` and silently null every location field).
+    let (client, server, _connected) = setup(move |request| {
+        if let Some(response) = location_responses(request) {
+            return response;
+        }
+        match (request.command, request.option) {
+            (0x74, 0x45) => (0, Vec::new()),
+            _ => (90, b"unexpected request".to_vec()),
+        }
+    })
+    .await;
+
+    let value = call(&client, "set_breakpoint", json!({"address": "D:0x5f180"})).await;
+    assert_eq!(
+        value,
+        json!({
+            "address": "D:0x5f180",
+            "breakpoint": "address: D:0x0005f180, size: None, type_: PROGRAM, impl: AUTO, action: NONE, core: None, enabled: True",
             "function": "main",
             "impl": "AUTO",
             "source_file": "main.c",

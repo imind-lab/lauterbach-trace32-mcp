@@ -23,8 +23,9 @@ use lauterbach_trace32_mcp::error::Error;
 use lauterbach_trace32_mcp::rcl::RclClient;
 use lauterbach_trace32_mcp::tools::composite::{
     DISASSEMBLE_NOTE, PC_FALLBACK_WARNING, RUN_UNTIL_BREAK_FAILED_NOTE, RUN_UNTIL_TIMEOUT_NOTE,
-    dump_result, find_subslice, instruction_blocks, run_until_timeout, search_address,
-    string_result, symbol_count_expression, symbol_count_note, symbol_count_result,
+    check_search_span, dump_result, find_subslice, instruction_blocks, resolve_backtrace_depth,
+    run_until_timeout, search_address, string_result, symbol_count_expression, symbol_count_note,
+    symbol_count_result,
 };
 use lauterbach_trace32_mcp::tools::{self, ToolContext, ToolOutput};
 use lauterbach_trace32_mcp::wire::{Frame, FrameBody};
@@ -87,6 +88,47 @@ fn search_addresses_parse_with_zero_fallback_and_u64_wrapping() {
     // Negative values wrap through the `as u64` conversion.
     assert_eq!(search_address("-1"), u64::MAX);
     assert_eq!(search_address("-2"), u64::MAX - 1);
+}
+
+#[test]
+fn search_addresses_resolve_access_class_forms() {
+    // Access-class addresses must resolve to their numeric value instead of
+    // silently becoming 0 (previously `parse_int` failed on the ':').
+    assert_eq!(search_address("D:0x1000"), 0x1000);
+    assert_eq!(search_address("P:0x2000"), 0x2000);
+    assert_eq!(search_address("cpu0:::0x8000"), 0x8000);
+}
+
+#[test]
+fn backtrace_depth_resolves_defaults_and_rejects_oversized_requests() {
+    use lauterbach_trace32_mcp::error::Error;
+
+    assert!(matches!(resolve_backtrace_depth(None), Ok(20)));
+    assert!(matches!(resolve_backtrace_depth(Some(-1)), Ok(20)));
+    assert!(matches!(resolve_backtrace_depth(Some(5)), Ok(5)));
+    assert!(matches!(resolve_backtrace_depth(Some(1024)), Ok(1024)));
+    match resolve_backtrace_depth(Some(2000)) {
+        Err(Error::InvalidArgument(message)) => {
+            assert!(message.contains("depth"), "message={message}");
+        }
+        other => panic!("expected InvalidArgument, got {other:?}"),
+    }
+}
+
+#[test]
+fn search_span_checks_bound_the_scan_range() {
+    use lauterbach_trace32_mcp::error::Error;
+
+    assert!(check_search_span(0x1000, 0x2000).is_ok());
+    assert!(check_search_span(0, 16 * 1024 * 1024).is_ok());
+    // Inverted ranges are handled by the caller (found=false), not here.
+    assert!(check_search_span(0x2000, 0x1000).is_ok());
+    match check_search_span(0, u64::MAX) {
+        Err(Error::InvalidArgument(message)) => {
+            assert!(message.contains("range"), "message={message}");
+        }
+        other => panic!("expected InvalidArgument, got {other:?}"),
+    }
 }
 
 #[test]

@@ -275,6 +275,35 @@ async fn get_window_content_returns_text_and_truncation() {
 }
 
 #[tokio::test]
+async fn get_window_content_empty_reply_is_not_truncated() {
+    // requested=1 must not report truncation for a genuinely empty window:
+    // the truncation flag requires at least one byte read.
+    let (listener, port) = bind_tcp().await;
+    let server = run_server(listener, |_| {
+        // Empty window: length prefix 0 and no text bytes.
+        Some((0, 0u32.to_le_bytes().to_vec()))
+    })
+    .await;
+
+    let context = connected_context(port).await;
+    let output = call(
+        "get_window_content",
+        &context,
+        json!({"command": "List", "requested": 1}),
+    )
+    .await
+    .expect("empty window read must succeed");
+    let value = json_output(output);
+    assert_eq!(value["bytes_read"], json!(0));
+    assert_eq!(value["truncated"], json!(false));
+    assert_eq!(value["text"], json!(""));
+
+    let mut client = disconnect(&context).await;
+    client.disconnect().await.unwrap();
+    server.await.unwrap();
+}
+
+#[tokio::test]
 async fn get_window_content_rejects_long_command_without_a_request() {
     let (listener, port) = bind_tcp().await;
     let requests = Arc::new(AtomicUsize::new(0));

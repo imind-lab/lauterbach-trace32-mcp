@@ -18,7 +18,7 @@ use lauterbach_trace32_mcp::model::{
 use lauterbach_trace32_mcp::tools::register::{
     CURRENT_EL_MESSAGE, RegisterUnit, core_echo, decode_integer_value, decode_register_value,
     encode_register_value, fp_note, next_register_name, register_list_expression, register_object,
-    send_core, spr_note, spr_read_expression, unit_from_probes,
+    resolve_core, send_core, spr_note, spr_read_expression, unit_from_probes,
 };
 
 #[test]
@@ -268,6 +268,41 @@ fn core_selection_sends_only_non_negative_values_but_always_echoes_the_argument(
     assert_eq!(core_echo(Some(2), Some(3)), Some(2));
     assert_eq!(core_echo(None, Some(3)), Some(3));
     assert_eq!(core_echo(None, None), None);
+}
+
+#[test]
+fn core_resolution_treats_negatives_as_absent_and_rejects_values_above_i16_max() {
+    // Absent and negative values mean "no explicit core" (never sent).
+    assert_eq!(resolve_core(None).expect("absent core must resolve"), None);
+    assert_eq!(
+        resolve_core(Some(-1)).expect("negative core must resolve"),
+        None
+    );
+    assert_eq!(
+        resolve_core(Some(-70000)).expect("negative core must resolve"),
+        None
+    );
+
+    // The valid wire range is 0..=32767, with no silent truncation.
+    assert_eq!(
+        resolve_core(Some(0)).expect("zero core must resolve"),
+        Some(0)
+    );
+    assert_eq!(
+        resolve_core(Some(32767)).expect("i16::MAX core must resolve"),
+        Some(32767)
+    );
+    for value in [32768, 65536, 70000, i64::MAX] {
+        match resolve_core(Some(value)) {
+            Err(Error::InvalidArgument(message)) => {
+                assert_eq!(
+                    message, "register tools require 'core' between 0 and 32767",
+                    "value {value}"
+                )
+            }
+            other => panic!("expected InvalidArgument for {value}, got {other:?}"),
+        }
+    }
 }
 
 #[test]

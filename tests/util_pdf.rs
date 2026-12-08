@@ -89,21 +89,16 @@ fn extraction_writes_cache_files_and_reuses_them_on_checksum_hit() {
     let first = cache.extract(&pdf).expect("first extraction");
     assert_eq!(first, "hello from pdf\n");
 
-    let text_path = cache_root.join("manual.txt");
-    let checksum_path = cache_root.join("manual.md5");
+    // The cache entry is addressed by the source PDF's checksum: one file per
+    // PDF version, so a concurrent extraction of another version can never
+    // tear the entry or mislabel it.
+    let text_path = cache_root.join(format!("manual.{}.txt", md5_hex(b"%PDF-1.7 payload")));
     assert_eq!(fs::read_to_string(&text_path).unwrap(), first);
-    let stored = fs::read_to_string(&checksum_path).unwrap();
-    assert_eq!(stored.trim(), md5_hex(b"%PDF-1.7 payload"));
-    assert_eq!(stored.trim().len(), 32);
-    assert!(
-        stored
-            .trim()
-            .chars()
-            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
-    );
+    assert!(!cache_root.join("manual.txt").exists());
+    assert!(!cache_root.join("manual.md5").exists());
 
     // Replace the extractor with one that would produce different text. A
-    // checksum hit must return the cached text without running it.
+    // checksum-addressed hit must return the cached text without running it.
     fs::write(&tool, "#!/bin/sh\nprintf 'changed output\\n'\n").expect("rewrite fake tool");
     let second = cache.extract(&pdf).expect("cached extraction");
     assert_eq!(second, first);
@@ -111,22 +106,34 @@ fn extraction_writes_cache_files_and_reuses_them_on_checksum_hit() {
 
 #[cfg(unix)]
 #[test]
-fn checksum_mismatch_forces_reextraction() {
-    let dir = TempDir::new("mismatch");
+fn cache_entries_are_addressed_by_the_pdf_checksum() {
+    let dir = TempDir::new("addressed");
     let pdf = write_pdf(dir.path(), "manual.pdf", b"%PDF-1.7 payload");
     let tool = fake_pdftotext(dir.path(), "printf 'first text\\n'");
     let cache_root = dir.path().join("cache");
     let cache = PdfCache::with_pdftotext(cache_root.clone(), tool.clone());
 
     assert_eq!(cache.extract(&pdf).unwrap(), "first text\n");
-    let checksum_path = cache_root.join("manual.md5");
-    fs::write(&checksum_path, "00000000000000000000000000000000").unwrap();
+    let addressed = cache_root.join(format!("manual.{}.txt", md5_hex(b"%PDF-1.7 payload")));
+    assert_eq!(fs::read_to_string(&addressed).unwrap(), "first text\n");
+
+    // A leftover legacy checksum file must not affect caching.
+    fs::write(
+        cache_root.join("manual.md5"),
+        "00000000000000000000000000000000",
+    )
+    .unwrap();
 
     fs::write(&tool, "#!/bin/sh\nprintf 'second text\\n'\n").expect("rewrite fake tool");
-    assert_eq!(cache.extract(&pdf).unwrap(), "second text\n");
     assert_eq!(
-        fs::read_to_string(&checksum_path).unwrap().trim(),
-        md5_hex(b"%PDF-1.7 payload")
+        cache.extract(&pdf).unwrap(),
+        "first text\n",
+        "cache hit ignores the legacy md5"
+    );
+    assert_ne!(
+        fs::read_to_string(&addressed).unwrap(),
+        "second text\n",
+        "the legacy md5 file must not invalidate the addressed entry"
     );
 }
 
@@ -141,6 +148,8 @@ fn pdf_content_change_invalidates_the_cache() {
     assert_eq!(cache.extract(&pdf).unwrap(), "first\n");
     fs::write(&pdf, b"%PDF second revision").unwrap();
     fs::write(&tool, "#!/bin/sh\nprintf 'second\\n'\n").unwrap();
+    // A new source checksum addresses a new cache entry, so the changed PDF
+    // is re-extracted instead of serving the stale text.
     assert_eq!(cache.extract(&pdf).unwrap(), "second\n");
 }
 
@@ -163,7 +172,12 @@ fn missing_pdftotext_returns_a_typed_unsupported_error() {
         }
         other => panic!("expected Unsupported error, got {other:?}"),
     }
-    assert!(!dir.path().join("cache").join("manual.txt").exists());
+    assert!(
+        !dir.path()
+            .join("cache")
+            .join(format!("manual.{}.txt", md5_hex(b"%PDF payload")))
+            .exists()
+    );
 }
 
 #[cfg(unix)]
@@ -187,7 +201,11 @@ fn pdftotext_timeout_returns_a_typed_timeout_error() {
         "timeout took {:?}",
         started.elapsed()
     );
-    assert!(!cache_root.join("manual.txt").exists());
+    assert!(
+        !cache_root
+            .join(format!("manual.{}.txt", md5_hex(b"%PDF payload")))
+            .exists()
+    );
 }
 
 #[cfg(unix)]
@@ -208,7 +226,11 @@ fn pdftotext_failure_returns_a_typed_command_error_and_caches_nothing() {
         }
         other => panic!("expected Command error, got {other:?}"),
     }
-    assert!(!cache_root.join("manual.txt").exists());
+    assert!(
+        !cache_root
+            .join(format!("manual.{}.txt", md5_hex(b"%PDF payload")))
+            .exists()
+    );
     assert!(!cache_root.join("manual.md5").exists());
 }
 
@@ -223,10 +245,10 @@ fn empty_extraction_output_is_cached() {
 
     assert_eq!(cache.extract(&pdf).unwrap(), "");
     assert_eq!(
-        fs::read_to_string(cache_root.join("empty.txt")).unwrap(),
+        fs::read_to_string(cache_root.join(format!("empty.{}.txt", md5_hex(b"%PDF payload"))))
+            .unwrap(),
         ""
     );
-    assert!(cache_root.join("empty.md5").exists());
 }
 
 #[test]

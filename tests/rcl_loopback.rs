@@ -1336,6 +1336,166 @@ async fn address_translate_round_trip() {
     server.await.unwrap();
 }
 
+#[tokio::test]
+async fn window_content_tolerates_a_payload_shorter_than_four_bytes() {
+    // A status-0 window-content response with fewer than four payload bytes
+    // has no `actual` count field; it must yield an empty text, not panic.
+    for payload in [
+        &[][..],
+        &[0xaa][..],
+        &[0xaa, 0xbb][..],
+        &[0xaa, 0xbb, 0xcc][..],
+    ] {
+        let (listener, port) = bind_tcp().await;
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            tcp_handshake(&mut stream).await;
+            read_tcp_frame(&mut stream).await;
+            stream
+                .write_all(&response_frame(1, 0, payload))
+                .await
+                .unwrap();
+            stream.shutdown().await.ok();
+        });
+
+        let mut client = connect_client(port).await;
+        let text = client.window_content("List", 4096, 0, 0x41).await.unwrap();
+        assert_eq!(text, "", "payload {payload:02x?}");
+        client.disconnect().await.unwrap();
+        server.await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn an_oversized_command_is_rejected_without_killing_the_connection() {
+    let (listener, port) = bind_tcp().await;
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        tcp_handshake(&mut stream).await;
+
+        // Only the second (normal) command reaches the wire: the oversized
+        // one is rejected client-side and sends nothing. The rejected call
+        // still allocated its request id, so this one is id 2.
+        let (_, body) = read_tcp_frame(&mut stream).await;
+        assert_eq!(body, text_request_body(2, 0x04, "OK"));
+        stream
+            .write_all(&response_frame(2, 0, &function_payload(0, "done")))
+            .await
+            .unwrap();
+        stream.shutdown().await.ok();
+    });
+
+    let mut client = connect_client(port).await;
+    let error = client.execute(&"A".repeat(20000)).await.unwrap_err();
+    match &error {
+        Error::InvalidArgument(text) => assert!(text.contains("16000"), "{text}"),
+        other => panic!("expected InvalidArgument, got {other:?}"),
+    }
+
+    // The same connection still serves the next call.
+    assert_eq!(client.execute("OK").await.unwrap(), "done");
+    client.disconnect().await.unwrap();
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn zero_timeout_still_transmits_and_returns_immediately() {
+    let (listener, port) = bind_tcp().await;
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        tcp_handshake(&mut stream).await;
+
+        // The fire-and-forget command reaches the wire...
+        let (_, body) = read_tcp_frame(&mut stream).await;
+        assert_eq!(body, text_request_body(1, 0x04, "DO script.cmm"));
+        stream.write_all(&response_frame(1, 0, &[])).await.unwrap();
+
+        // ... and the next call still round-trips: the unread response for
+        // the first request is discarded by id.
+        let (_, body) = read_tcp_frame(&mut stream).await;
+        assert_eq!(body, text_request_body(2, 0x04, "GO"));
+        stream
+            .write_all(&response_frame(2, 0, &function_payload(0, "went")))
+            .await
+            .unwrap();
+        stream.shutdown().await.ok();
+    });
+
+    let mut client = connect_client(port).await;
+    let result = client
+        .execute_practice_with_timeout("DO script.cmm", Some(Duration::ZERO))
+        .await
+        .unwrap();
+    assert_eq!(result, "", "fire-and-forget reports an empty result text");
+
+    assert_eq!(client.execute("GO").await.unwrap(), "went");
+    client.disconnect().await.unwrap();
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn zero_timeout_never_waits_for_a_response() {
+    // A stalled server must not delay the fire-and-forget call, and the
+    // zero-timeout call must not damage the connection for later calls.
+    let (listener, port) = bind_tcp().await;
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        tcp_handshake(&mut stream).await;
+        let (_, body) = read_tcp_frame(&mut stream).await;
+        assert_eq!(body, text_request_body(1, 0x04, "DO silent.cmm"));
+        // Never answer.
+        tokio::time::sleep(Duration::from_secs(600)).await;
+    });
+
+    let mut client = connect_client(port).await;
+    let started = std::time::Instant::now();
+    let result = client
+        .execute_practice_with_timeout("DO silent.cmm", Some(Duration::ZERO))
+        .await
+        .unwrap();
+    assert_eq!(result, "");
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "fire-and-forget must not wait for a response"
+    );
+
+    // The connection is still healthy: the follow-up call times out on the
+    // response wait, it does not fail as a closed transport.
+    let error = client.execute("GO").await.unwrap_err();
+    assert!(
+        matches!(&error, Error::Timeout(_)),
+        "unexpected error: {error}"
+    );
+
+    client.disconnect().await.unwrap();
+    server.abort();
+}
+
+#[tokio::test]
+async fn read_memory_rejects_lengths_above_16_mib_without_sending() {
+    let (listener, port) = bind_tcp().await;
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        tcp_handshake(&mut stream).await;
+        // No RCL request may arrive; disconnect closes the socket instead.
+        let mut buffer = [0u8; 8];
+        let read = stream.read(&mut buffer).await.unwrap();
+        assert_eq!(read, 0, "expected EOF without any request frame");
+    });
+
+    let mut client = connect_client(port).await;
+    let error = client
+        .read_memory(&address(Some("D"), 0x1000), 16 * 1024 * 1024 + 1)
+        .await
+        .unwrap_err();
+    match &error {
+        Error::InvalidArgument(text) => assert!(text.contains("16777216"), "{text}"),
+        other => panic!("expected InvalidArgument, got {other:?}"),
+    }
+    client.disconnect().await.unwrap();
+    server.await.unwrap();
+}
+
 /// MMU translation failure comes back as `Error::Api` with the FN1 status
 /// and the official error text.
 #[tokio::test]

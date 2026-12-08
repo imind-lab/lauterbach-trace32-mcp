@@ -1187,3 +1187,245 @@ async fn udp_bad_connect_magic_is_a_connection_error() {
     assert!(matches!(error, Error::Connection(_)), "got {error}");
     server.await.unwrap();
 }
+
+#[tokio::test]
+async fn udp_connect_skips_stray_datagrams_and_keeps_retrying() {
+    // A garbage datagram arriving in the connect window (an old packet, a
+    // notification, or noise) must not abort the retry loop: the real ACK
+    // may follow on a later attempt, exactly as udp_sync tolerates.
+    let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let server_port = socket.local_addr().unwrap().port();
+    let server = tokio::spawn(async move {
+        let mut buffer = vec![0u8; MAX_PACKLEN];
+
+        // Attempt 1: answered with a well-formed packet of the wrong type.
+        let (_, client) = socket.recv_from(&mut buffer).await.unwrap();
+        let mut stray = [0u8; 16];
+        stray[0] = 0x99;
+        stray[8..16].copy_from_slice(MAGIC);
+        socket.send_to(&stray, client).await.unwrap();
+
+        // Attempt 2: answered with the right type but a wrong magic.
+        let (_, client) = socket.recv_from(&mut buffer).await.unwrap();
+        let mut stray = [0u8; 16];
+        stray[0] = 0x13;
+        stray[8..16].copy_from_slice(b"WRONG\0\0\0");
+        socket.send_to(&stray, client).await.unwrap();
+
+        // Attempt 3: the real ACK, then the normal sync exchange.
+        let (length, client) = socket.recv_from(&mut buffer).await.unwrap();
+        assert_eq!(length, DEFAULT_PACKLEN, "connect request is padded");
+        assert_eq!(buffer[0], 0x03, "retried connect request");
+        let mut ack = vec![0u8; DEFAULT_PACKLEN];
+        ack[0] = 0x13;
+        ack[2..4].copy_from_slice(&1u16.to_le_bytes());
+        ack[8..16].copy_from_slice(MAGIC);
+        socket.send_to(&ack, client).await.unwrap();
+
+        let (_, _) = socket.recv_from(&mut buffer).await.unwrap();
+        let mut sync_ack = [0u8; 16];
+        sync_ack[0] = 0x12;
+        sync_ack[2..4].copy_from_slice(&1u16.to_le_bytes());
+        sync_ack[8..16].copy_from_slice(MAGIC);
+        socket.send_to(&sync_ack, client).await.unwrap();
+        let (_, _) = socket.recv_from(&mut buffer).await.unwrap();
+
+        // A normal round trip proves the connection is healthy.
+        let (_, rcl) = udp_recv_message(&socket).await;
+        assert_eq!(rcl, vec![0x02, 0x73, 0x00, 0x2a]);
+        udp_send_message(&socket, &client, 1, 0, 0x2a, b"ok", DEFAULT_PACKLEN).await;
+    });
+
+    let mut transport = Transport::open(
+        "127.0.0.1",
+        server_port,
+        Protocol::Udp,
+        Duration::from_secs(2),
+    )
+    .await
+    .unwrap();
+    transport.send_request(&ping(0x2a)).await.unwrap();
+    let response = transport
+        .recv_response(0x2a, Instant::now() + Duration::from_secs(2))
+        .await
+        .unwrap();
+    assert_eq!(response.payload, b"ok");
+    transport.close().await;
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn udp_a_lost_middle_fragment_costs_only_the_current_call() {
+    // A lost fragment of a multi-fragment response desynchronises the
+    // reassembler; the affected call times out, but the next call's
+    // response must reassemble normally (forward progress, no wedge).
+    let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let server_port = socket.local_addr().unwrap().port();
+    let server = tokio::spawn(async move {
+        let client = udp_handshake(&socket).await;
+        udp_recv_message(&socket).await;
+
+        // Response 1 spans fragments 1, 2, 3; fragment 2 is never sent.
+        // The 1-byte tail fragment cannot decode as a response even after
+        // the reassembler absorbs it, and must be skipped, not fatal.
+        let mut message = vec![0u8; 3]; // adaptation prefix
+        message.push(0x00); // status
+        message.push(0x01); // id 1
+        message.extend_from_slice(&[0x11; 2036]); // payload
+
+        let mut fragment = vec![0x01, 0x01, 0x00, 0x00];
+        fragment[2..4].copy_from_slice(&1u16.to_le_bytes());
+        fragment.extend_from_slice(&message[..1020]);
+        socket.send_to(&fragment, client).await.unwrap();
+        // fragment 2 (seq 2) is lost
+
+        let mut fragment = vec![0x01, 0x00, 0x00, 0x00];
+        fragment[2..4].copy_from_slice(&3u16.to_le_bytes());
+        fragment.extend_from_slice(&message[2040..]);
+        socket.send_to(&fragment, client).await.unwrap();
+
+        // Call 2's response: two fragments starting at server seq 4.
+        let (seq, rcl) = udp_recv_message(&socket).await;
+        assert_eq!(seq, 2, "client transmit sequence advances per message");
+        assert_eq!(rcl, vec![0x02, 0x73, 0x00, 0x02]);
+        udp_send_message(&socket, &client, 4, 0, 0x02, &[0x22; 1500], DEFAULT_PACKLEN).await;
+    });
+
+    let mut transport = Transport::open(
+        "127.0.0.1",
+        server_port,
+        Protocol::Udp,
+        Duration::from_secs(2),
+    )
+    .await
+    .unwrap();
+    transport.send_request(&ping(0x01)).await.unwrap();
+    let error = transport
+        .recv_response(0x01, Instant::now() + Duration::from_millis(200))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, Error::Timeout(_)),
+        "the lost fragment must cost this call: {error}"
+    );
+
+    transport.send_request(&ping(0x02)).await.unwrap();
+    let response = transport
+        .recv_response(0x02, Instant::now() + Duration::from_secs(2))
+        .await
+        .unwrap();
+    assert_eq!(response.status, 0);
+    assert_eq!(response.id, 0x02);
+    assert_eq!(response.payload, vec![0x22; 1500]);
+    transport.close().await;
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn udp_late_fragments_of_an_interrupted_message_are_dropped() {
+    // Fragments of the interrupted message arriving after the reassembler
+    // has detected the gap (reordered datagrams) must be dropped and must
+    // not corrupt the next message.
+    let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let server_port = socket.local_addr().unwrap().port();
+    let server = tokio::spawn(async move {
+        let client = udp_handshake(&socket).await;
+        udp_recv_message(&socket).await;
+
+        // Response 1: fragments 1, 2, 3; fragment 2 is delayed until after
+        // fragment 3, i.e. it arrives after the client has detected the
+        // gap. The 5-byte tail fragment decodes only to a foreign id.
+        let mut message = vec![0u8; 3];
+        message.push(0x00);
+        message.push(0x01);
+        message.extend_from_slice(&[0x33; 2040]);
+
+        let mut fragment = vec![0x01, 0x01, 0x00, 0x00];
+        fragment[2..4].copy_from_slice(&1u16.to_le_bytes());
+        fragment.extend_from_slice(&message[..1020]);
+        socket.send_to(&fragment, client).await.unwrap();
+
+        let mut fragment = vec![0x01, 0x00, 0x00, 0x00];
+        fragment[2..4].copy_from_slice(&3u16.to_le_bytes());
+        fragment.extend_from_slice(&message[2040..]);
+        socket.send_to(&fragment, client).await.unwrap();
+
+        let mut fragment = vec![0x01, 0x01, 0x00, 0x00];
+        fragment[2..4].copy_from_slice(&2u16.to_le_bytes());
+        fragment.extend_from_slice(&message[1020..2040]);
+        socket.send_to(&fragment, client).await.unwrap();
+
+        // Call 2's response starts at server seq 4.
+        let (_, rcl) = udp_recv_message(&socket).await;
+        assert_eq!(rcl, vec![0x02, 0x73, 0x00, 0x02]);
+        udp_send_message(&socket, &client, 4, 0, 0x02, &[0x44; 1500], DEFAULT_PACKLEN).await;
+    });
+
+    let mut transport = Transport::open(
+        "127.0.0.1",
+        server_port,
+        Protocol::Udp,
+        Duration::from_secs(2),
+    )
+    .await
+    .unwrap();
+    transport.send_request(&ping(0x01)).await.unwrap();
+    let error = transport
+        .recv_response(0x01, Instant::now() + Duration::from_millis(200))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, Error::Timeout(_)),
+        "the interrupted message must cost this call: {error}"
+    );
+
+    transport.send_request(&ping(0x02)).await.unwrap();
+    let response = transport
+        .recv_response(0x02, Instant::now() + Duration::from_secs(2))
+        .await
+        .unwrap();
+    assert_eq!(response.status, 0);
+    assert_eq!(response.id, 0x02);
+    assert_eq!(response.payload, vec![0x44; 1500]);
+    transport.close().await;
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn udp_response_without_the_adaptation_prefix_still_decodes() {
+    // The 3-byte UDP response prefix is unverified (protocol-spec §4.2 and
+    // §4.8): a scripted response that omits it must still decode through
+    // the raw-datagram fallback.
+    let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let server_port = socket.local_addr().unwrap().port();
+    let server = tokio::spawn(async move {
+        let client = udp_handshake(&socket).await;
+        udp_recv_message(&socket).await;
+
+        // [status][id][payload] directly, without the 3-byte prefix.
+        let message = [0x00, 0x2a, 0xaa];
+        let mut datagram = vec![0x01, 0x00, 0x00, 0x00];
+        datagram[2..4].copy_from_slice(&1u16.to_le_bytes());
+        datagram.extend_from_slice(&message);
+        socket.send_to(&datagram, client).await.unwrap();
+    });
+
+    let mut transport = Transport::open(
+        "127.0.0.1",
+        server_port,
+        Protocol::Udp,
+        Duration::from_secs(2),
+    )
+    .await
+    .unwrap();
+    transport.send_request(&ping(0x2a)).await.unwrap();
+    let response = transport
+        .recv_response(0x2a, Instant::now() + Duration::from_secs(2))
+        .await
+        .unwrap();
+    assert_eq!(response.status, 0);
+    assert_eq!(response.id, 0x2a);
+    assert_eq!(response.payload, vec![0xaa]);
+    transport.close().await;
+    server.await.unwrap();
+}

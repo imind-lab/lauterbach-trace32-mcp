@@ -258,15 +258,16 @@ async fn lists_pdf_files_sorted_with_category_size_and_cache_path() {
     let cache = temp.path().join("cache");
     fs::create_dir_all(&cache).expect("create cache dir");
 
-    // Regular PDFs: only files whose extension is exactly `pdf` count.
+    // Regular PDFs: only regular files whose extension is `pdf`, case-
+    // insensitively, count.
     fs::write(pdf_dir.join("debugger_user_manual.pdf"), vec![b'x'; 2500])
         .expect("write debugger manual");
     fs::write(pdf_dir.join("b_debug.pdf"), vec![b'x'; 100]).expect("write b_debug");
     fs::write(pdf_dir.join("a_xyz_extra.pdf"), vec![b'y'; 1024]).expect("write a_xyz_extra");
     fs::write(pdf_dir.join("plain.pdf"), vec![b'z'; 2048]).expect("write plain");
+    fs::write(pdf_dir.join("upper.PDF"), b"upper").expect("write upper.PDF");
 
     // Noise that must not appear in the listing.
-    fs::write(pdf_dir.join("upper.PDF"), b"ignored").expect("write upper.PDF");
     fs::write(pdf_dir.join("notes.txt"), b"ignored").expect("write notes.txt");
     fs::write(pdf_dir.join("manual.pdf.bak"), b"ignored").expect("write manual.pdf.bak");
     fs::create_dir(pdf_dir.join("folder.pdf")).expect("create folder.pdf");
@@ -307,9 +308,15 @@ async fn lists_pdf_files_sorted_with_category_size_and_cache_path() {
                 "name": "plain.pdf",
                 "pdf_path": path_text(&pdf_dir.join("plain.pdf")),
                 "size_kb": 2,
+            },
+            {
+                "category": "other",
+                "name": "upper.PDF",
+                "pdf_path": path_text(&pdf_dir.join("upper.PDF")),
+                "size_kb": 0,
             }
         ],
-        "total": 4
+        "total": 5
     });
     assert_eq!(value, expected);
 
@@ -340,6 +347,38 @@ async fn lists_pdf_files_sorted_with_category_size_and_cache_path() {
     );
     assert_eq!(no_match, json!({"docs": [], "total": 0}));
 
+    assert_eq!(session.finish().await, 0, "listing must not use the wire");
+}
+
+#[tokio::test]
+async fn listing_matches_pdf_extensions_case_insensitively() {
+    // The MCP resource listing (src/mcp/resources.rs) matches `.pdf`
+    // case-insensitively, so `controller.PDF` must be discoverable here too.
+    let temp = TempDir::new("pdf-case");
+    let t32 = temp.path().join("t32");
+    let pdf_dir = t32.join("pdf");
+    fs::create_dir_all(&pdf_dir).expect("create pdf dir");
+    let cache = temp.path().join("cache");
+
+    fs::write(pdf_dir.join("controller.PDF"), b"x").expect("write controller.PDF");
+    fs::write(pdf_dir.join("manual.Pdf"), b"y").expect("write manual.Pdf");
+    fs::write(pdf_dir.join("notes.txt"), b"ignored").expect("write notes.txt");
+
+    let session = Session::new(&t32, &cache, None).await;
+    let value = json_output(
+        call("list_trace32_docs", &session.context, json!({}))
+            .await
+            .expect("listing must succeed"),
+    );
+
+    assert_eq!(value["total"], json!(2));
+    let names: Vec<&str> = value["docs"]
+        .as_array()
+        .expect("docs must be an array")
+        .iter()
+        .map(|doc| doc["name"].as_str().expect("name string"))
+        .collect();
+    assert_eq!(names, vec!["controller.PDF", "manual.Pdf"]);
     assert_eq!(session.finish().await, 0, "listing must not use the wire");
 }
 

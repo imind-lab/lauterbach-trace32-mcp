@@ -30,13 +30,29 @@ use lauterbach_trace32_mcp::wire::{Frame, FrameBody};
 // ---------------------------------------------------------------------------
 
 #[test]
-fn practice_script_timeout_accepts_only_json_numbers() {
+fn practice_script_timeout_accepts_json_numbers_and_numeric_strings() {
+    // Absent and non-numeric values mean "no deadline" (wait indefinitely).
     assert_eq!(practice_script_timeout(None), None);
     assert_eq!(practice_script_timeout(Some(&json!(null))), None);
-    assert_eq!(practice_script_timeout(Some(&json!("5"))), None);
+    assert_eq!(practice_script_timeout(Some(&json!("abc"))), None);
+    assert_eq!(practice_script_timeout(Some(&json!(" "))), None);
     assert_eq!(practice_script_timeout(Some(&json!(true))), None);
     assert_eq!(practice_script_timeout(Some(&json!([1]))), None);
     assert_eq!(practice_script_timeout(Some(&json!({"seconds": 1}))), None);
+
+    // Numeric strings are trimmed and parsed like JSON numbers.
+    assert_eq!(
+        practice_script_timeout(Some(&json!("5"))),
+        Some(Duration::from_secs(5))
+    );
+    assert_eq!(
+        practice_script_timeout(Some(&json!(" 2.5 "))),
+        Some(Duration::from_secs_f64(2.5))
+    );
+    assert_eq!(
+        practice_script_timeout(Some(&json!("0"))),
+        Some(Duration::ZERO)
+    );
 
     assert_eq!(
         practice_script_timeout(Some(&json!(1.5))),
@@ -456,10 +472,18 @@ async fn evaluate_function_retries_fp_as_x29_and_adds_the_frozen_note() {
             .await
             .unwrap();
 
+        // The fallbacks are gated on an AArch64 CPU() probe.
         let (_, body) = read_tcp_frame(&mut stream).await;
-        assert_eq!(body, text_request_body(2, 0x05, "Register(X29)"));
+        assert_eq!(body, text_request_body(2, 0x05, "CPU()"));
         stream
-            .write_all(&response_frame(2, 0, &function_payload(0x0008, "389504")))
+            .write_all(&response_frame(2, 0, &function_payload(0, "Cortex-A53")))
+            .await
+            .unwrap();
+
+        let (_, body) = read_tcp_frame(&mut stream).await;
+        assert_eq!(body, text_request_body(3, 0x05, "Register(X29)"));
+        stream
+            .write_all(&response_frame(3, 0, &function_payload(0x0008, "389504")))
             .await
             .unwrap();
         stream.shutdown().await.ok();
@@ -510,10 +534,18 @@ async fn evaluate_function_retries_known_spr_names_and_reports_the_encoding() {
             .await
             .unwrap();
 
+        // The fallbacks are gated on an AArch64 CPU() probe.
         let (_, body) = read_tcp_frame(&mut stream).await;
-        assert_eq!(body, text_request_body(2, 0x05, "d.l(spr:0x30520)"));
+        assert_eq!(body, text_request_body(2, 0x05, "CPU()"));
         stream
-            .write_all(&response_frame(2, 0, &function_payload(0x0008, "0")))
+            .write_all(&response_frame(2, 0, &function_payload(0, "Cortex-A53")))
+            .await
+            .unwrap();
+
+        let (_, body) = read_tcp_frame(&mut stream).await;
+        assert_eq!(body, text_request_body(3, 0x05, "d.l(spr:0x30520)"));
+        stream
+            .write_all(&response_frame(3, 0, &function_payload(0x0008, "0")))
             .await
             .unwrap();
         stream.shutdown().await.ok();
@@ -564,10 +596,18 @@ async fn evaluate_function_returns_the_original_error_when_the_fallback_fails() 
             .await
             .unwrap();
 
+        // The fallbacks are gated on an AArch64 CPU() probe.
         let (_, body) = read_tcp_frame(&mut stream).await;
-        assert_eq!(body, text_request_body(2, 0x05, "Register(X29)"));
+        assert_eq!(body, text_request_body(2, 0x05, "CPU()"));
         stream
-            .write_all(&response_frame(2, 90, &function_payload(0, "still broken")))
+            .write_all(&response_frame(2, 0, &function_payload(0, "Cortex-A53")))
+            .await
+            .unwrap();
+
+        let (_, body) = read_tcp_frame(&mut stream).await;
+        assert_eq!(body, text_request_body(3, 0x05, "Register(X29)"));
+        stream
+            .write_all(&response_frame(3, 90, &function_payload(0, "still broken")))
             .await
             .unwrap();
         stream.shutdown().await.ok();

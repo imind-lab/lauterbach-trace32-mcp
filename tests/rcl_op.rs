@@ -43,14 +43,23 @@ fn chunk_length_is_bounded_by_the_official_maxpacketsize() {
 }
 
 #[test]
+fn memory_read_total_is_bounded_at_16_mib() {
+    assert_eq!(
+        lauterbach_trace32_mcp::rcl::op::MAX_MEMORY_READ_TOTAL,
+        16 * 1024 * 1024,
+        "read_memory rejects lengths above 16 MiB before sending"
+    );
+}
+
+#[test]
 fn target_state_uses_the_frozen_labels_and_halt_test() {
     let cases = [
         (0, "stopped", false),
         (1, "running", false),
         (2, "halted", true),
         (3, "background_running", false),
-        (4, "unknown", false),
-        (u64::MAX, "unknown", false),
+        (4, "state_4", false),
+        (u64::MAX, "state_18446744073709551615", false),
     ];
     for (value, label, halted) in cases {
         let state = TargetState(value);
