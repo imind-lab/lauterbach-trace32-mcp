@@ -41,3 +41,8 @@ rmcp = { version = "3.12", features = ["client"] }
 
 [profile.release]
 lto = true
+codegen-units = 1
+strip = true
+# 注意：不设 panic = "abort"。MCP server 是长驻进程，panics 应保持可观测
+# （tracing 默认 hook 打印后退出），且 rmcp/tokio 生态可能依赖 unwind
+# 语义；panic 处理与本项目的"自包含"目标无关。

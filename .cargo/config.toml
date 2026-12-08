@@ -1,0 +1,73 @@
+# 交叉编译为自包含二进制（Windows / Linux）
+#
+# 目标：Windows 与 Linux 产物除操作系统自身外不依赖任何外部 DLL/so，
+# 单文件拷贝即用。
+#
+# 前置（一次性，官方自包含 tarball 优先——brew 版 zig 依赖 llvm@22 下载易失败）：
+#   curl -L -o /tmp/zig.tar.xz \
+#     https://ziglang.org/download/0.17.1/zig-aarch64-macos-0.17.1.tar.xz
+#   tar -xJf /tmp/zig.tar.xz -C ~/tools && mv ~/tools/zig-aarch64-macos-0.17.1 ~/tools/zig-0.17.1
+#   export PATH="$HOME/tools/zig-0.17.1:$PATH"     # 或 Linux x86_64 换对应 tarball
+#   rustup target add x86_64-unknown-linux-musl x86_64-pc-windows-gnu
+#
+# 另需两个 wrapper（放 PATH，见下）。zig 0.17 的 target query 拒绝带
+# vendor 的 triple（cc-rs 对 clang 编译器会附加 --target=x86_64-unknown-
+# linux-musl），wrapper 过滤该参数并传入无 vendor 形式；同时 rustc 的
+# "-C linker=" 不做参数拆词，linker 也必须指向 wrapper 而非 "zig cc ..."。
+#   ~/tools/zig-0.17.1/bin/muslcc:
+#     #!/bin/sh
+#     out=""; for a in "$@"; do case "$a" in --target=*) continue;; *) out="$out $a";; esac; done
+#     exec zig cc -target x86_64-linux-musl $out
+#   ~/tools/zig-0.17.1/bin/wincc:  同上，-target x86_64-windows-gnu
+#   ~/tools/zig-0.17.1/bin/zigdlltool:   # Windows 构建必需
+#     #!/bin/sh
+#     exec zig dlltool "$@"
+#   ln -sf zigdlltool ~/tools/zig-0.17.1/bin/x86_64-w64-mingw32-dlltool
+#   # （cc-rs 硬编码调用 x86_64-w64-mingw32-dlltool 且无视 DLLTOOL 环境
+#   #   变量，只能以同名文件出现在 PATH 上；zigdlltool 服务于 getrandom
+#   #   等 crate 生成 import lib 的场合）
+#
+# 构建（Linux 产物，musl 静态链接，无 glibc/so 依赖）：
+#   export PATH="$HOME/tools/zig-0.17.1/bin:$HOME/tools/zig-0.17.1:$PATH"
+#   CC_x86_64_unknown_linux_musl=muslcc AR_x86_64_unknown_linux_musl="zig ar" \
+#   cargo build --release --target x86_64-unknown-linux-musl
+#   # 产物: target/x86_64-unknown-linux-musl/release/lauterbach-trace32-mcp
+#   # 验证: file <二进制> 应显示 "statically linked"；
+#   #       readelf -d <二进制> 的 NEEDED 段为空
+#
+# 构建（Windows 产物，crt-static，仅依赖 Windows 系统组件）：
+#   前置: brew install mingw-w64     （zig 0.15+ 不再随附 mingw 运行库
+#     import lib；wincc 经 -L 引用其 lib 目录，并把 -lmsvcrt/
+#     -lsynchronization 改写为 -l:lib<name>.a 显式形式——zig 对已知
+#     系统 DLL 名只按 <name>.dll 查找，import lib 名是 lib<name>.a）
+#   export PATH="$HOME/tools/zig-0.17.1/bin:$HOME/tools/zig-0.17.1:$PATH"
+#   CC_x86_64_pc_windows_gnu=wincc AR_x86_64_pc_windows_gnu="zig ar" \
+#   cargo build --release --target x86_64-pc-windows-gnu
+#   # 产物: target/x86_64-pc-windows-gnu/release/lauterbach-trace32-mcp.exe
+#   # 验证: objdump -p <exe> 的 DLL Name 应只有 KERNEL32/ntdll/ws2_32/
+#   #       api-ms-win-*（Windows 系统组件），无 libgcc_s_seh-1.dll /
+#   #       libwinpthread-1.dll / vcruntime140.dll
+#
+# 链接器经 wrapper（见上 "另需两个 wrapper"）：rustc 的 "-C linker=" 不做
+# 参数拆词，也不能经 cargo 的 target.<triple>.linker 键携带参数（只接受
+# 字符串），因此 wrapper 同时充当 C 编译器与最终链接器。
+#
+# crt-static:
+#   - musl 目标默认即静态，此处显式声明以固定行为；
+#   - windows-gnu 目标静态链接 libgcc/libwinpthread，产物不再依赖
+#     libgcc_s_seh-1.dll / libwinpthread-1.dll。
+[target.x86_64-unknown-linux-musl]
+rustflags = [
+  "-C", "target-feature=+crt-static",
+  # rustc 的 musl self-contained 组件 (rcrt1.o 等) 与 zig 注入的 crt1.o
+  # 重复定义 _start —— 全部关闭 self-contained（稳定选项），crt/libc/
+  # unwind 均由 zig 作为完整 musl 工具链提供。
+  "-C", "link-self-contained=no",
+  "-C", "linker=muslcc",
+]
+
+[target.x86_64-pc-windows-gnu]
+rustflags = [
+  "-C", "target-feature=+crt-static",
+  "-C", "linker=wincc",
+]
