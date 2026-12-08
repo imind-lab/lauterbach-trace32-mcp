@@ -23,7 +23,7 @@
 
 ## 2. 范围
 
-- **51 个 MCP 工具**，声明在 `src/schema/`，实现在 `src/tools/`；
+- **59 个 MCP 工具**，声明在 `src/schema/`，实现在 `src/tools/`；
 - **2 个 MCP Resources**：`trace32://docs/<filename>`、`trace32://hints`（`src/mcp/resources.rs`）；
 - **stdio transport** 的 MCP 服务进程；TRACE32 侧经 Remote API（TCP/UDP，默认
   `localhost:20000`）通信；

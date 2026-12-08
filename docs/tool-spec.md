@@ -1,6 +1,6 @@
 # TRACE32 MCP 服务器工具行为规范
 
-本文件定义 51 个 MCP 工具的外部行为契约：入参、成功结果 JSON 形状、错误语义、副作用、依赖条件与复合工具的降级规则。工具名、参数名、参数类型、默认值与枚举值以 `docs/baseline/contract.json` 为冻结基线；结果形状、固定文本与错误类别以本文件为准。
+本文件定义 59 个 MCP 工具的外部行为契约：入参、成功结果 JSON 形状、错误语义、副作用、依赖条件与复合工具的降级规则。工具名、参数名、参数类型、默认值与枚举值以 `docs/baseline/contract.json` 为冻结基线；结果形状、固定文本与错误类别以本文件为准。
 
 不在本文件范围内：MCP resources（`trace32://docs/<filename>`、`trace32://hints`）、server instructions、CLI/环境变量、线协议字节格式。这些由独立文档或实现规范覆盖。
 
@@ -176,7 +176,7 @@
 
 #### 数值转换细节
 
-- `core`：寄存器工具转换为 `i16`，`set_breakpoint` 转换为 `u32`；超出范围按 Rust `as` 截断（不回绕检查）。
+- `core`：寄存器工具转换为 `i16`，`set_breakpoint` 转换为 `u32`；负值视为未指定（不发送 `CO` 标签），超出上界（寄存器工具 `i16::MAX`、`set_breakpoint` `u32::MAX`）报 `ValueError`，不做 Rust `as` 截断。
 - `size`：`u64`；`0` 合法。
 - `length`：`u64` 后转 `usize`。
 - `read_memory_typed`/`write_memory_typed` 的类型/字节序在 handler 内再次校验，非法值返回 `ValueError`（即使 schema 已限定）。
@@ -991,6 +991,7 @@ op0<<16 | op1<<12 | CRn<<8 | CRm<<4 | op2
 
 - 未连接 → `RuntimeError`
 - `command` 缺失/类型不符 → `ValueError`
+- 命令文本过大（编码后超过 Remote API 单帧上限 `0x40f8`，约 16 KB）→ `ValueError`，连接保持可用
 - T32 命令失败（族 Command）：FN1 → `CommandError`；状态 2/3/113/255 → `FunctionError`；其他按映射
 - 传输失败 → `ApiConnectionError` / `TimeoutError`
 
@@ -1051,6 +1052,7 @@ AArch64 SPR 回退：
 
 - 未连接 → `RuntimeError`
 - `function` 缺失/类型不符 → `ValueError`
+- 表达式文本过大（编码后超过 Remote API 单帧上限 `0x40f8`，约 16 KB）→ `ValueError`，连接保持可用
 - 函数求值失败（族 Function）：FN1 → `FunctionError`；状态 2/3/113/255 → `FunctionError`；6 → `MemoryReadAccessError`；其他按映射
 
 **副作用**：执行 PRACTICE 函数；若函数有副作用（如 `Register.Set`）则生效。
@@ -1068,7 +1070,7 @@ AArch64 SPR 回退：
 | 参数 | 类型 | 必填 | 默认 | 允许值 / 说明 |
 |---|---|---|---|---|
 | `script_path` | string | 是 | — | CMM 路径，可含脚本参数 |
-| `timeout` | number | 否 | —（无限等待） | 任意数值；仅 JSON number 生效；≤0/NaN → 0 超时（不等待完成）；极大值 → 最长可表示时长 |
+| `timeout` | number/string | 否 | —（无限等待） | 任意数值；JSON 数字或数字字符串（trimmed）生效；其余值（缺失/非数字）→ 无限等待；≤0/NaN → 0 超时（fire-and-forget：命令仍会发送，但不等待完成）；极大值 → 最长可表示时长 |
 
 **成功结果**
 
@@ -1078,6 +1080,7 @@ AArch64 SPR 回退：
 
 - 未连接 → `RuntimeError`
 - `script_path` 缺失/类型不符 → `ValueError`
+- 命令文本过大（编码后超过 Remote API 单帧上限 `0x40f8`，约 16 KB）→ `ValueError`，连接保持可用
 - T32 侧：脚本失败/超时；具体类别取决于操作族（通常 `PracticeError` 或 `CommandError`，超时为 `TimeoutError`；见 §待确认项）
 - 传输失败 → `ApiConnectionError`
 
@@ -1152,7 +1155,7 @@ AArch64 SPR 回退：
 | 参数 | 类型 | 必填 | 默认 | 允许值 / 说明 |
 |---|---|---|---|---|
 | `address` | string | 是 | — | 地址形式见 §参数校验；可带 `D:`/`P:` 访问类 |
-| `length` | integer | 是 | — | 字节数；非整数/负数/类型不符 → `ValueError` |
+| `length` | integer | 是 | — | 字节数；非整数/负数/类型不符 → `ValueError`；上限 16777216（16 MiB），超过 → `ValueError`（避免拆成数万次往返） |
 
 **成功结果**
 
@@ -1257,7 +1260,7 @@ AArch64 SPR 回退：
 | 参数 | 类型 | 必填 | 默认 | 允许值 / 说明 |
 |---|---|---|---|---|
 | `name` | string | 是 | — | 寄存器名，如 `PC`、`SP`、`R0` |
-| `core` | integer | 否 | — | 目标核号；转换为 i16 |
+| `core` | integer | 否 | — | 目标核号；`0..=32767`，负值视为未指定，超出报 `ValueError` |
 
 **成功结果**
 
@@ -1283,13 +1286,13 @@ SPR 回退：
 {"core":0,"name":"ESR_EL1","note":"AArch64 system registers are not in the T32 register window (CPU/FPU/VPU only); read via the SPR access class: d.l(spr:0x30520) (SPR address = MRS encoding op0<<16|op1<<12|CRn<<8|CRm<<4|op2). The SPR read follows PowerView's current core focus; `core` is echoed only.","spr":"0x30520","unit":"SPR","value":0,"width":32}
 ```
 
-- 回退仅当寄存器窗口错误消息小写包含 `register not found`。
+- 回退仅当寄存器窗口错误消息小写包含 `register not found`，且 `CPU()` 探测判定目标为 AArch64 时触发；非 AArch64 目标直接返回原始错误，不发送 `Register(X29)`/`d.l(spr:…)` 等 AArch64-only 表达式。
 - `CurrentEL` 走不可读分支，返回 `RegisterError`。
 
 **错误**
 
 - 未连接 → `RuntimeError`
-- `name` 缺失/类型不符 → `ValueError`
+- `name` 缺失/类型不符、`core` 越界（> 32767）→ `ValueError`
 - 寄存器失败（族 Register）：状态 90/91/93 → `RegisterError`；92 → `RegisterError`（未找到），并可能进入 AArch64 回退
 - 回退失败 → `RegisterError`（见 §稳定文本）
 - 传输失败 → `ApiConnectionError` / `TimeoutError`
@@ -1308,7 +1311,7 @@ SPR 回退：
 
 | 参数 | 类型 | 必填 | 默认 | 允许值 / 说明 |
 |---|---|---|---|---|
-| `core` | integer | 否 | — | 目标核号；转换为 i16 |
+| `core` | integer | 否 | — | 目标核号；`0..=32767`，负值视为未指定，超出报 `ValueError` |
 | `unit` | string | 否 | — | `CPU`、`FPU`、`VPU`（大小写不敏感） |
 
 **成功结果**
@@ -1322,7 +1325,7 @@ JSON 数组，每项为 `read_register` 的寄存器对象（字段可省略）�
 **错误**
 
 - 未连接 → `RuntimeError`
-- `unit` 非法 → `ValueError`（`invalid register unit ...`）
+- `unit` 非法 → `ValueError`（`invalid register unit ...`）；`core` 越界（> 32767）→ `ValueError`
 - 寄存器枚举失败（族 Register）→ `RegisterError`；其他状态按映射
 
 **副作用**：无。
@@ -1341,7 +1344,7 @@ JSON 数组，每项为 `read_register` 的寄存器对象（字段可省略）�
 |---|---|---|---|---|
 | `name` | string | 是 | — | 寄存器名 |
 | `value` | 无 JSON type 约束 | 是 | — | 整数（CPU/VPU）或浮点（FPU）；原样传给客户端 |
-| `core` | integer | 否 | — | 目标核号；转换为 i16 |
+| `core` | integer | 否 | — | 目标核号；`0..=32767`，负值视为未指定，超出报 `ValueError` |
 
 **成功结果**
 
@@ -1354,7 +1357,7 @@ JSON 数组，每项为 `read_register` 的寄存器对象（字段可省略）�
 **错误**
 
 - 未连接 → `RuntimeError`
-- `name` 缺失、`value` 缺失 → `ValueError`
+- `name` 缺失、`value` 缺失、`core` 越界（> 32767）→ `ValueError`
 - 寄存器写失败（族 Register）→ `RegisterError`；其他状态按映射
 
 **副作用**：修改目标寄存器；可能影响程序执行（如写 PC）。
@@ -1374,7 +1377,7 @@ JSON 数组，每项为 `read_register` 的寄存器对象（字段可省略）�
 | 参数 | 类型 | 必填 | 默认 | 允许值 / 说明 |
 |---|---|---|---|---|
 | `address` | string | 是 | — | 地址形式见 §参数校验 |
-| `core` | integer | 否 | — | 目标核号；转换为 u32 |
+| `core` | integer | 否 | — | 目标核号；`0..=4294967295`，负值视为未指定，超出报 `ValueError` |
 | `enabled` | boolean | 否 | `true` | 仅 JSON bool 生效；其他类型按 `true` |
 | `impl` | string | 否 | `"AUTO"` | `AUTO`、`SOFT`、`ONCHIP`、`HARD`、`MARK`（大小写不敏感） |
 | `size` | integer | 否 | — | 断点大小（字节） |
@@ -1389,12 +1392,12 @@ JSON 数组，每项为 `read_register` 的寄存器对象（字段可省略）�
 - `address`（string）：入参原样。
 - `breakpoint`（string）：断点 Display 文本，格式见 §稳定文本。
 - `type`/`impl`（string）：入参原样，缺失时为默认值。
-- `function`/`source_file`/`source_line`：对 `address` 原样拼成 `D:<address>` 做符号解析；失败为 `null`。若地址已带访问类，可能解析失败但断点仍设置成功。
+- `function`/`source_file`/`source_line`：对地址数值规范化后拼成 `D:0x<hex>` 做符号解析（入参是否带访问类不影响）；失败为 `null`。
 
 **错误**
 
 - 未连接 → `RuntimeError`
-- `address` 解析失败、`type`/`impl` 非法 → `ValueError`
+- `address` 解析失败、`type`/`impl` 非法、`core` 越界（> 4294967295）→ `ValueError`
 - 断点设置失败（族 BreakpointWrite）→ `BreakpointError`（含地址错误）
 - 传输失败 → `ApiConnectionError` / `TimeoutError`
 
@@ -1699,7 +1702,7 @@ JSON 数组；每项：
 
 | 参数 | 类型 | 必填 | 默认 | 允许值 / 说明 |
 |---|---|---|---|---|
-| `address` | string | 否 | 当前 PC | 地址文本；原样拼入 `D:` 前缀 |
+| `address` | string | 否 | 当前 PC | 地址文本；可解析的地址归一化为 `D:0x…`（避免访问类形式双重加前缀），符号名原样拼入 `D:` 前缀 |
 
 **成功结果**
 
@@ -1887,7 +1890,7 @@ JSON 数组；每项：
 
 | 参数 | 类型 | 必填 | 默认 | 允许值 / 说明 |
 |---|---|---|---|---|
-| `depth` | integer | 否 | `20` | 最大帧数；非整数/负数用默认值 |
+| `depth` | integer | 否 | `20` | 最大帧数；非整数/负数用默认值；`0..=1024`，超出报 `ValueError` |
 
 **成功结果**
 
@@ -2134,9 +2137,11 @@ JSON 数组；每项：
 
 | 参数 | 类型 | 必填 | 默认 | 允许值 / 说明 |
 |---|---|---|---|---|
-| `end_address` | string | 是 | — | 区间结束地址；`parse_int` 解析，失败按 0，负值按 `u64` 回绕 |
+| `end_address` | string | 是 | — | 区间结束地址；先按地址语法解析（访问类 `D:`/`P:` 取其数值），否则 `parse_int` 解析，失败按 0，负值按 `u64` 回绕 |
 | `pattern` | string | 是 | — | 十六进制字节串（规则同 §参数校验） |
-| `start_address` | string | 是 | — | 区间起始地址；`parse_int` 解析，失败按 0，负值按 `u64` 回绕 |
+| `start_address` | string | 是 | — | 区间起始地址；先按地址语法解析（访问类 `D:`/`P:` 取其数值），否则 `parse_int` 解析，失败按 0，负值按 `u64` 回绕 |
+
+**限制**：区间跨度（`end - start`）超过 16 MiB 时返回 `ValueError`，防止一次调用独占共享连接。
 
 **成功结果**
 
@@ -2339,7 +2344,7 @@ JSON 数组；每项：
 
 | 参数 | 类型 | 必填 | 默认 | 允许值 / 说明 |
 |---|---|---|---|---|
-| `access_width` | string | 否 | `"long"` | `byte`（1 字节）、`word`（2 字节）、`long`（4 字节）；其他值按 `long` 处理但仍原样回显 |
+| `access_width` | string | 否 | `"long"` | `byte`（1 字节）、`word`（2 字节）、`long`（4 字节）；其他拼写报 `ValueError` |
 | `address` | string | 是 | — | 寄存器地址，地址形式见 §参数校验 |
 
 **成功结果**
@@ -2356,7 +2361,7 @@ JSON 数组；每项：
 **错误**
 
 - 未连接 → `RuntimeError`
-- `address` 解析失败 → `ValueError`
+- `address` 解析失败、`access_width` 非法（非 `byte`/`word`/`long`）→ `ValueError`
 - 内存读失败（族 MemoryRead）→ `MemoryReadAccessError`；其他状态按映射
 
 **副作用**：无（只读内存）。
@@ -2459,7 +2464,7 @@ JSON 数组；每项：
 
 - `text`：窗口文本（lossy UTF-8，截止到 T32 报告的 actual 字节数）。
 - `bytes_read`：实际字节数。
-- `truncated`：`bytes_read >= requested - 1` 时 true，提示调用方用 `offset` 分页。
+- `truncated`：`bytes_read > 0 && bytes_read >= requested - 1` 时 true（空窗口恒为 false），提示调用方用 `offset` 分页。
 
 **错误**
 
