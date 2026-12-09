@@ -95,12 +95,49 @@ impl PdfCache {
         let output = run_pdftotext(&self.program, pdf, self.timeout)?;
         let text = String::from_utf8_lossy(&output).into_owned();
 
-        // Cache entries are addressed by the source PDF's checksum (one atomic
-        // rename per entry), so two concurrent extractions of different
-        // versions of the same document write different files and can never
-        // tear an entry or serve one version's text under another's checksum.
-        write_atomic(&self.cache_path(stem, &checksum), text.as_bytes())?;
+        // TOCTOU guard: the checksum above was taken before `pdftotext` ran;
+        // a file that changed meanwhile would make its extracted text a
+        // half-consistent entry under the old checksum. Only a stable file
+        // populates the checksum-addressed cache; the text is returned either
+        // way and the next call re-checks and re-extracts.
+        if file_md5(pdf).is_ok_and(|after| after == checksum) {
+            // Cache entries are addressed by the source PDF's checksum (one
+            // atomic rename per entry), so two concurrent extractions of
+            // different versions of the same document write different files
+            // and can never tear an entry or serve one version's text under
+            // another's checksum.
+            match write_atomic(&self.cache_path(stem, &checksum), text.as_bytes()) {
+                Ok(()) => {
+                    // A write prunes the other cached versions of the same
+                    // document, so the per-document cache cannot grow without
+                    // bound over a firmware's history. A prune failure is
+                    // harmless (one stale entry lingers) and best-effort.
+                    prune_other_versions(&self.root, stem, &checksum);
+                }
+                // Cache maintenance is best-effort: the extracted text is
+                // valid and reusable for this call even when it cannot be
+                // persisted (full disk, read-only cache); the next call
+                // simply re-extracts.
+                Err(error) => tracing::warn!(
+                    "PDF cache write failed for '{}': {error}; the text is returned without caching",
+                    pdf.display()
+                ),
+            }
+        }
         Ok(text)
+    }
+
+    /// The cache file the extracted text of `pdf` lives in, whether it
+    /// exists yet or not (`<root>/<stem>.<md5>.txt`).
+    ///
+    /// Returns `None` when the PDF has no file name to cache under or its
+    /// checksum cannot be read. Callers that advertise the path (the
+    /// documentation tools' `txt_path` field) ask `PdfCache` itself so the
+    /// reported name can never drift from the real cache addressing.
+    pub fn cache_path_for(&self, pdf: &Path) -> Option<PathBuf> {
+        let checksum = file_md5(pdf).ok()?;
+        let stem = pdf.file_stem()?;
+        Some(content_path(&self.root, stem, &checksum))
     }
 
     fn cache_path(&self, stem: &std::ffi::OsStr, checksum: &str) -> PathBuf {
@@ -115,6 +152,44 @@ fn content_path(root: &Path, stem: &std::ffi::OsStr, checksum: &str) -> PathBuf 
     name.push(checksum);
     name.push(".txt");
     root.join(name)
+}
+
+/// Remove every cached version of `stem` other than `keep_checksum`.
+///
+/// The entry just written is the newest extraction of the document; older
+/// revisions accumulate one file per PDF change and would otherwise grow the
+/// cache without bound. Purely best-effort: an entry that cannot be removed
+/// (read-only cache, concurrent writer) simply lingers. Only files matching
+/// the `<stem>.<md5>.txt` shape are touched, so unrelated files in the cache
+/// root are left alone.
+fn prune_other_versions(root: &Path, stem: &std::ffi::OsStr, keep_checksum: &str) {
+    // A non-UTF-8 stem cannot match a cache file name we would have written
+    // (`content_path` builds it from the same stem, which the rename already
+    // handled), so there is nothing to prune.
+    let Some(stem) = stem.to_str() else {
+        return;
+    };
+    let prefix = format!("{stem}.");
+    let keep = format!("{keep_checksum}.txt");
+    let Ok(entries) = fs::read_dir(root) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let Ok(file_name) = entry.file_name().into_string() else {
+            continue;
+        };
+        let Some(rest) = file_name.strip_prefix(&prefix) else {
+            continue;
+        };
+        if rest == keep {
+            continue;
+        }
+        // `<md5>.txt` is exactly 36 characters; anything else under the stem
+        // prefix (a directory, another file shape) is not a cache version.
+        if rest.len() == 36 && rest.ends_with(".txt") {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
 }
 
 fn validate_pdf(pdf: &Path) -> Result<()> {

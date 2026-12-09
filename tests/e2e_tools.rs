@@ -173,8 +173,8 @@ fn parse_request(body: &[u8]) -> Request {
         0x74 => (String::new(), 0, 0, body.get(12..).unwrap_or(&[]).to_vec()),
         _ => (String::new(), 0, 0, Vec::new()),
     };
-    let register_name = if command == 0x74 && option == 0x25 {
-        // body: [len][74][25][id][width u16][NM u16][padded_len u16][name...]
+    let register_name = if command == 0x74 && matches!(option, 0x25 | 0x26) {
+        // body: [len][74][25/26][id][width u16][NM u16][padded_len u16][name...]
         let padded = body
             .get(8..10)
             .and_then(|bytes| bytes.try_into().ok())
@@ -486,13 +486,30 @@ async fn run_practice_script_reports_completion() {
 
 #[tokio::test]
 async fn get_and_set_practice_macro_round_trip() {
-    let (client, server, _connected) = setup(|request| match (request.command, request.option) {
-        (0x72, 0x04) if request.text == "PRINT &g_cnt" => (0, Vec::new()),
-        (0x76, 0x00) => (0, message_payload(0, "g_cnt=7")),
-        (0x72, 0x04) if request.text == "GLOBAL &g_cnt" || request.text == r#"&g_cnt="v""# => {
-            (0, Vec::new())
+    // The message-pump answers the first `T32_GetMessage` (the drain sentinel)
+    // with an empty line and the second with the macro line.
+    let pumps = std::cell::Cell::new(0usize);
+    let (client, server, _connected) = setup(move |request| {
+        match (request.command, request.option) {
+            // get_practice_macro drains the message area first: a bare
+            // `PRINT` pushes an empty sentinel line, `T32_GetMessage` pops
+            // it, then the macro line is printed and read back.
+            (0x72, 0x04) if request.text == "PRINT" => (0, Vec::new()),
+            (0x76, 0x00) => {
+                let pump = pumps.get();
+                pumps.set(pump + 1);
+                if pump == 0 {
+                    (0, message_payload(0, ""))
+                } else {
+                    (0, message_payload(0, "g_cnt=7"))
+                }
+            }
+            (0x72, 0x04) if request.text == "PRINT &g_cnt" => (0, Vec::new()),
+            (0x72, 0x04) if request.text == "GLOBAL &g_cnt" || request.text == r#"&g_cnt="v""# => {
+                (0, Vec::new())
+            }
+            _ => (90, b"unexpected request".to_vec()),
         }
-        _ => (90, b"unexpected request".to_vec()),
     })
     .await;
 
@@ -873,10 +890,14 @@ async fn read_register_skips_aarch64_fallbacks_when_the_cpu_is_not_aarch64() {
     // On a non-AArch64 target the SPR/alias fallbacks must not fire, even
     // when the register-window read reports "register not found": the
     // original error is returned instead of retrying an AArch64-only
-    // expression such as Register(X29) or d.l(spr:...).
+    // expression such as Register(X29) or d.l(spr:...). The ISA probe is
+    // Register(CurrentEL) — a register that exists only on AArch64 — rather
+    // than a CPU() name-list match, which missed mainstream AArch64 cores.
     let (client, server, _connected) =
         setup(move |request| match (request.command, request.option) {
-            (0x72, 0x05) if request.text == "CPU()" => (0, function_payload(0, "Infineon TriCore")),
+            (0x72, 0x05) if request.text == "Register(CurrentEL)" => {
+                (92, b"register not found\0".to_vec())
+            }
             (0x74, 0x25) => (92, b"register not found\0".to_vec()),
             _ => (90, b"unexpected request".to_vec()),
         })
@@ -902,13 +923,18 @@ async fn read_register_skips_aarch64_fallbacks_when_the_cpu_is_not_aarch64() {
 }
 
 #[tokio::test]
-async fn read_register_runs_aarch64_fallbacks_when_the_cpu_is_aarch64() {
-    // The SPR fallback must still fire on an AArch64 target: ESR_EL1 is not
-    // in the register window, so the read fails and the d.l(spr:...) path
-    // resolves the value through the CPU() probe.
+async fn read_register_runs_aarch64_fallbacks_even_outside_the_cpu_name_list() {
+    // The SPR fallback must fire on any AArch64 target: ESR_EL1 is not in
+    // the register window, so the read fails and the d.l(spr:...) path
+    // resolves the value. The ISA is probed through Register(CurrentEL)
+    // (AArch64-only) so mainstream cores that a CPU() name list missed
+    // (Cortex-A73/A77, X-series, Neoverse, Apple M-series) still fall back.
+    // No CPU() request may appear on the wire at all.
     let (client, server, _connected) =
         setup(move |request| match (request.command, request.option) {
-            (0x72, 0x05) if request.text == "CPU()" => (0, function_payload(0, "Cortex-A53")),
+            (0x72, 0x05) if request.text == "Register(CurrentEL)" => {
+                (0, function_payload(0x0002, "2"))
+            }
             (0x72, 0x05) if request.text == "d.l(spr:0x30520)" => {
                 (0, function_payload(0x0008, "16"))
             }
@@ -922,6 +948,70 @@ async fn read_register_runs_aarch64_fallbacks_when_the_cpu_is_aarch64() {
     assert_eq!(value["value"], json!(16));
     assert_eq!(value["unit"], json!("SPR"));
     assert_eq!(value["name"], json!("ESR_EL1"));
+
+    client.cancel().await.expect("cancel client");
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn write_register_runs_aarch64_fallbacks() {
+    // `write_register` mirrors `read_register`: a window read that fails
+    // with "register not found" retries the write through the AArch64
+    // fallbacks — the `FP` alias as `X29`, and known SPR names through the
+    // SPR access class — gated on the Register(CurrentEL) ISA probe. No
+    // CPU() request may appear on the wire.
+    let (client, server, _connected) =
+        setup(move |request| match (request.command, request.option) {
+            (0x72, 0x05) if request.text == "Register(CurrentEL)" => {
+                (0, function_payload(0x0002, "2"))
+            }
+            (0x74, 0x25) if request.register_name == "X29" => {
+                (0, register_object_payload(b"X3", &[0, 0, 0, 0]))
+            }
+            (0x74, 0x25) if request.register_name == "FP" => (92, b"register not found\0".to_vec()),
+            (0x74, 0x25) if request.register_name == "ESR_EL1" => {
+                (92, b"register not found\0".to_vec())
+            }
+            // The alias write lands on X29 through the register window and
+            // the SPR write through the DATA command (0x72/0x04).
+            (0x74, 0x26) if request.register_name == "X29" => (0, Vec::new()),
+            (0x72, 0x04) if request.text == "d.l(spr:0x30520):0x2A" => (0, Vec::new()),
+            _ => (90, b"unexpected request".to_vec()),
+        })
+        .await;
+
+    // SPR write through the access class.
+    let spr = call(
+        &client,
+        "write_register",
+        json!({"name": "ESR_EL1", "value": 42}),
+    )
+    .await;
+    assert_eq!(spr["name"], json!("ESR_EL1"));
+    assert_eq!(spr["spr"], json!("0x30520"));
+    assert_eq!(spr["unit"], json!("SPR"));
+    assert_eq!(spr["value"], json!(42));
+    assert_eq!(spr["width"], json!(32));
+    assert!(
+        spr["note"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("written via the SPR access class"),
+        "note should describe the SPR write: {spr}"
+    );
+
+    // Alias write through X29.
+    let alias = call(&client, "write_register", json!({"name": "FP", "value": 7})).await;
+    assert_eq!(alias["alias_of"], json!("X29"));
+    assert_eq!(alias["unit"], json!("CPU"));
+    assert_eq!(alias["value"], json!(7));
+    assert!(
+        alias["note"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("alias of X29"),
+        "note should describe the alias write: {alias}"
+    );
 
     client.cancel().await.expect("cancel client");
     server.await.unwrap();

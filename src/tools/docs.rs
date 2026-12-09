@@ -19,9 +19,8 @@
 //! trims the window, and renders line breaks as ` | `. Empty queries include
 //! every extractable document without a `snippets` field.
 
-use std::ffi::OsString;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use serde_json::{Map, Value, json};
 
@@ -76,14 +75,6 @@ fn doc_category(name: &str) -> String {
     }
 }
 
-/// The cache text path [`PdfCache`] uses for `pdf`, when the name has a stem.
-fn cache_text_path(cache_dir: &Path, pdf: &Path) -> Option<PathBuf> {
-    let stem = pdf.file_stem()?;
-    let mut file_name = OsString::from(stem);
-    file_name.push(".txt");
-    Some(cache_dir.join(file_name))
-}
-
 /// Scan `<t32_dir>/pdf` for regular files whose extension is `pdf`, compared
 /// case-insensitively (matching how the MCP resource listing in
 /// `src/mcp/resources.rs` discovers the same files).
@@ -92,7 +83,7 @@ fn cache_text_path(cache_dir: &Path, pdf: &Path) -> Option<PathBuf> {
 /// empty list. Results are sorted by file name in byte order. Takes only the
 /// paths it reads so the caller can move it into
 /// [`tokio::task::spawn_blocking`].
-fn scan_docs_in(t32_dir: &std::path::Path, cache_dir: &std::path::Path) -> Vec<DocEntry> {
+fn scan_docs_in(t32_dir: &std::path::Path, cache: &PdfCache) -> Vec<DocEntry> {
     let pdf_dir = t32_dir.join("pdf");
     let mut docs = Vec::new();
 
@@ -121,7 +112,10 @@ fn scan_docs_in(t32_dir: &std::path::Path, cache_dir: &std::path::Path) -> Vec<D
         let Ok(metadata) = entry.metadata() else {
             continue;
         };
-        let txt_path = cache_text_path(cache_dir, &path)
+        // The real cache file is `<stem>.<md5>.txt` (PdfCache's content
+        // addressing); the path is only reported when it already exists.
+        let txt_path = cache
+            .cache_path_for(&path)
             .filter(|candidate| fs::metadata(candidate).is_ok_and(|meta| meta.is_file()));
 
         docs.push(DocEntry {
@@ -159,9 +153,12 @@ pub fn list_trace32_docs(context: ToolContext, arguments: Value) -> ToolFuture {
         let cache_dir = context.config.cache_dir.clone();
         // Directory scanning is blocking filesystem work; keep it off the
         // async runtime (CLAUDE.md rule 3).
-        let scanned = tokio::task::spawn_blocking(move || scan_docs_in(&t32_dir, &cache_dir))
-            .await
-            .map_err(|error| Error::Connection(format!("document scan task failed: {error}")))?;
+        let scanned = tokio::task::spawn_blocking(move || {
+            let cache = PdfCache::new(cache_dir);
+            scan_docs_in(&t32_dir, &cache)
+        })
+        .await
+        .map_err(|error| Error::Connection(format!("document scan task failed: {error}")))?;
         for doc in scanned {
             if let Some(filter) = &filter
                 && !doc
@@ -193,11 +190,11 @@ pub fn search_trace32_docs(context: ToolContext, arguments: Value) -> ToolFuture
         // Both the directory scan and the `pdftotext` extraction are blocking;
         // keep both off the async runtime (CLAUDE.md rule 3).
         let matches = tokio::task::spawn_blocking(move || {
-            let docs = scan_docs_in(&t32_dir, &cache_dir);
             let cache = match program {
                 Some(program) => PdfCache::with_pdftotext(cache_dir, program),
                 None => PdfCache::new(cache_dir),
             };
+            let docs = scan_docs_in(&t32_dir, &cache);
             let mut matches = Vec::new();
             for doc in docs {
                 // A document that cannot be extracted is skipped; the other

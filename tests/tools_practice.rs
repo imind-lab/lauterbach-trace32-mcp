@@ -20,7 +20,8 @@ use lauterbach_trace32_mcp::config::{Config, Protocol};
 use lauterbach_trace32_mcp::error::{ApiFamily, Error};
 use lauterbach_trace32_mcp::rcl::RclClient;
 use lauterbach_trace32_mcp::tools::practice::{
-    alias_note, escape_quotes, practice_script_timeout, register_name, spr_fallback_note,
+    MAX_TOOL_TIMEOUT, alias_note, escape_quotes, practice_script_timeout, register_name,
+    spr_fallback_note,
 };
 use lauterbach_trace32_mcp::tools::{self, ToolContext, ToolOutput};
 use lauterbach_trace32_mcp::wire::{Frame, FrameBody};
@@ -86,10 +87,15 @@ fn practice_script_timeout_accepts_json_numbers_and_numeric_strings() {
         practice_script_timeout(Some(&json!(-0.5))),
         Some(Duration::ZERO)
     );
-    // Values beyond `Duration`'s range saturate instead of panicking.
+    // Values beyond `Duration`'s range clamp to the hard tool-call bound
+    // instead of panicking (or holding the client mutex for ~100 years).
     assert_eq!(
         practice_script_timeout(Some(&json!(1e300))),
-        Some(Duration::MAX)
+        Some(MAX_TOOL_TIMEOUT)
+    );
+    assert_eq!(
+        practice_script_timeout(Some(&json!("inf"))),
+        Some(MAX_TOOL_TIMEOUT)
     );
 }
 
@@ -400,9 +406,12 @@ async fn get_practice_macro_prints_the_macro_and_reads_the_message() {
         let (mut stream, _) = listener.accept().await.unwrap();
         tcp_handshake(&mut stream).await;
 
-        // `PRINT &myMacro` (0x72/0x04), then `T32_GetMessage` (0x76).
+        // A bare `PRINT` (0x72/0x04) pushes an empty sentinel line into the
+        // message area; `T32_GetMessage` (0x76) pops the oldest line, so the
+        // tool drains lines until the sentinel arrives before printing the
+        // macro (`PRINT &myMacro`) and reading back its `name=value` line.
         let (_, body) = read_tcp_frame(&mut stream).await;
-        assert_eq!(body, text_request_body(1, 0x04, "PRINT &myMacro"));
+        assert_eq!(body, text_request_body(1, 0x04, "PRINT"));
         stream
             .write_all(&response_frame(1, 0, &function_payload(0, "")))
             .await
@@ -411,7 +420,89 @@ async fn get_practice_macro_prints_the_macro_and_reads_the_message() {
         let (_, body) = read_tcp_frame(&mut stream).await;
         assert_eq!(body, [2, 0x76, 0x00, 2]);
         stream
-            .write_all(&response_frame(2, 0, &message_payload(0, "myMacro=hello")))
+            .write_all(&response_frame(2, 0, &message_payload(0, "")))
+            .await
+            .unwrap();
+
+        let (_, body) = read_tcp_frame(&mut stream).await;
+        assert_eq!(body, text_request_body(3, 0x04, "PRINT &myMacro"));
+        stream
+            .write_all(&response_frame(3, 0, &function_payload(0, "")))
+            .await
+            .unwrap();
+
+        let (_, body) = read_tcp_frame(&mut stream).await;
+        assert_eq!(body, [2, 0x76, 0x00, 4]);
+        stream
+            .write_all(&response_frame(4, 0, &message_payload(0, "myMacro=hello")))
+            .await
+            .unwrap();
+        stream.shutdown().await.ok();
+    });
+
+    let context = ToolContext {
+        client: Arc::new(Mutex::new(Some(connect_client(port).await))),
+        config: Arc::new(test_config()),
+        pdf_program: None,
+    };
+    let output = call("get_practice_macro", &context, json!({"name": "myMacro"}))
+        .await
+        .expect("get_practice_macro must succeed");
+    assert_eq!(
+        json_output(output),
+        json!({"name": "myMacro", "value": "hello"})
+    );
+
+    let mut client = disconnect(&context).await;
+    client.disconnect().await.unwrap();
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn get_practice_macro_drains_stale_fifo_lines_before_reading() {
+    // The message area is a FIFO: `T32_GetMessage` pops the *oldest* line,
+    // so lines left over from earlier PRINTs/log output would be returned
+    // instead of the macro line. The drain loop pops them one by one until
+    // the empty sentinel pushed by the bare `PRINT` arrives.
+    let (listener, port) = bind_tcp().await;
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        tcp_handshake(&mut stream).await;
+
+        let (_, body) = read_tcp_frame(&mut stream).await;
+        assert_eq!(body, text_request_body(1, 0x04, "PRINT"));
+        stream
+            .write_all(&response_frame(1, 0, &function_payload(0, "")))
+            .await
+            .unwrap();
+
+        // Two stale lines precede the sentinel.
+        for (id, stale) in [(2u8, "old log line 1"), (3, "old log line 2")] {
+            let (_, body) = read_tcp_frame(&mut stream).await;
+            assert_eq!(body, [2, 0x76, 0x00, id]);
+            stream
+                .write_all(&response_frame(id, 0, &message_payload(0, stale)))
+                .await
+                .unwrap();
+        }
+        let (_, body) = read_tcp_frame(&mut stream).await;
+        assert_eq!(body, [2, 0x76, 0x00, 4]);
+        stream
+            .write_all(&response_frame(4, 0, &message_payload(0, "")))
+            .await
+            .unwrap();
+
+        let (_, body) = read_tcp_frame(&mut stream).await;
+        assert_eq!(body, text_request_body(5, 0x04, "PRINT &myMacro"));
+        stream
+            .write_all(&response_frame(5, 0, &function_payload(0, "")))
+            .await
+            .unwrap();
+
+        let (_, body) = read_tcp_frame(&mut stream).await;
+        assert_eq!(body, [2, 0x76, 0x00, 6]);
+        stream
+            .write_all(&response_frame(6, 0, &message_payload(0, "myMacro=hello")))
             .await
             .unwrap();
         stream.shutdown().await.ok();
@@ -445,7 +536,7 @@ async fn get_practice_macro_rejects_an_unrecognized_message_line() {
         tcp_handshake(&mut stream).await;
 
         let (_, body) = read_tcp_frame(&mut stream).await;
-        assert_eq!(body, text_request_body(1, 0x04, "PRINT &myMacro"));
+        assert_eq!(body, text_request_body(1, 0x04, "PRINT"));
         stream
             .write_all(&response_frame(1, 0, &function_payload(0, "")))
             .await
@@ -454,7 +545,21 @@ async fn get_practice_macro_rejects_an_unrecognized_message_line() {
         let (_, body) = read_tcp_frame(&mut stream).await;
         assert_eq!(body, [2, 0x76, 0x00, 2]);
         stream
-            .write_all(&response_frame(2, 0, &message_payload(0, "unrelated text")))
+            .write_all(&response_frame(2, 0, &message_payload(0, "")))
+            .await
+            .unwrap();
+
+        let (_, body) = read_tcp_frame(&mut stream).await;
+        assert_eq!(body, text_request_body(3, 0x04, "PRINT &myMacro"));
+        stream
+            .write_all(&response_frame(3, 0, &function_payload(0, "")))
+            .await
+            .unwrap();
+
+        let (_, body) = read_tcp_frame(&mut stream).await;
+        assert_eq!(body, [2, 0x76, 0x00, 4]);
+        stream
+            .write_all(&response_frame(4, 0, &message_payload(0, "unrelated text")))
             .await
             .unwrap();
         stream.shutdown().await.ok();
@@ -553,11 +658,12 @@ async fn evaluate_function_retries_fp_as_x29_and_adds_the_frozen_note() {
             .await
             .unwrap();
 
-        // The fallbacks are gated on an AArch64 CPU() probe.
+        // The fallbacks are gated on an AArch64 Register(CurrentEL) probe
+        // (exists only on AArch64; a CPU() name list missed A73/A77/Neoverse).
         let (_, body) = read_tcp_frame(&mut stream).await;
-        assert_eq!(body, text_request_body(2, 0x05, "CPU()"));
+        assert_eq!(body, text_request_body(2, 0x05, "Register(CurrentEL)"));
         stream
-            .write_all(&response_frame(2, 0, &function_payload(0, "Cortex-A53")))
+            .write_all(&response_frame(2, 0, &function_payload(0x0002, "2")))
             .await
             .unwrap();
 
@@ -615,11 +721,12 @@ async fn evaluate_function_retries_known_spr_names_and_reports_the_encoding() {
             .await
             .unwrap();
 
-        // The fallbacks are gated on an AArch64 CPU() probe.
+        // The fallbacks are gated on an AArch64 Register(CurrentEL) probe
+        // (exists only on AArch64; a CPU() name list missed A73/A77/Neoverse).
         let (_, body) = read_tcp_frame(&mut stream).await;
-        assert_eq!(body, text_request_body(2, 0x05, "CPU()"));
+        assert_eq!(body, text_request_body(2, 0x05, "Register(CurrentEL)"));
         stream
-            .write_all(&response_frame(2, 0, &function_payload(0, "Cortex-A53")))
+            .write_all(&response_frame(2, 0, &function_payload(0x0002, "2")))
             .await
             .unwrap();
 
@@ -677,11 +784,12 @@ async fn evaluate_function_returns_the_original_error_when_the_fallback_fails() 
             .await
             .unwrap();
 
-        // The fallbacks are gated on an AArch64 CPU() probe.
+        // The fallbacks are gated on an AArch64 Register(CurrentEL) probe
+        // (exists only on AArch64; a CPU() name list missed A73/A77/Neoverse).
         let (_, body) = read_tcp_frame(&mut stream).await;
-        assert_eq!(body, text_request_body(2, 0x05, "CPU()"));
+        assert_eq!(body, text_request_body(2, 0x05, "Register(CurrentEL)"));
         stream
-            .write_all(&response_frame(2, 0, &function_payload(0, "Cortex-A53")))
+            .write_all(&response_frame(2, 0, &function_payload(0x0002, "2")))
             .await
             .unwrap();
 

@@ -88,6 +88,60 @@ fn unknown_status_code_is_api_error() {
 }
 
 #[test]
+fn access_timeout_status_resolves_through_the_family() {
+    // Status 6 (T32_ERR_STD_TIMEOUT, "access timeout") can strike any
+    // operation, not just memory reads; the error category follows the
+    // family that received it instead of always becoming a memory-read
+    // error. Families without a dedicated variant keep the numeric code.
+    assert_eq!(
+        category(&Error::from_status(ApiFamily::MemoryRead, 6, None)),
+        "MemoryReadAccessError"
+    );
+    assert_eq!(
+        category(&Error::from_status(ApiFamily::MemoryWrite, 6, None)),
+        "MemoryWriteAccessError"
+    );
+    assert_eq!(
+        category(&Error::from_status(ApiFamily::Register, 6, None)),
+        "RegisterError"
+    );
+    assert_eq!(
+        category(&Error::from_status(ApiFamily::BreakpointWrite, 6, None)),
+        "BreakpointError"
+    );
+    assert_eq!(
+        category(&Error::from_status(ApiFamily::Symbol, 6, None)),
+        "SymbolError"
+    );
+    assert_eq!(
+        category(&Error::from_status(ApiFamily::Variable, 6, None)),
+        "VariableError"
+    );
+    assert_eq!(
+        category(&Error::from_status(ApiFamily::Command, 6, None)),
+        "CommandError"
+    );
+    assert_eq!(
+        category(&Error::from_status(ApiFamily::Practice, 6, None)),
+        "PracticeError"
+    );
+    assert_eq!(
+        category(&Error::from_status(ApiFamily::Function, 6, None)),
+        "FunctionError"
+    );
+    let err = Error::from_status(ApiFamily::MemoryWrite, 6, None);
+    assert!(
+        message(&err).contains("access timeout"),
+        "message should describe the access timeout: {}",
+        message(&err)
+    );
+    assert_eq!(
+        category(&Error::from_status(ApiFamily::GetMessage, 6, None)),
+        "ApiError"
+    );
+}
+
+#[test]
 fn fn_status_maps_to_the_family_category() {
     // Register: FN1 parameter, FN2/FN4 register, FN3 not-found.
     assert_eq!(

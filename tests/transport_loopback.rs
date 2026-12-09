@@ -12,8 +12,8 @@ use lauterbach_trace32_mcp::config::Protocol;
 use lauterbach_trace32_mcp::error::Error;
 use lauterbach_trace32_mcp::rcl::Transport;
 use lauterbach_trace32_mcp::wire::udp::{
-    DEFAULT_PACKLEN, MAX_PACKLEN, UdpError, encode_connect_request, fragment_message,
-    parse_datagram, split_response,
+    DEFAULT_PACKLEN, MAX_PACKLEN, Reassembler, Reassembly, UdpError, encode_connect_request,
+    fragment_message, parse_datagram, split_response,
 };
 use lauterbach_trace32_mcp::wire::{Frame, FrameBody, Request};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -142,6 +142,46 @@ async fn tcp_round_trip_with_a_byte_by_byte_response() {
     transport.close().await;
     transport.close().await;
     server.await.unwrap();
+}
+
+#[tokio::test]
+async fn tcp_open_falls_back_across_resolved_addresses() {
+    // Bind an IPv4-only listener and connect by hostname. On this machine
+    // (and typical macOS/Linux hosts) "localhost" resolves ::1 before
+    // 127.0.0.1, so a first-address-only implementation fails here while a
+    // fallback implementation reaches the listener through 127.0.0.1.
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        tcp_handshake(&mut stream).await;
+        stream.shutdown().await.ok();
+    });
+
+    let mut transport = Transport::open("localhost", port, Protocol::Tcp, Duration::from_secs(5))
+        .await
+        .expect("connect must fall back to a later resolved address");
+    transport.close().await;
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn tcp_open_reports_a_connection_error_when_every_resolved_address_is_refused() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    drop(listener); // nothing listens on the port
+
+    let error = Transport::open("localhost", port, Protocol::Tcp, Duration::from_secs(5))
+        .await
+        .expect_err("every address refuses the connection");
+    assert!(
+        matches!(error, Error::Connection(_)),
+        "expected a connection error, got {error:?}"
+    );
+    assert!(
+        error.to_string().contains("failed"),
+        "unexpected error text: {error}"
+    );
 }
 
 #[tokio::test]
@@ -1437,6 +1477,51 @@ async fn udp_a_lost_middle_fragment_costs_only_the_current_call() {
     assert_eq!(response.payload, vec![0x22; 1500]);
     transport.close().await;
     server.await.unwrap();
+}
+
+#[test]
+fn reassembler_never_moves_its_expectation_backwards() {
+    // A stale sequence behind the expectation (a reordered datagram, a late
+    // fragment of the interrupted message, or garbage from an older session)
+    // must be dropped without moving the expectation backwards: regressing
+    // the expectation could let such fragments assemble into a fake message
+    // or reopen the interrupted-message window.
+    let mut reassembler = Reassembler::new(1);
+    // Message fragments 1, 2 are interrupted: 1 arrives, then 3 jumps the
+    // expectation forward over the gap at 2.
+    assert!(matches!(
+        reassembler.accept(1, 0x01, b"one").unwrap(),
+        Reassembly::Incomplete
+    ));
+    assert!(matches!(
+        reassembler.accept(3, 0x01, b"three").unwrap(),
+        Reassembly::Incomplete
+    ));
+    assert_eq!(reassembler.expected_seq(), 4);
+
+    // 0 is behind the expectation and 2 is the late fragment of the
+    // interrupted message; both are dropped, expectation stays at 4.
+    assert!(matches!(
+        reassembler.accept(0, 0x00, b"zero").unwrap(),
+        Reassembly::Stale
+    ));
+    assert_eq!(reassembler.expected_seq(), 4);
+    assert!(matches!(
+        reassembler.accept(2, 0x00, b"two").unwrap(),
+        Reassembly::Stale
+    ));
+    assert_eq!(reassembler.expected_seq(), 4);
+
+    // The real next message (3 was already accepted as its start, 4, 5
+    // follow) still assembles cleanly.
+    assert!(matches!(
+        reassembler.accept(4, 0x01, b"four").unwrap(),
+        Reassembly::Incomplete
+    ));
+    assert!(matches!(
+        reassembler.accept(5, 0x00, b"five").unwrap(),
+        Reassembly::Complete(bytes) if bytes == b"threefourfive"
+    ));
 }
 
 #[tokio::test]

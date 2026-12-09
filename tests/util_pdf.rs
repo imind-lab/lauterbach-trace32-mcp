@@ -182,6 +182,88 @@ fn missing_pdftotext_returns_a_typed_unsupported_error() {
 
 #[cfg(unix)]
 #[test]
+fn a_pdf_replaced_between_checksum_and_extraction_is_not_cached() {
+    // TOCTOU guard: the checksum that addresses the cache entry is taken
+    // before `pdftotext` runs; if the PDF is swapped while the child reads
+    // it, the extracted text belongs to a different file than the one the
+    // checksum names. Such a half-consistent entry must not be written — the
+    // text is still returned, and the next call re-checks and re-extracts.
+    let dir = TempDir::new("toctou");
+    let pdf = write_pdf(dir.path(), "manual.pdf", b"%PDF original");
+    // The fake extractor swaps the file it extracts (argument 2 is the PDF,
+    // after the `-layout` flag) before printing its text.
+    let tool = fake_pdftotext(
+        dir.path(),
+        "printf 'extracted text\\n'; printf '%%PDF replaced' > \"$2\"",
+    );
+    let cache_root = dir.path().join("cache");
+    let cache = PdfCache::with_pdftotext(cache_root.clone(), tool);
+
+    assert_eq!(cache.extract(&pdf).unwrap(), "extracted text\n");
+    assert!(
+        !cache_root
+            .join(format!("manual.{}.txt", md5_hex(b"%PDF original")))
+            .exists(),
+        "the half-consistent entry must not be cached"
+    );
+    assert!(
+        !cache_root
+            .join(format!("manual.{}.txt", md5_hex(b"%PDF replaced")))
+            .exists()
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn cache_write_failures_are_best_effort() {
+    // A cache that cannot be written into (e.g. a full disk or a read-only
+    // cache directory) must not fail the extraction: the text is valid and
+    // reusable for this call, and the next call simply re-extracts. Only a
+    // cache directory that cannot even be created stays a hard error.
+    let dir = TempDir::new("write-fail");
+    let pdf = write_pdf(dir.path(), "manual.pdf", b"%PDF payload");
+    let tool = fake_pdftotext(dir.path(), "printf 'text\\n'");
+    let cache_root = dir.path().join("cache");
+    fs::create_dir_all(&cache_root).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    let mut permissions = fs::metadata(&cache_root).unwrap().permissions();
+    permissions.set_mode(0o555);
+    fs::set_permissions(&cache_root, permissions).unwrap();
+
+    let cache = PdfCache::with_pdftotext(cache_root.clone(), tool);
+    assert_eq!(cache.extract(&pdf).unwrap(), "text\n");
+    assert!(
+        !cache_root
+            .join(format!("manual.{}.txt", md5_hex(b"%PDF payload")))
+            .exists()
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn stale_cache_versions_are_pruned_keeping_the_newest() {
+    // Each PDF revision addresses a new cache entry; a write prunes the
+    // other versions of the same document so the per-document cache cannot
+    // grow without bound over a firmware's history.
+    let dir = TempDir::new("prune");
+    let pdf = write_pdf(dir.path(), "manual.pdf", b"%PDF v1");
+    let tool = fake_pdftotext(dir.path(), "printf 'first\\n'");
+    let cache_root = dir.path().join("cache");
+    let cache = PdfCache::with_pdftotext(cache_root.clone(), tool);
+
+    assert_eq!(cache.extract(&pdf).unwrap(), "first\n");
+    let v1 = cache_root.join(format!("manual.{}.txt", md5_hex(b"%PDF v1")));
+    assert!(v1.exists(), "the first version's entry exists");
+
+    fs::write(&pdf, b"%PDF v2").unwrap();
+    assert_eq!(cache.extract(&pdf).unwrap(), "first\n");
+    let v2 = cache_root.join(format!("manual.{}.txt", md5_hex(b"%PDF v2")));
+    assert!(v2.exists(), "the new version's entry is written");
+    assert!(!v1.exists(), "the stale version's entry is pruned");
+}
+
+#[cfg(unix)]
+#[test]
 fn pdftotext_timeout_returns_a_typed_timeout_error() {
     let dir = TempDir::new("timeout");
     let pdf = write_pdf(dir.path(), "manual.pdf", b"%PDF payload");

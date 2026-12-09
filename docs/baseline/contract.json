@@ -578,7 +578,9 @@
           "name": "timeout",
           "required": false,
           "schema": {
-            "type": "number"
+            "type": "number",
+            "default": 300,
+            "description": "Seconds to wait for the script to finish (default 300). Values <= 0 fire the script without waiting for completion, so stop_practice_script stays available to abort it."
           }
         }
       ],

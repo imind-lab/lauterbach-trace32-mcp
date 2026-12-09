@@ -18,6 +18,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
+use md5::{Digest, Md5};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -245,6 +246,14 @@ fn path_text(path: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
 
+/// The lowercase MD5 hex the PDF cache embeds in cache file names
+/// (`<stem>.<md5>.txt`); must match `PdfCache`'s content addressing.
+fn md5_hex(bytes: &[u8]) -> String {
+    let mut hasher = Md5::new();
+    hasher.update(bytes);
+    format!("{:x}", hasher.finalize())
+}
+
 // ---------------------------------------------------------------------------
 // list_trace32_docs
 // ---------------------------------------------------------------------------
@@ -272,8 +281,15 @@ async fn lists_pdf_files_sorted_with_category_size_and_cache_path() {
     fs::write(pdf_dir.join("manual.pdf.bak"), b"ignored").expect("write manual.pdf.bak");
     fs::create_dir(pdf_dir.join("folder.pdf")).expect("create folder.pdf");
 
-    // A pre-existing text cache is reported through `txt_path`.
-    fs::write(cache.join("b_debug.txt"), "cached text").expect("write cache txt");
+    // A pre-existing text cache is reported through `txt_path`, named with
+    // the PDF's content checksum (`<stem>.<md5>.txt`) so different versions
+    // of the same document cache under different files.
+    let b_debug_md5 = md5_hex(&[b'x'; 100]);
+    fs::write(
+        cache.join(format!("b_debug.{b_debug_md5}.txt")),
+        "cached text",
+    )
+    .expect("write cache txt");
 
     let session = Session::new(&t32, &cache, None).await;
     let value = json_output(
@@ -295,7 +311,7 @@ async fn lists_pdf_files_sorted_with_category_size_and_cache_path() {
                 "name": "b_debug.pdf",
                 "pdf_path": path_text(&pdf_dir.join("b_debug.pdf")),
                 "size_kb": 0,
-                "txt_path": path_text(&cache.join("b_debug.txt")),
+                "txt_path": path_text(&cache.join(format!("b_debug.{b_debug_md5}.txt"))),
             },
             {
                 "category": "debugger",
@@ -416,7 +432,16 @@ async fn search_finds_case_insensitive_matches_and_skips_extraction_failures() {
     fs::write(pdf_dir.join("alpha_debug.pdf"), b"alpha beta GAMMA delta").expect("write alpha");
     fs::write(pdf_dir.join("broken_debug.pdf"), b"extraction will fail").expect("write broken");
     fs::write(pdf_dir.join("zzz_notes.pdf"), b"nothing relevant").expect("write zzz");
-    fs::write(cache.join("alpha_debug.txt"), "cached").expect("write cache txt");
+    // The pre-existing cache entry is named `<stem>.<md5>.txt`, matching the
+    // `PdfCache` content addressing, and holds what the extraction would
+    // produce; see `list_trace32_docs`'s cache test. The hit must serve the
+    // cached text (no `pdftotext` call) yet still match the query.
+    let alpha_md5 = md5_hex(b"alpha beta GAMMA delta");
+    fs::write(
+        cache.join(format!("alpha_debug.{alpha_md5}.txt")),
+        "alpha beta GAMMA delta",
+    )
+    .expect("write cache txt");
 
     let stub = fake_pdftotext(
         temp.path(),
@@ -442,7 +467,7 @@ async fn search_finds_case_insensitive_matches_and_skips_extraction_failures() {
             "pdf_path": path_text(&pdf_dir.join("alpha_debug.pdf")),
             "size_kb": 0,
             "snippets": ["alpha beta GAMMA delta"],
-            "txt_path": path_text(&cache.join("alpha_debug.txt")),
+            "txt_path": path_text(&cache.join(format!("alpha_debug.{alpha_md5}.txt"))),
         }],
         "total": 1
     });

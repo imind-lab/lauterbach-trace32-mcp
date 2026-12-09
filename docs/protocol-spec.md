@@ -899,7 +899,7 @@ UDP 的 RCL 层与 TCP 相同：
 断点块：
 
 ```text
-68 68 <offset:u16>       # "hh"：指向 "XX" 的偏移（相对块起始）
+68 68 <length:u16>       # "hh"：整块长度（含结尾 "XX"，相对块起始）
 41 44 <address block>    # "AD"：断点地址
 53 5a <size:u64>         # "SZ"：范围大小
 54 59 <types:u32>        # "TY"：断点类型
@@ -928,7 +928,7 @@ UDP 的 RCL 层与 TCP 相同：
 
 ```text
 34 74 45 07 01 00        # msgsize=0x34(52), cmd=0x74, sub=0x45, id=7, set=1
-68 68 2c 00              # "hh", offset 0x2c（从块起点 6 到 "XX" 的偏移）
+68 68 2e 00              # "hh"：整块长度 0x2e（46，含结尾 "XX"）
 41 44                    # "AD"
 02 00 00 10 00 00        # A32 地址 0x1000
 53 5a                    # "SZ"
@@ -945,7 +945,12 @@ UDP 的 RCL 层与 TCP 相同：
 ```
 
 - 总消息 52 字节；首字节 `0x34` 是官方 C API 写入的整条消息长度，不是 2.1 的 `2+payload`。这再次说明对象子命令有独立长度约定。
-- `"hh"` 的 offset 是块内偏移；解析器可用它跳过未知 tag 直接定位 `"XX"`。
+- `"hh"` 的值是**整块长度**（从块起始、含结尾 `"XX"` 标记），与官方 `streamBreakpointParams`
+  写完 `XX` 后计算的 `index - startindex` 一致（上例 46 = 52 − 6 前缀）；解析器可用它跳过
+  未知 tag 直接定位 `"XX"`。
+- **真机验证待办**：与真实 TRACE32（R.2023.02）联调 `set_breakpoint` 时，核对
+  `T32_WriteBreakpointObj` 对 `"hh"` 字段的接受范围（本文档按官方 C 源码语义描述；官方
+  Remote API 文档的示例未给出该字段的对照值）。
 
 ### 5.4 符号查询/响应
 

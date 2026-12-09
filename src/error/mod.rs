@@ -156,8 +156,11 @@ impl Error {
     /// Function-specific codes (`90..=93`, the API's `FN1..FN4`) are resolved
     /// through `family`. The remaining special codes carry process-wide
     /// meanings: `2` target running, `3` target not running, `6` access
-    /// timeout, `113` operation failed, and `255` fatal. Everything else is
-    /// reported as a generic [`Error::Api`] with its numeric code preserved.
+    /// timeout, `113` operation failed, and `255` fatal. The access-timeout
+    /// code resolves through the operation family like the FN codes do (any
+    /// operation can time out, not just memory reads); the others are
+    /// reported as generic [`Error::Function`] (or [`Error::Api`] when the
+    /// family has no mapping) with their numeric code preserved.
     pub fn from_status(family: ApiFamily, status: u8, detail: Option<String>) -> Error {
         match status {
             90..=93 => Self::from_function_status(family, status, detail),
@@ -167,12 +170,34 @@ impl Error {
             3 => Error::Function(
                 detail.unwrap_or_else(|| "target not running (T32_ERR_STD_NOTRUNNING)".to_owned()),
             ),
-            6 => Error::MemoryRead(
-                detail.unwrap_or_else(|| "access timeout, target running".to_owned()),
-            ),
+            6 => Self::from_access_timeout(family, detail),
             113 => Error::Function(detail.unwrap_or_else(|| "T32_ERR_STD_FAILED (113)".to_owned())),
             255 => Error::Function(detail.unwrap_or_else(|| "T32_ERR_STD_FATAL (255)".to_owned())),
             code => Error::Api { code, detail },
+        }
+    }
+
+    /// Resolve the process-wide access-timeout code (6) through the family.
+    ///
+    /// An access timeout ("target running", a stalled bus, a non-responding
+    /// core) can strike any operation; the category names the operation that
+    /// actually suffered it, mirroring how the FN codes are resolved.
+    fn from_access_timeout(family: ApiFamily, detail: Option<String>) -> Error {
+        let text = detail.unwrap_or_else(|| "access timeout, target running".to_owned());
+        match family {
+            ApiFamily::MemoryRead => Error::MemoryRead(text),
+            ApiFamily::MemoryWrite => Error::MemoryWrite(text),
+            ApiFamily::Register => Error::Register(text),
+            ApiFamily::BreakpointWrite | ApiFamily::BreakpointRead => Error::Breakpoint(text),
+            ApiFamily::Symbol => Error::Symbol(text),
+            ApiFamily::Variable => Error::Variable(text),
+            ApiFamily::Command => Error::Command(text),
+            ApiFamily::Practice => Error::Practice(text),
+            ApiFamily::Function => Error::Function(text),
+            _ => Error::Api {
+                code: 6,
+                detail: Some(text),
+            },
         }
     }
 

@@ -83,7 +83,9 @@ const DEFAULT_SYMBOL_FILTER: &str = "*";
 /// Follows `Args::f64` semantics: JSON numbers or trimmed numeric strings,
 /// defaulting to ten seconds. Non-positive and NaN values become
 /// [`Duration::ZERO`] (no polling); values beyond `Duration`'s range saturate
-/// to [`Duration::MAX`].
+/// to [`Duration::MAX`] and anything above [`MAX_TOOL_TIMEOUT`] clamps to it,
+/// so an absurd argument cannot stall every other tool behind the shared
+/// client mutex for ~100 years.
 pub fn run_until_timeout(timeout: Option<&Value>) -> Duration {
     let seconds = match timeout {
         Some(Value::Number(number)) => number.as_f64(),

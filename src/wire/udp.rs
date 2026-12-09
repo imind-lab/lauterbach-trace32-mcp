@@ -372,9 +372,12 @@ pub enum Reassembly {
 /// Lost fragments are handled with forward progress (unlike the official
 /// driver, which waits forever for the missing sequence): when a fragment
 /// arrives out of sequence the partial assembly is unrecoverable and is
-/// discarded. Only a fragment that can begin a new message is then accepted;
-/// a late fragment of the interrupted message (the one the assembly was
-/// still expecting) is dropped. The transport additionally calls
+/// discarded, and a fragment ahead of the expectation is accepted as the
+/// start of a new message. The expectation only ever moves forward: a
+/// fragment behind it (a reordered/late datagram, or a stale sequence from
+/// an older session) is reported [`Reassembly::Stale`] and dropped, so a
+/// regressing sequence can never reopen the interrupted window or assemble
+/// into a fake message. The transport additionally calls
 /// [`Reassembler::reset`] when its receive deadline expires, so a session
 /// always recovers by the next complete message even if one datagram was
 /// lost. A lost fragment therefore costs only the current call.
@@ -385,10 +388,13 @@ pub struct Reassembler {
     active: bool,
     buffer: Vec<u8>,
     last_message_start: Option<u16>,
-    /// The sequence the interrupted message still expected when the last gap
-    /// was detected. A fragment with this sequence arriving afterwards is a
-    /// late piece of the interrupted message and is dropped.
-    interrupted_expected: Option<u16>,
+}
+
+/// Whether `seq` lies ahead of `expected` in the wrapping sequence space
+/// (ahead by less than half a turn; exactly half a turn counts as late).
+fn seq_is_ahead(seq: u16, expected: u16) -> bool {
+    let ahead = seq.wrapping_sub(expected);
+    ahead != 0 && ahead < 0x8000
 }
 
 impl Reassembler {
@@ -400,7 +406,6 @@ impl Reassembler {
             active: false,
             buffer: Vec::new(),
             last_message_start: None,
-            interrupted_expected: None,
         }
     }
 
@@ -416,7 +421,6 @@ impl Reassembler {
     pub fn reset(&mut self) {
         self.active = false;
         self.buffer.clear();
-        self.interrupted_expected = None;
     }
 
     /// Offers one data fragment to the reassembler.
@@ -424,28 +428,21 @@ impl Reassembler {
         if self.last_message_start == Some(seq) {
             return Ok(Reassembly::Duplicate);
         }
-        if seq != self.expected_seq {
-            // A lost fragment has desynchronised the message being
-            // assembled: its remaining fragments can never complete it, so
-            // the partial assembly is discarded (forward progress). The
-            // first gap remembers what the interrupted message was still
-            // expecting, so its late fragments are recognised and dropped
-            // instead of corrupting the next message.
-            let interrupted = match self.interrupted_expected {
-                Some(interrupted) => interrupted,
-                None => {
-                    self.interrupted_expected = Some(self.expected_seq);
-                    self.expected_seq
-                }
-            };
+        if seq == self.expected_seq {
+            // The expected fragment: continue the current assembly.
+        } else if !seq_is_ahead(seq, self.expected_seq) {
+            // Behind the expectation: a reordered or stale fragment. It can
+            // never belong to the message being assembled and must not move
+            // the expectation backwards, so it is dropped.
+            return Ok(Reassembly::Stale);
+        } else {
+            // Ahead of the expectation: a lost fragment has desynchronised
+            // the message being assembled, so its remaining fragments can
+            // never complete it and the partial assembly is discarded
+            // (forward progress). The fragment begins a new message: jump
+            // the expectation forward and accept it as the new start.
             self.active = false;
             self.buffer.clear();
-            if seq == interrupted {
-                // A late fragment of the interrupted message.
-                return Ok(Reassembly::Stale);
-            }
-            // The fragment begins a new message: jump the expectation
-            // forward and accept it as the new start.
             self.expected_seq = seq;
         }
 
@@ -466,9 +463,6 @@ impl Reassembler {
 
         if flags == 0 {
             self.active = false;
-            // A new message completed: the interrupted one is definitively
-            // dead, so the late-fragment window closes.
-            self.interrupted_expected = None;
             self.last_message_start = Some(self.message_start);
             Ok(Reassembly::Complete(std::mem::take(&mut self.buffer)))
         } else {

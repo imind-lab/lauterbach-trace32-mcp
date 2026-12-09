@@ -37,13 +37,23 @@ use crate::tools::{ToolContext, ToolDef, ToolFuture, ToolOutput};
 /// `stop_practice_script`, the documented abort path — indefinitely.
 pub const DEFAULT_SCRIPT_TIMEOUT: Duration = Duration::from_secs(300);
 
+/// Hard upper bound for a single blocking tool-call timeout.
+///
+/// `run_until` polls the target state and `run_practice_script` waits for
+/// the script while holding the single shared client mutex; an absurd
+/// numeric argument (`1e300`, `inf`) must not translate into a ~100-year
+/// lock on every other tool. Any timeout that exceeds — or saturates beyond
+/// `Duration`'s range into — this bound clamps to it.
+pub const MAX_TOOL_TIMEOUT: Duration = Duration::from_secs(3600);
+
 /// Convert a PRACTICE numeric argument into a bounded timeout.
 ///
 /// JSON numbers and numeric strings (trimmed, like the `run_until_timeout`
 /// sibling and the `Args` number accessors) count; absent or non-numeric
 /// values fall back to [`DEFAULT_SCRIPT_TIMEOUT`]. Non-positive and NaN
 /// values become [`Duration::ZERO`] (do not wait for completion), and values
-/// beyond `Duration`'s range saturate to [`Duration::MAX`].
+/// beyond `Duration`'s range saturate to [`Duration::MAX`] before clamping
+/// to [`MAX_TOOL_TIMEOUT`].
 pub fn practice_script_timeout(timeout: Option<&Value>) -> Option<Duration> {
     let seconds = match timeout {
         Some(Value::Number(number)) => match number.as_f64() {
@@ -59,12 +69,21 @@ pub fn practice_script_timeout(timeout: Option<&Value>) -> Option<Duration> {
     Some(duration_from_seconds(seconds))
 }
 
-/// Convert a duration in seconds to the saturated [`Duration`] form.
+/// Convert a duration in seconds to the saturated, clamped [`Duration`] form.
+///
+/// Non-positive and NaN values become [`Duration::ZERO`]; anything above
+/// [`MAX_TOOL_TIMEOUT`] (including values beyond `Duration`'s range, which
+/// saturate to [`Duration::MAX`]) clamps to [`MAX_TOOL_TIMEOUT`]. The two
+/// blocking composite tools (`run_until`, `run_practice_script`) hold the
+/// shared client mutex for the whole timeout, so the upper bound keeps one
+/// call from stalling every other tool.
 pub(crate) fn duration_from_seconds(seconds: f64) -> Duration {
     if seconds.is_nan() || seconds <= 0.0 {
         return Duration::ZERO;
     }
-    Duration::try_from_secs_f64(seconds).unwrap_or(Duration::MAX)
+    Duration::try_from_secs_f64(seconds)
+        .unwrap_or(Duration::MAX)
+        .min(MAX_TOOL_TIMEOUT)
 }
 
 /// Double every double quote in a macro value.
@@ -228,7 +247,17 @@ pub fn get_practice_macro(context: ToolContext, arguments: Value) -> ToolFuture 
         // There is no official command to read a macro value; the documented
         // mechanism is `PRINT &<name>` (renders "name=value" into the
         // message area) followed by `T32_GetMessage`, which returns and
-        // clears the last message line.
+        // clears the *oldest* message line. The message area is a FIFO, so
+        // lines left over from earlier output would surface before ours; the
+        // official t32apicmd.c pattern first pushes an empty sentinel line
+        // with a bare `PRINT` and drains lines until that sentinel arrives.
+        client.execute_practice("PRINT").await?;
+        loop {
+            let line = client.last_message().await?;
+            if line.is_empty() {
+                break;
+            }
+        }
         client.execute_practice(&format!("PRINT &{name}")).await?;
         let line = client.last_message().await?;
         let Some(value) = macro_value(&line, &name) else {

@@ -223,7 +223,7 @@ impl TcpTransport {
         // resolver can stall far past it, and `TcpStream::connect` on a
         // hostname resolves synchronously on the async worker, which the
         // timeout timer cannot interrupt.
-        let mut addresses = match timeout_at(deadline, lookup_host((host, port))).await {
+        let addresses = match timeout_at(deadline, lookup_host((host, port))).await {
             Err(_) => {
                 return Err(Error::Timeout(format!("resolving {host}:{port} timed out")));
             }
@@ -234,23 +234,31 @@ impl TcpTransport {
             }
             Ok(Ok(addresses)) => addresses,
         };
-        let Some(address) = addresses.next() else {
+        // Try every resolved address in order: a hostname such as
+        // "localhost" commonly resolves ::1 ahead of 127.0.0.1, and TRACE32
+        // may listen on the IPv4 loopback only. The whole resolution-and-
+        // connect phase shares one deadline.
+        let mut last_error: Option<String> = None;
+        let mut stream = None;
+        for address in addresses {
+            match timeout_at(deadline, TcpStream::connect(address)).await {
+                Ok(Ok(connected)) => {
+                    stream = Some(connected);
+                    break;
+                }
+                Ok(Err(error)) => last_error = Some(error.to_string()),
+                Err(_) => {
+                    return Err(Error::Timeout(format!(
+                        "TCP connection to {host}:{port} timed out"
+                    )));
+                }
+            }
+        }
+        let Some(stream) = stream else {
+            let detail = last_error.unwrap_or_else(|| "no connectable address".to_owned());
             return Err(Error::Connection(format!(
-                "cannot resolve {host}:{port}: no addresses"
+                "TCP connection to {host}:{port} failed: {detail}"
             )));
-        };
-        let stream = match timeout_at(deadline, TcpStream::connect(address)).await {
-            Err(_) => {
-                return Err(Error::Timeout(format!(
-                    "TCP connection to {host}:{port} timed out"
-                )));
-            }
-            Ok(Err(error)) => {
-                return Err(Error::Connection(format!(
-                    "TCP connection to {host}:{port} failed: {error}"
-                )));
-            }
-            Ok(Ok(stream)) => stream,
         };
 
         let mut transport = Self {
@@ -660,22 +668,35 @@ impl UdpTransport {
     }
 
     /// Replays the last transmitted message after a duplicate fragment.
+    ///
+    /// The replay and the handshake-7 are sent from the receive loop, where
+    /// the caller's deadline has no influence over the send: a peer whose
+    /// receive window is full would otherwise make these sends block without
+    /// bound, so they share the same [`SEND_GRACE`] as request writes.
     async fn resend_last(&self) -> Result<()> {
         if let Some(datagrams) = &self.last_sent {
             for datagram in datagrams {
-                self.socket.send(datagram).await.map_err(|error| {
-                    Error::Connection(format!("UDP message retransmission failed: {error}"))
-                })?;
+                timeout_at(Instant::now() + SEND_GRACE, self.socket.send(datagram))
+                    .await
+                    .map_err(|_| {
+                        Error::Timeout("UDP retransmission timed out (peer stalled)".to_owned())
+                    })?
+                    .map_err(|error| {
+                        Error::Connection(format!("UDP message retransmission failed: {error}"))
+                    })?;
             }
         }
         Ok(())
     }
 
     async fn send_handshake_seven(&self) -> Result<()> {
-        self.socket
-            .send(&udp::HANDSHAKE_SEVEN)
-            .await
-            .map_err(|error| Error::Connection(format!("UDP handshake-7 send failed: {error}")))?;
+        timeout_at(
+            Instant::now() + SEND_GRACE,
+            self.socket.send(&udp::HANDSHAKE_SEVEN),
+        )
+        .await
+        .map_err(|_| Error::Timeout("UDP handshake-7 send timed out".to_owned()))?
+        .map_err(|error| Error::Connection(format!("UDP handshake-7 send failed: {error}")))?;
         Ok(())
     }
 }

@@ -27,6 +27,7 @@ use lauterbach_trace32_mcp::tools::composite::{
     run_until_timeout, search_address, string_result, symbol_count_expression, symbol_count_note,
     symbol_count_result,
 };
+use lauterbach_trace32_mcp::tools::practice::MAX_TOOL_TIMEOUT;
 use lauterbach_trace32_mcp::tools::{self, ToolContext, ToolOutput};
 use lauterbach_trace32_mcp::wire::{Frame, FrameBody};
 
@@ -35,7 +36,7 @@ use lauterbach_trace32_mcp::wire::{Frame, FrameBody};
 // ---------------------------------------------------------------------------
 
 #[test]
-fn run_until_timeout_defaults_to_ten_seconds_and_saturates() {
+fn run_until_timeout_defaults_to_ten_seconds_and_clamps() {
     assert_eq!(run_until_timeout(None), Duration::from_secs(10));
     assert_eq!(run_until_timeout(Some(&json!("3"))), Duration::from_secs(3));
     assert_eq!(
@@ -46,8 +47,11 @@ fn run_until_timeout_defaults_to_ten_seconds_and_saturates() {
     assert_eq!(run_until_timeout(Some(&json!(-4))), Duration::ZERO);
     assert_eq!(run_until_timeout(Some(&json!("NaN"))), Duration::ZERO);
     assert_eq!(run_until_timeout(Some(&json!("-inf"))), Duration::ZERO);
-    assert_eq!(run_until_timeout(Some(&json!("inf"))), Duration::MAX);
-    assert_eq!(run_until_timeout(Some(&json!(1e300))), Duration::MAX);
+    // Absurd values clamp to the hard tool-call bound instead of holding the
+    // shared client mutex for ~100 years.
+    assert_eq!(run_until_timeout(Some(&json!("inf"))), MAX_TOOL_TIMEOUT);
+    assert_eq!(run_until_timeout(Some(&json!(1e300))), MAX_TOOL_TIMEOUT);
+    assert_eq!(run_until_timeout(Some(&json!(1e6))), MAX_TOOL_TIMEOUT);
     // Non-numeric values are absent and use the default.
     assert_eq!(
         run_until_timeout(Some(&json!(true))),

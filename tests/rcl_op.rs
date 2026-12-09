@@ -141,7 +141,22 @@ fn status_zero_maps_to_the_generic_api_error_when_called_directly() {
 fn expected_category(family: ApiFamily, status: u8) -> &'static str {
     match status {
         2 | 3 | 113 | 255 => "FunctionError",
-        6 => "MemoryReadAccessError",
+        // The access-timeout code follows the operation family, like the
+        // FN codes: any operation can time out, not just memory reads.
+        6 => match family {
+            ApiFamily::MemoryRead => "MemoryReadAccessError",
+            ApiFamily::MemoryWrite => "MemoryWriteAccessError",
+            ApiFamily::Register => "RegisterError",
+            ApiFamily::BreakpointWrite | ApiFamily::BreakpointRead => "BreakpointError",
+            ApiFamily::Symbol => "SymbolError",
+            ApiFamily::Variable => "VariableError",
+            ApiFamily::Command => "CommandError",
+            ApiFamily::Practice => "PracticeError",
+            ApiFamily::Function => "FunctionError",
+            ApiFamily::Ping | ApiFamily::State | ApiFamily::Message | ApiFamily::GetMessage => {
+                "ApiError"
+            }
+        },
         90 => match family {
             ApiFamily::Command => "CommandError",
             ApiFamily::Function => "FunctionError",

@@ -31,7 +31,11 @@ pub fn tools() -> Vec<Tool> {
             "Run a PRACTICE CMM script on the TRACE32 host, waiting for completion unless an optional timeout in seconds is supplied.",
             json!({
                 "script_path": {"type": "string"},
-                "timeout": {"type": "number"}
+                "timeout": {
+                    "type": "number",
+                    "default": 300,
+                    "description": "Seconds to wait for the script to finish (default 300). Values <= 0 fire the script without waiting for completion, so stop_practice_script stays available to abort it."
+                }
             }),
             &["script_path"],
         ),

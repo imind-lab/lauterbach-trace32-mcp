@@ -244,7 +244,7 @@
 | `total` | integer | 文档/PER 列表或搜索结果数量 |
 | `truncated` | bool | `backtrace`：`帧数 >= depth` |
 | `type` | string 或整数 | 断点类型/内存类型回显；`get_message` 消息类型码 |
-| `txt_path` | string | 文档文本缓存文件路径；仅当扫描时缓存已存在 |
+| `txt_path` | string | 文档文本缓存文件路径；仅当扫描时缓存已存在（名为 `<stem>.<pdf MD5>.txt`） |
 | `unit` | string | 寄存器单元：`CPU`/`FPU`/`VPU`/`SPR` |
 | `value` | 任意 JSON | 变量/宏/寄存器/内存标量/PER 寄存器值 |
 | `warning` | string | `disassemble`：PC 读取失败说明 |
@@ -2222,7 +2222,7 @@ JSON 数组；每项：
 ```
 
 - 文档对象字段：`category`（string）、`name`（string）、`pdf_path`（string）、`size_kb`（integer，字节/1024 向下取整）。
-- `txt_path`（string，可选）：扫描时磁盘上已存在该 PDF 的文本缓存文件时出现，值为缓存 txt 路径。
+- `txt_path`（string，可选）：扫描时磁盘上已存在该 PDF 的文本缓存文件时出现，值为缓存 txt 路径。缓存文件名为 `<stem>.<pdf 内容 MD5>.txt`（与 `src/util/pdf.rs` 的内容寻址一致，不同版本同一文档缓存于不同文件）。
 - 列表按文件名升序（字节序）；无 `_` 的文件名类别为 `other`，否则为第一个 `_` 前的前缀（保留原大小写）。
 - 过滤规则：`category` 小写后与文件名类别小写后的前缀匹配。
 

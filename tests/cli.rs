@@ -107,9 +107,26 @@ fn invalid_environment_values_are_errors() {
 
 #[test]
 fn extreme_timeouts_do_not_panic() {
-    for raw in ["inf", "1e300"] {
+    // Non-finite values fall back to the default; finite-but-absurd values
+    // clamp to the one-hour upper bound instead of panicking or becoming a
+    // multi-day wait.
+    let c = parse(&["--timeout", "inf"]);
+    assert_eq!(c.timeout, Duration::from_secs(60));
+    let c = parse(&["--timeout", "1e300"]);
+    assert_eq!(c.timeout, Duration::from_secs(3600));
+}
+
+#[test]
+fn absurd_finite_timeouts_clamp_to_one_hour() {
+    // A finite but absurd value must not become a multi-day read timeout:
+    // every RCL exchange waits `timeout` before giving up.
+    for raw in ["999999", "1e9"] {
         let c = parse(&["--timeout", raw]);
-        assert_eq!(c.timeout, Duration::from_secs(60));
+        assert_eq!(
+            c.timeout,
+            Duration::from_secs(3600),
+            "--timeout {raw} must clamp to one hour"
+        );
     }
 }
 

@@ -103,6 +103,9 @@ pub enum ConfigError {
 
 const DEFAULT_TIMEOUT_SECS: f64 = 60.0;
 const MIN_TIMEOUT_SECS: f64 = 0.1;
+/// Upper bound of the configured connection timeout, matching the `connect`
+/// tool's own clamp: every RCL exchange waits this long before giving up.
+const MAX_TIMEOUT_SECS: f64 = 3600.0;
 
 impl Config {
     /// Parse the process command line and environment.
@@ -172,11 +175,13 @@ impl Config {
                 None => DEFAULT_TIMEOUT_SECS,
             },
         };
-        // Non-finite or out-of-range values fall back to the default rather
-        // than panicking while building a Duration. A NaN must be handled
-        // explicitly: `NaN.max(MIN)` yields MIN (0.1 s), not the default.
+        // Non-finite values fall back to the default rather than panicking
+        // while building a Duration. A NaN must be handled explicitly:
+        // `NaN.max(MIN)` yields MIN (0.1 s), not the default. Finite values
+        // are clamped to [MIN, MAX] so an absurd argument cannot turn into a
+        // multi-day wait on every RCL exchange.
         let timeout = if timeout_raw.is_finite() {
-            Duration::try_from_secs_f64(timeout_raw.max(MIN_TIMEOUT_SECS))
+            Duration::try_from_secs_f64(timeout_raw.clamp(MIN_TIMEOUT_SECS, MAX_TIMEOUT_SECS))
                 .unwrap_or_else(|_| Duration::from_secs_f64(DEFAULT_TIMEOUT_SECS))
         } else {
             Duration::from_secs_f64(DEFAULT_TIMEOUT_SECS)
