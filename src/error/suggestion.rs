@@ -73,7 +73,8 @@ pub fn from_message(message: &str) -> Option<&'static str> {
     if lower.contains("unknown command") {
         return Some(
             "TRACE32 does not recognize this command name — this is not a syntax/parameter \
-             error. Check the exact command spelling in the TRACE32 documentation. Window \
+             error. Check the exact command spelling with the search_trace32_docs tool (or the \
+             TRACE32 documentation); the command may not exist in this T32 version. Window \
              commands such as List.Asm / Data.View only refresh PowerView and do not return \
              data.",
         );
@@ -84,6 +85,13 @@ pub fn from_message(message: &str) -> Option<&'static str> {
              wrong access class), not a command syntax error. Verify the address and access \
              class (D:/P:) and whether the target is halted. If the command was Data.load.elf, \
              it writes PT_LOAD segments to target memory — add /Nocode to load symbols only.",
+        );
+    }
+    if lower.contains("target system down") {
+        return Some(
+            "The target system is down (SYStem.Mode Down, get_state state 0). Bring it up with \
+             run_command(\"SYStem.Up\") or your board bring-up script, then verify with get_state; \
+             memory/register tools need the system up.",
         );
     }
     if lower.contains("target running") || lower.contains("err_std_running") {
@@ -131,6 +139,14 @@ fn default_for(err: &Error) -> &'static str {
             "Variable access failed. Ensure debug symbols are loaded and target is halted."
         }
         Error::Practice(_) => "Check script path and PRACTICE syntax.",
+        Error::Api { code: 4, .. } => {
+            // Official t32.h: 4 = T32_ERR_STD_RESET ("target is in reset").
+            // Live-verified on R.2023.02: register-object reads answer with
+            // status 4 and an empty detail while the system is down.
+            "The target is in reset (T32_ERR_STD_RESET, code 4) — the debug connection \
+             to the core is not usable. Check get_state; bring the system up with \
+             run_command(\"SYStem.Up\") or your board bring-up script and retry."
+        }
         Error::Api { .. } | Error::Desync => {
             "Connection state may be stale. Try calling 'ping' or reconnecting."
         }

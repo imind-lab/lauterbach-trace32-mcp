@@ -467,6 +467,14 @@ The operation did not finish in time; check whether the target is halted.
 Check the tool's input schema and retry.
 ```
 
+`Error::Api` 代码特例（`code: 4`）：
+
+```text
+The target is in reset (T32_ERR_STD_RESET, code 4) — the debug connection to the core is not usable. Check get_state; bring the system up with run_command("SYStem.Up") or your board bring-up script and retry.
+```
+
+（官方 `t32.h`：4 = `T32_ERR_STD_RESET`，123 才是 `T32_ERR_STD_LOCKED`。真机验证：R.2023.02 上系统 down 时寄存器对象读取即回状态 4、无 detail，只有代码可驱动建议；其余 API 代码保持上面的通用默认。）
+
 消息模式覆盖建议：
 
 ```text
@@ -490,7 +498,7 @@ TRACE32's register window only exposes CPU/FPU/VPU registers. On AArch64 targets
 ```
 
 ```text
-TRACE32 does not recognize this command name — this is not a syntax/parameter error. Check the exact command spelling in the TRACE32 documentation. Window commands such as List.Asm / Data.View only refresh PowerView and do not return data.
+TRACE32 does not recognize this command name — this is not a syntax/parameter error. Check the exact command spelling with the search_trace32_docs tool (or the TRACE32 documentation); the command may not exist in this T32 version. Window commands such as List.Asm / Data.View only refresh PowerView and do not return data.
 ```
 
 ```text
@@ -499,6 +507,10 @@ The target rejected this memory access (unmapped/read-only/protected region or w
 
 ```text
 The target is already running. Call 'break_' first (run_until now stops a running target automatically).
+```
+
+```text
+The target system is down (SYStem.Mode Down, get_state state 0). Bring it up with run_command("SYStem.Up") or your board bring-up script, then verify with get_state; memory/register tools need the system up.
 ```
 
 ```text

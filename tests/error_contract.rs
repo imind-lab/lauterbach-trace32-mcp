@@ -578,12 +578,57 @@ fn unknown_command_suggestion_explains_name_error() {
         hint.contains("spelling") || hint.contains("does not exist") || hint.contains("name"),
         "hint should say the command name is wrong: {hint}"
     );
+    // The suggestion must be actionable inside the MCP toolset itself: an
+    // agent that hit an unknown command (live-verified example: List.VIEW on
+    // R.2023.02, which does not exist in that T32 version) can look the
+    // command up through the bundled documentation tools.
+    assert!(
+        hint.contains("search_trace32_docs"),
+        "hint should point at search_trace32_docs: {hint}"
+    );
 }
 
 #[test]
 fn target_running_suggestion_points_at_break_() {
     let hint = suggestion_for("target running, command rejected").to_ascii_lowercase();
     assert!(hint.contains("break_"), "hint: {hint}");
+}
+
+#[test]
+fn target_system_down_suggestion_points_at_bringup() {
+    // Live-verified on R.2023.02: evaluate_function reports "target system
+    // down" when the debug connection to the core is gone (state 0).
+    let hint = suggestion_for("TRACE32 function evaluation failed: target system down")
+        .to_ascii_lowercase();
+    assert!(hint.contains("system.up"), "hint: {hint}");
+    assert!(hint.contains("get_state"), "hint: {hint}");
+}
+
+#[test]
+fn api_error_4_suggestion_explains_the_reset() {
+    // Live-verified on R.2023.02: while the system is down, register-object
+    // reads answer with status 4 and an empty detail, so only the code can
+    // drive the advice. Official t32.h: 4 = T32_ERR_STD_RESET ("target is
+    // in reset"); 123 is T32_ERR_STD_LOCKED.
+    let hint = suggestion(&Error::Api {
+        code: 4,
+        detail: None,
+    })
+    .to_ascii_lowercase();
+    assert!(
+        hint.contains("reset") && hint.contains("get_state"),
+        "hint should explain the reset and point at get_state: {hint}"
+    );
+    // Generic API codes keep the frozen default.
+    let generic = suggestion(&Error::Api {
+        code: 200,
+        detail: None,
+    })
+    .to_ascii_lowercase();
+    assert!(
+        generic.contains("stale") && !generic.contains("reset"),
+        "generic API codes keep the stale-connection default: {generic}"
+    );
 }
 
 #[test]
