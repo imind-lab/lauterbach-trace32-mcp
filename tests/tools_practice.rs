@@ -1195,12 +1195,15 @@ async fn evaluate_function_retries_fp_as_x29_and_adds_the_frozen_note() {
             .await
             .unwrap();
 
-        // The fallbacks are gated on an AArch64 Register(CurrentEL) probe
-        // (exists only on AArch64; a CPU() name list missed A73/A77/Neoverse).
+        // The fallbacks are gated on an AArch64 probe: the register-object
+        // API must read X29 (X-named registers only exist on AArch64). The
+        // previous Register(CurrentEL) evaluate probe is rejected by real
+        // R.2023.02 targets ("unknown register name: CURRENTEL"), which made
+        // the fallback unreachable on live hardware.
         let (_, body) = read_tcp_frame(&mut stream).await;
-        assert_eq!(body, text_request_body(2, 0x05, "Register(CurrentEL)"));
+        assert_eq!(body, x29_probe_request_body(2));
         stream
-            .write_all(&response_frame(2, 0, &function_payload(0x0002, "2")))
+            .write_all(&response_frame(2, 0, &x29_probe_payload(0)))
             .await
             .unwrap();
 
@@ -1258,12 +1261,12 @@ async fn evaluate_function_retries_known_spr_names_and_reports_the_encoding() {
             .await
             .unwrap();
 
-        // The fallbacks are gated on an AArch64 Register(CurrentEL) probe
-        // (exists only on AArch64; a CPU() name list missed A73/A77/Neoverse).
+        // The fallbacks are gated on the X29 register-object probe (see the
+        // FP alias test above for why Register(CurrentEL) was replaced).
         let (_, body) = read_tcp_frame(&mut stream).await;
-        assert_eq!(body, text_request_body(2, 0x05, "Register(CurrentEL)"));
+        assert_eq!(body, x29_probe_request_body(2));
         stream
-            .write_all(&response_frame(2, 0, &function_payload(0x0002, "2")))
+            .write_all(&response_frame(2, 0, &x29_probe_payload(0)))
             .await
             .unwrap();
 
@@ -1321,12 +1324,13 @@ async fn evaluate_function_returns_the_original_error_when_the_fallback_fails() 
             .await
             .unwrap();
 
-        // The fallbacks are gated on an AArch64 Register(CurrentEL) probe
-        // (exists only on AArch64; a CPU() name list missed A73/A77/Neoverse).
+        // The fallbacks are gated on the X29 register-object probe (see the
+        // FP alias test above for why Register(CurrentEL) was replaced);
+        // here the probe succeeds and the alias read is what fails.
         let (_, body) = read_tcp_frame(&mut stream).await;
-        assert_eq!(body, text_request_body(2, 0x05, "Register(CurrentEL)"));
+        assert_eq!(body, x29_probe_request_body(2));
         stream
-            .write_all(&response_frame(2, 0, &function_payload(0x0002, "2")))
+            .write_all(&response_frame(2, 0, &x29_probe_payload(0)))
             .await
             .unwrap();
 

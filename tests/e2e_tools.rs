@@ -981,14 +981,14 @@ async fn read_register_skips_aarch64_fallbacks_when_the_cpu_is_not_aarch64() {
     // On a non-AArch64 target the SPR/alias fallbacks must not fire, even
     // when the register-window read reports "register not found": the
     // original error is returned instead of retrying an AArch64-only
-    // expression such as Register(X29) or d.l(spr:...). The ISA probe is
-    // Register(CurrentEL) — a register that exists only on AArch64 — rather
-    // than a CPU() name-list match, which missed mainstream AArch64 cores.
+    // expression such as Register(X29) or d.l(spr:...). The ISA probe is a
+    // register-object read of X29 — X-named registers only exist on AArch64,
+    // and the probe uses the same API the fallback retries. (The earlier
+    // Register(CurrentEL) evaluate probe is rejected by real R.2023.02
+    // targets — "unknown register name: CURRENTEL" — which made the
+    // fallbacks unreachable on live hardware.)
     let (client, server, _connected) =
         setup(move |request| match (request.command, request.option) {
-            (0x72, 0x05) if request.text == "Register(CurrentEL)" => {
-                (92, b"register not found\0".to_vec())
-            }
             (0x74, 0x25) => (92, b"register not found\0".to_vec()),
             _ => (90, b"unexpected request".to_vec()),
         })
@@ -1017,14 +1017,16 @@ async fn read_register_skips_aarch64_fallbacks_when_the_cpu_is_not_aarch64() {
 async fn read_register_runs_aarch64_fallbacks_even_outside_the_cpu_name_list() {
     // The SPR fallback must fire on any AArch64 target: ESR_EL1 is not in
     // the register window, so the read fails and the d.l(spr:...) path
-    // resolves the value. The ISA is probed through Register(CurrentEL)
-    // (AArch64-only) so mainstream cores that a CPU() name list missed
-    // (Cortex-A73/A77, X-series, Neoverse, Apple M-series) still fall back.
-    // No CPU() request may appear on the wire at all.
+    // resolves the value. The ISA is probed by reading X29 through the
+    // register-object API (X-named registers only exist on AArch64), so
+    // mainstream cores that a CPU() name list missed (Cortex-A73/A77,
+    // X-series, Neoverse, Apple M-series) still fall back — and unlike the
+    // previous Register(CurrentEL) evaluate probe, the X29 read works on
+    // real R.2023.02 targets. No CPU() request may appear on the wire.
     let (client, server, _connected) =
         setup(move |request| match (request.command, request.option) {
-            (0x72, 0x05) if request.text == "Register(CurrentEL)" => {
-                (0, function_payload(0x0002, "2"))
+            (0x74, 0x25) if request.register_name == "X29" => {
+                (0, register_object_payload(b"X3", &[0, 0, 0, 0]))
             }
             (0x72, 0x05) if request.text == "d.l(spr:0x30520)" => {
                 (0, function_payload(0x0008, "16"))
@@ -1049,13 +1051,10 @@ async fn write_register_runs_aarch64_fallbacks() {
     // `write_register` mirrors `read_register`: a window read that fails
     // with "register not found" retries the write through the AArch64
     // fallbacks — the `FP` alias as `X29`, and known SPR names through the
-    // SPR access class — gated on the Register(CurrentEL) ISA probe. No
+    // SPR access class — gated on the X29 register-object ISA probe. No
     // CPU() request may appear on the wire.
     let (client, server, _connected) =
         setup(move |request| match (request.command, request.option) {
-            (0x72, 0x05) if request.text == "Register(CurrentEL)" => {
-                (0, function_payload(0x0002, "2"))
-            }
             (0x74, 0x25) if request.register_name == "X29" => {
                 (0, register_object_payload(b"X3", &[0, 0, 0, 0]))
             }

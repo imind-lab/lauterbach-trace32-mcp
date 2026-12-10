@@ -292,28 +292,34 @@ async fn probe_unit(client: &mut RclClient, name: &str) -> RegisterUnit {
 }
 
 /// Whether a failed register read should trigger the AArch64 fallbacks.
+///
+/// T32 answers an unknown register name with register-family status 92
+/// ("function-specific error FN3"), which [`Error::from_status`] maps to
+/// [`Error::RegisterNotFound`]; older paths and mock peers spell it out as
+/// "register not found". Both forms must trigger the fallback — live
+/// verification showed the FN3 form is what real R.2023.02 targets send.
 fn is_register_not_found(error: &Error) -> bool {
-    error
-        .to_string()
-        .to_lowercase()
-        .contains("register not found")
+    matches!(error, Error::RegisterNotFound(_))
+        || error
+            .to_string()
+            .to_lowercase()
+            .contains("register not found")
 }
 
 /// Whether the target is an AArch64 (A64) core.
 ///
 /// The SPR access class and the `FP` alias only exist on AArch64, so the
-/// fallbacks are gated on an ISA probe: `Register(CurrentEL)` exists only on
-/// AArch64, which makes the probe authoritative for every core (a CPU()
-/// name-list match missed mainstream cores such as Cortex-A73/A77, the
-/// X-series, Neoverse, and Apple M-series). A failed probe (target down,
-/// running, or a non-AArch64 "register not found") keeps the original error
-/// instead of sending AArch64-only expressions to the wrong target.
+/// fallbacks are gated on an ISA probe: a register-object read of `X29`.
+/// `X`-named registers only exist on AArch64, and the read uses the very
+/// API the fallback retries, so a success is authoritative. The previous
+/// probe — evaluating `Register(CurrentEL)` — is rejected by real R.2023.02
+/// Cortex-A53 targets ("unknown register name: CURRENTEL"), which made the
+/// fallbacks unreachable on live hardware (live-verified bug). A failed
+/// probe (target down, running, or a non-AArch64 register-not-found) keeps
+/// the original error instead of sending AArch64-only expressions to the
+/// wrong target.
 pub(crate) async fn target_is_aarch64(client: &mut RclClient) -> bool {
-    match client.evaluate("Register(CurrentEL)").await {
-        Ok(_) => true,
-        Err(error) if is_register_not_found(&error) => false,
-        Err(_) => false,
-    }
+    client.read_register_on("X29", None).await.is_ok()
 }
 
 /// Read one register through the ordinary path and the AArch64 fallbacks.

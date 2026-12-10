@@ -1047,7 +1047,7 @@ AArch64 SPR 回退：
 {"function":"Register(ESR_EL1)","note":"Register(ESR_EL1) is not in the T32 register window (CPU/FPU/VPU only); read via the SPR access class 'd.l(spr:0x30520)' (MRS encoding).","result":0,"spr":"0x30520"}
 ```
 
-- 回退仅当错误消息小写包含 `unknown register name`，且表达式形如 `Register(NAME)`（忽略大小写与空格）时触发。
+- 回退仅当错误消息小写包含 `unknown register name`，且表达式形如 `Register(NAME)`（忽略大小写与空格）时触发；随后经与 `read_register` 相同的 AArch64 探针（寄存器对象 API 读 `X29` 成功；真机验证 `Register(CurrentEL)` 求值探针在 R.2023.02 上不可用）确认目标，非 AArch64 目标返回原始错误。
 - 别名/SPR 读取也失败时返回**原始**错误。
 
 **错误**
@@ -1304,7 +1304,7 @@ SPR 回退：
 {"core":0,"name":"ESR_EL1","note":"AArch64 system registers are not in the T32 register window (CPU/FPU/VPU only); read via the SPR access class: d.l(spr:0x30520) (SPR address = MRS encoding op0<<16|op1<<12|CRn<<8|CRm<<4|op2). The SPR read follows PowerView's current core focus; `core` is echoed only.","spr":"0x30520","unit":"SPR","value":0,"width":32}
 ```
 
-- 回退仅当寄存器窗口错误消息小写包含 `register not found`，且 `CPU()` 探测判定目标为 AArch64 时触发；非 AArch64 目标直接返回原始错误，不发送 `Register(X29)`/`d.l(spr:…)` 等 AArch64-only 表达式。
+- 回退触发条件（R.2023.02 真机验证修订）：寄存器对象读取失败且错误为 `RegisterNotFound`（错误类别或消息小写含 `register not found`；真机上 T32 对未知寄存器名回 **状态 92 "function-specific error FN3"**，映射为该类别），随后经 **AArch64 探针**（寄存器对象 API 读 `X29` 成功——`X` 命名寄存器仅存在于 AArch64，且与回退重试同一条 API）确认目标为 AArch64；非 AArch64 目标直接返回原始错误，不发送 `Register(X29)`/`d.l(spr:…)` 等 AArch64-only 表达式。早先用 `Register(CurrentEL)` 求值或 `CPU()` 名单做探针：`CPU()` 名单漏主流核，而 `Register(CurrentEL)` 在真机 R.2023.02 Cortex-A53 上被求值通道拒绝（"unknown register name: CURRENTEL"），导致回退在真机上不可达——已废弃。
 - `CurrentEL` 走不可读分支，返回 `RegisterError`。
 
 **错误**
