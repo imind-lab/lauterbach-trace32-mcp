@@ -101,13 +101,14 @@
 | MCP 表面 | `tests/mcp_contract.rs`、`tests/resources_contract.rs` |
 | 工具 handler | `tests/tools_*.rs`（纯辅助 + 回环/空连接路径） |
 | 进程冒烟 | `tests/smoke.rs`、`tests/smoke_stdio.rs` |
-| 真机联调 | `tests/integration_t32.rs`（`#[ignore]`，需 `T32_INTEGRATION=1`） |
+| 真机联调 | `tests/integration_t32.rs`（连接冒烟）、`tests/live_t32.rs`（59 工具全量 harness）、`tests/live_probe.rs`（硬件行为探针）——均 `#[ignore]`，需 `T32_INTEGRATION=1`；结果记录于 `docs/live-verification-report.md` |
 
 约束：
 
 - 不引入 trait/mock 抽象；回环测试用真实环回套接字完成 RCL 握手并脚本化响应。
 - 依赖真实硬件的路径（硬件握手、`run_until` 轮询、真实寄存器/内存访问）不写
-  自动化测试，需在真实 TRACE32 环境单独联调；`integration_t32` 为可选入口。
+  自动化测试，需在真实 TRACE32 环境单独联调；`integration_t32` / `live_t32` /
+  `live_probe` 为可选入口（`live_t32` 另有 `T32_LIVE_WRITES`、`T32_SETUP_CMM`）。
 - 审计口径（协议常量、官方错误码、冻结契约文本除外）见
   `docs/provenance.md`。
 

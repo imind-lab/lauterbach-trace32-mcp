@@ -3,7 +3,7 @@
 This repository contains an independent, unofficial Rust implementation of an
 MCP server for the Lauterbach TRACE32 debugger. MCP — the
 [Model Context Protocol](https://modelcontextprotocol.io) — lets AI assistants
-call the server's 51 tools and read its 2 resources. The server speaks the
+call the server's 59 tools and read its 2 resources. The server speaks the
 TRACE32 Remote API (RCL) directly, so no extra language runtime is involved.
 
 With an active TRACE32 session, an assistant can set breakpoints, inspect
@@ -14,13 +14,13 @@ scripts, and browse peripheral registers without leaving the conversation.
 
 ## Features
 
-**The server exposes 51 tools:**
+**The server exposes 59 tools:**
 
 | Area | Tools |
 |---|---|
 | Connection and state | `connect`, `disconnect`, `ping`, `get_state`, `get_message` |
-| Execution control | Run/halt: `go`, `break_`. Stepping: `step`, `step_asm`, `step_hll`, `step_over`. Return: `go_up`, `go_return` |
-| PRACTICE commands | `run_command`, `evaluate_function`, `run_practice_script` |
+| Execution control | Run/halt/reset: `go`, `break_`, `reset_cpu`. Stepping: `step`, `step_asm`, `step_hll`, `step_over`. Return: `go_up`, `go_return` |
+| PRACTICE commands | `run_command`, `evaluate_function`, `run_practice_script`, `stop_practice_script`, `get_practice_state` |
 | Memory access | `read_memory`, `read_memory_typed`, `write_memory_typed` |
 | Register access | `read_register`, `read_all_registers`, `write_register` |
 | Breakpoint management | `set_breakpoint`, `list_breakpoints`, `delete_breakpoint` |
@@ -30,6 +30,10 @@ scripts, and browse peripheral registers without leaving the conversation.
 | Composite / high-level | Context and source: `snapshot`, `get_context`, `get_source_location`, `evaluate_expression`. Stack and code: `backtrace`, `disassemble`, `set_breakpoint_at_symbol`, `run_until`. Symbols and search: `list_functions`, `list_global_variables`, `search_memory`. Memory and system: `read_string`, `dump_memory_formatted`, `write_memory`, `get_system_info` |
 | Official manuals | `list_trace32_docs`, `search_trace32_docs` |
 | Peripheral descriptions | `list_per_files`, `load_per_file`, `per_read_register` |
+| Trace analysis | `get_trace_state`, `read_trace` |
+| Window content | `get_window_content` |
+| Lua scripting | `run_lua_script` (requires a TRACE32 build with integrated Lua) |
+| Address translation | `address_translate` |
 
 **Available resources:**
 
@@ -851,6 +855,8 @@ Message patterns replace the default suggestion:
 | Address literals | `0x...` is hexadecimal, bare digits are decimal, and JSON numbers are used as their numeric value |
 | Typed writes | Integer values are range-checked; fractional values, strings, and booleans are rejected |
 | `read_variable` / `write_variable` | Scalar-only; use `read_memory` for arrays and ranges |
+| `get_message` | Reads TRACE32's current message line (same line repeats until cleared; not a FIFO pop — live-verified on R.2023.02) |
+| `run_lua_script` | Requires a TRACE32 build with integrated Lua; a build without it fails with `T32_ERR_STD_FATAL` |
 
 ---
 
@@ -870,6 +876,11 @@ cargo fmt --check
 # Dependency license gate (no extra tooling required)
 python3 scripts/check_licenses.py
 
+# Release build + verify the release binary end-to-end
+# (MCP handshake, tools list, live tool calls against a running TRACE32)
+cargo build --release
+python3 scripts/release_verify.py
+
 # Run the server with verbose logs
 cargo run -- -v
 ```
@@ -878,17 +889,28 @@ After changing dependencies, regenerate `THIRD_PARTY_NOTICES.md` with
 `python3 scripts/generate_third_party_notices.py`.
 
 The automated suite covers the wire codecs, RCL loopback behavior, model
-codecs, argument parsing, error mapping, the frozen 51-tool contract, the MCP
+codecs, argument parsing, error mapping, the frozen 59-tool contract, the MCP
 server/resources surface, all tool handlers (through pure helpers and loopback
 peers), and binary/stdio smoke tests. Code paths that need a real TRACE32
 (connection handshake against hardware, live register/memory access) are not
-part of the default suite; `tests/integration_t32.rs` is an `#[ignore]` test
-that additionally requires `T32_INTEGRATION=1`:
+part of the default suite; the `#[ignore]` live tests additionally require
+`T32_INTEGRATION=1`:
 
 ```bash
+# Basic connectivity smoke test
 T32_INTEGRATION=1 T32_HOST=localhost T32_PORT=20000 \
   cargo test --test integration_t32 -- --ignored --nocapture
+
+# Full 59-tool live harness: every tool against a running TRACE32.
+# T32_LIVE_WRITES=1 enables the real memory/register writes;
+# T32_SETUP_CMM=<board.cmm> brings the target up first (SYStem.Up + ELF load).
+T32_INTEGRATION=1 T32_LIVE_WRITES=1 T32_SETUP_CMM=D:/board.cmm \
+  cargo test --test live_t32 -- --ignored --nocapture
 ```
+
+See `docs/live-verification-report.md` for the live verification methodology
+and results (58/59 tools pass on real hardware; `run_lua_script` is limited
+by the Lua-less TRACE32 build used there).
 
 ### Project layout
 
@@ -902,13 +924,15 @@ T32_INTEGRATION=1 T32_HOST=localhost T32_PORT=20000 \
 | `src/model/` | Address, register, breakpoint, symbol, variable, PRACTICE result, and AArch64 SPR models |
 | `src/error/` | Typed `Error` hierarchy, status mapping, and actionable suggestions |
 | `src/util/` | Hex/ASCII helpers, typed memory conversion, cached PDF extraction |
-| `src/schema/` | JSON declarations for all 51 tools, grouped by category |
+| `src/schema/` | JSON declarations for all 59 tools, grouped by category |
 | `src/tools/` | Tool handlers and the dispatch registry, grouped by category |
 | `src/mcp/` | `ServerHandler`, resources, hints loading, and server instructions |
-| `tests/` | Wire/RCL/model/util contract tests, tool and MCP contract tests, CLI and stdio smoke tests, opt-in `integration_t32` |
+| `tests/` | Wire/RCL/model/util contract tests, tool and MCP contract tests, CLI and stdio smoke tests; opt-in live tests (`integration_t32` connectivity, `live_t32` full 59-tool harness, `live_probe` hardware-behavior probes) |
+| `scripts/` | `check_licenses.py` (license gate), `generate_third_party_notices.py`, `release_verify.py` (release-binary end-to-end verification) |
 | `docs/protocol-spec.md` | Remote API wire protocol specification |
 | `docs/tool-spec.md` | Tool behavior contract (inputs, result shapes, errors, fixed texts) |
 | `docs/spec.md` | Architecture index and test strategy |
+| `docs/live-verification-report.md` | Live (real-hardware) verification methodology and results |
 | `docs/provenance.md` | Sources, clean-room process, and similarity-audit record |
 
 ---

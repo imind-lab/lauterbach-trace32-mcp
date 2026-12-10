@@ -1,0 +1,585 @@
+# 真机验证报告 — lauterbach-trace32-mcp
+
+> 日期：2026-12-09
+> 环境：Windows 11（x86_64-pc-windows-msvc，rustc 1.100.1）、
+> Lauterbach TRACE32 R.2023.02（t32marm，`C:\T32`）、PowerDebug PRO 通过 USB 连接
+> （`config.t32`：`PBI=`+`USB`，`RCL=NETTCP`，`PACKLEN=1024`，`PORT=20000`）。
+
+## 1. 项目分析小结
+
+- 59 个 MCP 工具（`src/schema/` 声明、`src/tools/` 实现）、2 个资源（`trace32://docs`、
+  `trace32://hints`），stdio transport，协议层为自行实现的 Lauterbach Remote API（TCP）。
+- 架构自下而上：`wire → model/rcl → error/util → schema/tools → mcp → main`；单一
+  连接槽 `Arc<Mutex<Option<RclClient>>>`；复合工具优雅降级；错误统一
+  `{error,message,suggestion}` 信封。
+- 行为依据：`docs/tool-spec.md`、`docs/protocol-spec.md`、Lauterbach 官方文档与
+  官方 C API 源码（`C:\T32\demo\api\capi\src\*.c`，本机 R.2023.02 随附）。
+
+## 2. 在 Windows 真机环境下修复的问题（自动化测试由绿到全绿）
+
+1. **`tests/e2e_tools.rs` 的 `fake_pdftotext` 无法在 Windows 编译**
+   （`std::os::unix::fs::PermissionsExt`）——改为平台分支：Unix 用可执行 sh 脚本，
+   Windows 写 `.cmd`（`type "%~2"`，无需 chmod）。
+2. **`load_per_file` 在 Windows 发送混合路径分隔符**：`PathBuf::join` 保留参数里的 `/`，
+   得到 `C:\...\demo/lauterbach.per` 混合串发给 `PER.Program`。新增
+   `util::normalize_path`（`components().collect()`，词法重渲染、不 canonicalize），
+   在工具内归一化；`tools_peripheral.rs` 测试相应按平台归一化断言。
+3. **`tests/util_pdf.rs` 的 `Duration/Instant` 导入与 `md5_hex` 在 Windows 上**
+   因 Unix-only 测试被裁剪而成为 unused imports/dead code（clippy `-D warnings` 失败）
+   ——按 `#[cfg(unix)]` 归位。
+
+门槛：`cargo test` 全绿（含 42+ 契约测试二进制）、`cargo clippy --all-targets -- -D warnings`、
+`cargo fmt --check` 均通过。
+
+## 3. 真机验证方法与结果
+
+### 3.1 连接
+
+`RCL=NETTCP localhost:20000`：
+- TCP 握手（client-info → server-info）、`T32_Ping`（`0x73/0x00`）**成功**（多次验证）。
+- `T32_GetState`（`0x74/0x10`，`02 74 10 <id>`）**超时无响应**（见 3.3）。
+
+### 3.2 全量工具冲洗
+
+使用 `tests/live_t32.rs`（`T32_INTEGRATION=1` opt-in、进程内真实 MCP 客户端 + 真实
+`T32Server`），对 59 个工具逐一通过 `tools/call` 调用真实端点（localhost:20000，
+PowerDebug-PRO USB，R.2023.02，RCL=NETTCP）。结果（2026-12-09 实测）：
+
+| 结果 | 数量 | 工具 |
+|---|---|---|
+| **PASS（真机成功）** | 9 | `connect` `ping` `get_message` `run_command` `evaluate_function` `get_practice_state` `stop_practice_script` `list_trace32_docs` `list_per_files` |
+| **ERROR（正确的结构化目标错误）** | 8 | `go` `go_up` `go_return` `step` `step_asm` `step_hll` `step_over` `break_`（“target system down/running” → `CommandError`，映射符合契约） |
+| **TimeoutError（目标未上电时 0x74 设备命令挂起）** | 20 | `read_memory` `read_memory_typed` `read_string` `dump_memory_formatted` `read_register` `read_all_registers` `list_breakpoints` `set_breakpoint` `set_breakpoint_at_symbol` `read_variable` `write_variable` `query_symbol_by_name` `query_symbol_by_address` `get_practice_macro` `load_per_file` `per_read_register` `get_trace_state` `read_trace` `get_window_content` `address_translate` |
+| **TIMEOUT（会话被首个挂起命令卡死后级联）** | 17 | `delete_breakpoint` `set_practice_macro` `get_source_location` `evaluate_expression` `get_system_info` `backtrace` `disassemble` `list_functions` `list_global_variables` `search_memory` `search_trace32_docs` `run_practice_script` `run_until` `get_state` `get_context` `snapshot` `disconnect` |
+| **SKIP（写/复位副作用，需 `T32_LIVE_WRITES=1`）** | 4 | `write_memory` `write_memory_typed` `write_register` `reset_cpu` |
+| harness 参数笔误（已修） | — | `run_lua_script` 需 `script_path`（初版误用 `script`） |
+
+要点：
+- 连接/执行/函数/PRACTICE/消息/文档/PER 列表在真机**全部工作**，含真实数据
+  （`CPU()="NONE"`、`get_message text="remote PING received"`、1939 个 PER 文件等）。
+- 执行控制工具在目标 down 时返回**正确结构化 `CommandError`**（“target system down”/“target running”），
+  印证错误映射契约。
+- 目标资源类（0x74 设备命令：get_state/内存/寄存器/断点/符号/trace/窗口/翻译/PR 加载）在
+  本机未配置目标仿真（`SYStem` down、`CPU()="NONE"`）时**永远以 keepalive 挂起**，
+  首个挂起命令即卡死 RCL 主循环（后续全部 TIMEOUT、断开也超时）——这是本次真机验证
+  的核心环境发现，详见 3.3。
+
+### 3.3 设备命令（`0x74` 族）在目标 down 时挂起的根因分析
+
+- 与官方客户端逐字节对比（`C:\T32\demo\api\capi\src\hremote.c` `T32_GetState`：
+  `T32_OUTBUFFER[0]=2; [1]=0x74; [2]=0x10; [3]=GetNextMessageId(); LINE_Transmit(4)`；
+  `t32nettcp.c` 发送帧类型 `T32_NETTCP_RCL_REQ=0x0010`）——**请求字节与本实现一致**。
+- 版本协商一致（双方 `T32_NETTCP_VERSION=0x01000000`、`T32_NETTCP_RCL_VERSION=0x01000000`、
+  interface RCL=1）。
+- 实测（keepalive 排干探针 + 59 工具 harness，2026-12-09，PowerDebug 上电后）：
+  1. 握手、`T32_Ping` 正常（`0x0011` 帧 `[00,id]` 即时应答）。
+  2. **`0x72` 族（execute/print/function/practice/message）在全新会话正常**：
+     harness 中 `run_command`、`evaluate_function`、`get_message`、`get_practice_state`、
+     `stop_practice_script` 全部 PASS。
+  3. **`0x74` 设备命令在目标 down 时以 keepalive 挂起**：`get_state`（`02 74 10 <id>`）
+     立即返回 keepalive `[fe, <id>]`（官方语义 "still alive but still processing"），随后
+     数分钟内**再无帧**；`T32_ReadMemory`（`0x74/0x30`，harness 第 15 条消息）同样挂起。
+  4. **首个挂起命令卡死 RCL 主循环**：此后的每条设备命令均超时，最终 `disconnect`
+     也超时；客户端断开后 T32 对新连接只接受 TCP 但不回 server-info（握手超时），
+     需重启 T32 才能恢复。
+- 结论：这是**本机 T32 R.2023.02 + 未配置目标仿真（`SYStem` down、`CPU()="NONE"`）**
+  下的 T32 侧行为——设备类命令不会返回“target system down”错误，而是永久 keepalive
+  挂起。请求编码与官方一致、keepalive 跳过与 id 匹配逻辑亦与官方一致，无需改实现。
+  要在同一真机上完整验证内存/寄存器/断点/符号等设备工具，需先把目标仿真/调试目标
+  拉起来（`SYStem` 配置 + 加载 ELF），或接受此类命令在目标 down 时的超时语义。
+
+### 3.4 运维注意
+
+- **不要 force-kill TRACE32**：会导致 PowerDebug PODBUS 固件会话锁（"TRACE32 device
+  already used by other GUI"）持续数分钟到更久；恢复需要一段无 t32marm 的连续空闲窗口
+  或重新上电调试器。
+- 真机联调请用 `T32_INTEGRATION=1` 的 opt-in 测试；默认 `cargo test` 不触碰真机。
+
+## 4. 第二轮：加载 `D:\yunduh_asic.elf` 的真机验证（2026-12-09 下午）
+
+### 4.1 目标与板卡
+
+- ELF：`D:\yunduh_asic.elf`（AArch64 ELF64 LE，e_machine=183，约 6.99 MB，入口 0x4；
+  ph0 RWX vaddr 0x0、ph1 RW bss 0x400000–0x420000、ph2 RW 0x810000、ph3 R 0x8140000）。
+- 板卡脚本：`D:\yundu_fw_load.cmm`（CortexA53 双核、JTAG 5 MHz、`SYStem.Up`、
+  OCM ECC 关闭、`d.load.elf`、PC=0x4、ThreadX awareness），其变体位于
+  `D:\yundu\yundu\tools\t32\`（`yundu_fw_attach.cmm` 用 `SYStem.attach` 热连接）。
+- harness（`tests/live_t32.rs`）扩展：`T32_SETUP_CMM` 指定加载脚本（450 s 预算）、
+  `T32_LIVE_WRITES=1` 启用写类工具（目标 bss 0x41F000/0x41F004 与 X0，均在
+  ELF 零初始化段内，不破坏已加载数据）；`reset_cpu` 移到最后一个执行位
+  （复位可能断开调试链，不能拖累其余结果）。
+
+### 4.2 结果：目标调试口无响应（硬件侧未通过）
+
+- 三次全量运行（13:43 断开板卡 / 15:17 接回板卡 / 之后的看门狗 61 轮 × 50 分钟）：
+  `SYStem.Up` 一律 **“debug port fail”**。逐条 bring-up 探针（`live_bringup_probe`）
+  确认 11 条配置命令（CPU/JtagClock/CoreNumber/Core.Assign/COREDEBUG/CTI/三个
+  ACCESSPORT）**全部成功**、`CPU()="CortexA53"`，仅 `SYStem.Up` 失败。
+- `SYStem.Detect`（JTAG 链扫描）同样 “debug port fail”——连链上的设备 ID 都移不出来，
+  说明问题在物理层：目标板未上电（调试域无电）或调试线两端任一未接好。
+  用户确认板卡已上电并两次检查接线后仍未恢复；时钟降档（5 MHz/1 MHz/100 kHz）、
+  单核配置、`SYStem.Mode Attach` 均无效。
+- 期间发现并修正了 up-check 看门狗探针自身的配置遗漏（缺 `Core.Assign 1. 2.`，
+  曾误导性地报 “used SMP cores/threads not defined”——该错误是配置检查，先于
+  端口访问，不代表链路通）。
+- 第二次全量运行（板卡已接回）结果与第一次同型：PASS=10 ERROR=33 TIMEOUT=16
+  （`CPU()` 已变为 “CortexA53”，因 DO 脚本执行到 `SYStem.CPU`；但 `SYStem.Up`
+  中止脚本、系统仍 down，设备命令照旧挂起级联）。**结论：在调试口恢复前，
+  设备类工具无法在本板卡上验证。**
+
+### 4.3 发现并修复的真 bug：`run_practice_script` 对中止脚本谎报成功
+
+- **现象**：`DO <board.cmm>` 在脚本于 `SYStem.Up` 处中止后，RCL 响应仍是成功
+  （status 0），工具返回 “Script completed”——两次全量运行中 setup 阶段的
+  “Script completed” 均为假象，直接误导了诊断方向。
+- **根因**（官方文档 `api_remote_c.pdf` `T32_Cmd` 一节原文）：“Errors caused while
+  executing the command are not reported, to retrieve further error information,
+  please use the call `T32_GetMessage()` and check the message type.”——脚本中止
+  只写入消息区，`DO` 命令本身不报错。
+- **真机行为实测**（`live_do_error_check` / `live_message_semantics` 探针）：
+  - 直接坏命令 → `Err "unknown command"`（status≠0，`run_command` 无此问题）；
+  - `DO` 坏脚本 → `Ok ""`，错误行只出现在消息区，类型码 **2（Error）**；
+    正常 PRINT 输出类型码 64（Temporary Information）、直接命令错误 16
+    （Error Information）、PING 噪声 32（Temporary Display）；
+  - 消息区同一行会被重复返回多次（每个打开的 AREA 窗口一份），新消息按序推进，
+    必须有界读取。
+- **修复**（spec → 红 → 绿，`src/tools/practice.rs`）：等待模式（timeout>0）在 `DO`
+  前 `PRINT` 一条本次调用唯一的哨兵行（`mcp-script-sentinel-<n>`），`DO` 返回后
+  有界排干消息区（≤512 次读）：哨兵前的行属历史活动、全部忽略；哨兵后类型含错误位
+  （`2|16`）的行合并为 `PracticeError("script aborted: …")`；fire-and-forget
+  （timeout≤0）不做检查（无法归因，契约文本不变）。规范同步更新
+  `docs/tool-spec.md` §run_practice_script。
+- **测试**：`tools_practice.rs` 新增 3 个回环集成测试 + 3 个纯函数测试；
+  `e2e_tools.rs` 新增脚本中止 e2e（`PracticeError` 信封）；`live_probe.rs` 新增
+  `live_script_abort_tool_check`。**真机复验**：坏脚本 →
+  `TRACE32 PRACTICE error: script aborted: ^ unknown command`；好脚本 → 正常
+  `Script completed`；且 T32 消息区中堆积的 61 轮 “debug port fail” 陈旧错误行
+  被哨兵逻辑正确忽略（未误报）。三门禁全绿。
+
+### 4.4 运维注意（新增）
+
+- T32 侧诊断顺序：先 `CPU()`/`SYStem.Detect` 这类 0x72 命令确认配置与链路，
+  再 `SYStem.Up`；Up 失败后**不要**发 0x74 设备命令（会永久挂起 RCL 主循环）。
+- 强杀 t32marm 会造成 PODBUS 固件锁（本日实测恢复窗口 14 分钟～更久，或需
+  PowerDebug 断电）；两个 T32 实例并存时，端口 20000 与 PowerDebug 归先启动者，
+  排查时先核对进程数与端口归属。
+- 本机 PowerShell 为 5.1/GBK：用脚本改 UTF-8 源文件时勿经
+  `Get-Content`/`Set-Content` 往返（本轮曾因此损坏 `e2e_tools.rs` 的非 ASCII
+  字符，已按字节级修复并全量回归）。
+
+## 5. 结论
+
+- 自动化面：Windows 真机环境三处交叉平台缺陷修复后，`cargo test` /
+  `clippy -D warnings` / `fmt --check` 全绿；外部契约（59 工具、schema、冻结文本）无回归。
+- 真机面（RCL=NETTCP，PowerDebug-PRO USB，R.2023.02）：
+  - 连接层（握手、`T32_Ping`）与 `0x72` 族（execute/function/practice/message）**全部真机可用**；
+  - 执行控制类在目标 down 时返回**契约一致的 `CommandError`**；
+  - 文档/PER 列表等本地文件工具在真机上返回**真实数据**（1939 个 PER、真 PDF 列表）；
+  - `run_practice_script` 曾对中止脚本谎报 “Script completed”——已按官方
+    `T32_GetMessage` 类型码机制修复并在真机复验（§4.3）；
+  - `0x74` 设备命令（get_state/内存/寄存器/断点/符号/trace/窗口/翻译/PER.Program）在
+    目标 down 时被 T32 以 keepalive 永久挂起，且首个挂起命令会卡死 RCL 主循环——
+    本板卡（yunduh_asic.elf / D:\yundu_fw_load.cmm）调试口无响应（`SYStem.Up` /
+    `SYStem.Detect` 一律 “debug port fail”，详见 §4.2），**需先恢复目标板调试口
+    （上电/调试线）才能完成这批工具的真机验证**。
+- 交付物：本报告、`tests/live_t32.rs`（59 工具真机 harness + 板卡加载脚本支持，opt-in）、
+  `tests/live_probe.rs`（keepalive 排干 / bring-up / debugport / up-check /
+  DO-error / message-semantics / abort-tool 七类诊断探针，opt-in）、
+  `run_practice_script` 脚本中止检测修复（spec + 单元/回环/e2e/真机测试）。
+
+## 6. 第三轮：T32_Attach 根因修复与 59 工具全量通过（2026-12-10）
+
+### 6.1 `0x74` 永久挂死的根因：缺少 `T32_Attach`
+
+第二轮（§4.2/§5）把 `0x74` 挂死归因于“目标调试口无响应”，其中一半是对的（当时板卡确实坏），
+板卡修复后 `SYStem.Up` 成功、`go`/`break_` 都能跑，但 `get_state`/`read_memory` 等
+`0x74` 族命令**仍然永久挂死**——推翻了“目标 down 导致挂起”的假设。
+
+真正的根因：`RclClient::connect` 在传输握手后**从不发送 `T32_Attach`（`0x71`）**。
+
+- 官方文档 `api_remote_c.pdf` §T32_Attach：默认附加到 `T32_DEV_OS`（`"::"` 基础 OS
+  通道）时 **“disables all device specific commands”**，并建议
+  “attach to `T32_DEV_ICE` immediately after `T32_Init()`”；
+- 官方 Python RCL 1.0.8 的 `Debugger.connect()` 无条件执行 `t32_attach(1)`；
+- 本项目 `docs/protocol-spec.md` §3.1 曾把 `0x71` 判为 “deprecated，does nothing”——
+  **该裁定是错的**，已更正。
+
+真机实测（R.2023.02 + `RCL=NETTCP`）：未 attach 时 `0x72/0x73/0x76` 全部正常，
+而**所有 `0x74` 命令永远得不到响应**（T32 只回 keepalive），与目标 up/down 无关；
+首个挂起命令还会卡死 RCL 主循环（keepalive 无限循环）。
+
+### 6.2 对照实验：官方客户端在同一 T32 上全部成功
+
+PowerDebug 断电重启后，用官方 Python RCL（`lauterbach.trace32.rcl` 1.0.8，wheel 安装于
+`%TEMP%\rclpkg`）对同一 T32 实例执行同一序列（一次性探针脚本，已清理）：
+
+attach → ping → 11 条板卡配置 → `SYStem.Up` → `get_state`（返回 halted）→
+`memory.read D:0x0`（真实数据）→ `register.read PC`（0x05F29C）→ `CPU()`——
+**全部成功**。证明 T32/PowerDebug/板卡一切正常，问题确在 Rust 实现缺 attach。
+
+### 6.3 修复（规范驱动 + TDD 全流程）
+
+- 规范：`docs/protocol-spec.md` §1.1 新增步骤 4（attach 时序、失败语义、id 复位策略）、
+  §3.1 更正 `0x71` 语义；
+- 红：`tests/rcl_loopback.rs` 新增 `connect_sends_t32_attach_before_the_first_application_request`
+  （字节契约 `[02,71,01,01]` + id 复位）与 `connect_fails_when_t32_attach_is_rejected`
+  （非零状态 → `Error::Connection`），先确认失败；
+- 绿：`src/rcl/op.rs` `connect()` 在传输握手后发送
+  `T32_Attach(T32_DEV_ICE)`（`COMMAND_ATTACH=0x71`，option `0x01`），非零状态报
+  `Error::Connection`；attach 消耗 id 1 后计数器复位，应用层请求保持 1 起始；
+- 13 个测试文件的 mock（rcl_loopback/e2e_tools/compat_contract/tools_*）集中补 attach
+  应答；三门禁（test/clippy/fmt）全绿。
+
+### 6.4 修复后验证
+
+- **Rust bring-up 探针**（`live_bringup_probe`）：连接 → 11 条配置 → `SYStem.Up` →
+  `get_state`=halted(2) → 读内存 D:0x0 → 读 PC → `Data.LOAD.Elf D:\yunduh_asic.elf` →
+  读到真实代码 → `Go` → `Break`（PC=0x82CD0）→ 再读内存——**17 秒全部通过，零挂死**
+  （上一轮的楔点 `read_memory` 现在正常返回）。同时确认 `0x74/0x30` 内存读在 attach 后
+  可用，无需迁移到 `0x35` MemoryObj；
+- **59 工具全量 harness**（`T32_SETUP_CMM=D:\yundu_fw_load.cmm`、`T32_LIVE_WRITES=1`，
+  先 `SYStem.Down` 再跑脚本）：**PASS=49 / ERROR=10 / TIMEOUT=0 / SKIP=0**，
+  两次运行结果一致。10 个 ERROR 全部是**契约正确的结构化错误**，不是工具缺陷：
+  - `go_up`/`go_return`/`step`×4（6 个）：目标处于运行态，正确返回 `CommandError`
+    “target running” + 建议先 `break_`（harness 先 `go` 后测步进，属预期序列）；
+  - `read_variable`/`write_variable`：测试用变量名在 `yunduh_asic.elf` 中不存在，
+    正确返回 `VariableError` “symbol not found”；
+  - `get_practice_macro`：宏不存在，正确返回 `PracticeError` “operand expected”；
+  - `run_lua_script`：本 T32 构建 Lua 不可用，正确返回 `FunctionError`
+    `T32_ERR_STD_FATAL (255)`。
+
+### 6.5 板卡脚本与固件的真机观察（用户相关信息）
+
+- `D:\yundu_fw_load.cmm` 在 `TASK.CONFIG`（threadx awareness，第 34 行）处中止：
+  “bus error at address NSX:0x0--0xFF”。原因是脚本把目标复位到入口（PC=0x4）、
+  threadx 内核从未运行，awareness 脚本读取 OS 结构时访问了无效低地址。ELF 本身
+  加载成功（后续符号解析/断点全部正常）。**这属于板卡脚本的使用时序问题**
+  （awareness 通常需要在内核运行后初始化），`run_practice_script` 诚实报告了该中止——
+  昨天修复的脚本中止检测（§4.3）在此发挥了他应有的作用；
+- **固件缺陷观察**：`Go` 后固件运行即崩溃，落入其自身的 coredump 处理
+  `\\yunduh_asic\coredump\dump_backtrace`（第二轮 bring-up 中观察到，本轮未深挖，
+  对用户调试 yunduh 固件有价值）。
+
+### 6.6 最终结论
+
+**59/59 工具完成真机验证**：49 个功能通过 + 10 个契约正确的结构化错误，
+0 超时、0 挂死、0 楔死。三轮真机验证累计发现并修复 3 个真 bug：
+run_practice_script 对中止脚本谎报成功（§4.3）、Windows 交叉平台测试缺陷（§2）、
+以及本轮最重要的 `T32_Attach` 缺失（§6.1）——它是此前所有 `0x74` 挂死、
+RCL 主循环卡死、以及“每次实验后必须 PowerDebug 断电重启”的直接根源。
+
+## 7. 第四轮：PRACTICE 宏机制、LF 行尾兼容与成功路径补全（2026-12-10）
+
+### 7.1 问题：`get_practice_macro` 读路径必然失败
+
+第三轮全量表中 `set_practice_macro` PASS 而 `get_practice_macro` 报
+"operand expected"。系统排查（官方 Python 客户端对照 + 逐步探针）确认：
+
+| 命令 | 单行通道（T32_ExecuteCommand） | DO 脚本内 |
+|---|---|---|
+| `GLOBAL &x` + `&x=v`（定义） | ✅ 真的写入宏表 | ✅ |
+| `PRINT "&x"`（引号内引用） | ❌ 字面输出 `&x`，不替换 | ✅ `ss=str value` |
+| `PRINT &x`（裸引用） | ❌ "operand expected" | ✅ `1234` |
+| `ECHO "&x"` / `EVAL &x` | ❌ 同上 | — |
+
+**根因（bug #4）**：R.2023.02 的 Remote API 单行命令通道**完全不解析 PRACTICE
+宏引用**；宏的引用只在 `DO` 脚本内替换。原实现的 `PRINT &<name>` 单行读路径
+在该版本真机上**不可能成功**。写入路径（`GLOBAL` + 赋值单行）经真机验证有效
+（脚本内可见），故 `set_practice_macro` 原设计正确。
+
+### 7.2 顺带确证的四条真机语义
+
+1. **`T32_GetMessage`（`0x76`）是"当前行"语义**：一次 `PRINT` 后连续 30 次读取
+   返回同一行，不弹出、非 FIFO（官方文档 T32_GetMessageString："reads the
+   contents of the **message line**"）。此前协议 spec 的 FIFO-pop 模型有误，
+   e2e mock 中的"FIFO 排干"断言随之修正；
+2. **裸 `PRINT` 是官方清行手段**：api_remote_c.pdf 官方例程
+   `T32_Cmd("print")` 注释 "delete previous outputs"——清行后读到的错误行
+   必然属于后续命令，这是宏读取脚本无需哨兵的关键；
+3. **中止脚本留下未闭合 PRACTICE 栈帧**（`PRACTICE.SD()` 保持 >0，
+   `PMACRO.RESet` 清不掉），毒化后续命令；**顶层单行 `ENDDO` 可关闭该帧
+   （真机 SD 1→0）**；
+4. **引用未定义宏不报错**：`PRINT "&nosuch"` 字面输出 `&nosuch`——
+   `get_practice_macro` 必须把这种行识别为"宏不存在"。
+
+### 7.3 修复 1：`get_practice_macro` / `set_practice_macro`（规范 + TDD）
+
+- 读路径改为**生成临时 CRLF 读脚本**（`%TEMP%\t32-mcp-macro-<n>.cmm`：
+  `PRINT "mcp-macro=&<name>"` + `ENDDO`），官方清行（裸 `PRINT`）→
+  `DO "<副本>"` → 按当前行语义轮询（20 ms 间隔，3 s 窗口）直到前缀行 /
+  错误行 / 字面行；
+- 宏名只允许字母/数字/`_`（名字嵌入生成脚本，防止 PRACTICE 源码注入），
+  `get`/`set` 双侧校验；
+- `mcp-macro=&<name>` 字面行 → `PracticeError`（`macro <name> is not defined`）；
+- 结果形状与 `set` 的机制不变。真机验证：set ✓、读往返
+  `{"name":"mcp_verify","value":"round trip"}` ✓、缺失宏报错 ✓。
+
+### 7.4 修复 2：`run_practice_script` 的 LF 行尾兼容（bug #6）
+
+排查"符号为何从未加载"时发现：**用户的板级脚本 `D:\yundu_fw_load.cmm` 本身
+就是纯 LF**（47 行全裸 LF）。LF 脚本在 T32 上解析错乱（宏赋值失效、文本错位
+执行）——这正是历轮 harness 中 ELF 从未加载（`main` 恒为 -1）、变量工具
+"symbol not found"、以及误导性 "bus error NSX:0x0--0xFF" 错误的共同根源。
+
+修复：`DO` 前读取脚本字节，检测到裸 `\n` 即写 CRLF 归一副本
+（`%TEMP%\t32-mcp-script-<n>.cmm`）并 `DO` 该副本；CRLF/不可读/写失败回退
+原路径（保持既有错误行为）。成功文本仍报原始路径（冻结契约不变）。
+真机验证：CRLF 化的板级脚本行为完全改变（见 §7.5），中止后 ENDDO 清栈 +
+write_register 等全部正常（第三轮表中的 API error 4 / "target system down"
+未再复现，判定为 LF 错乱状态的伴生现象）。
+
+### 7.5 板级脚本重新诊断（更正 §6.5）
+
+- §6.5 将中止点归因于 `TASK.CONFIG` 是**在 LF 错乱执行下的误判**；
+- **CRLF 化后的真实中止点是第 25 行** `data.set eaxi:0x08204000 %long 0x0`
+  （"disable OCM ECC"）→ **"bus error at address EZAXI:0x8204000"**——
+  写 OCM ECC 配置寄存器在当前板卡状态下失败，发生在脚本自己的
+  `Data.LOAD.Elf`（第 28 行）之前，因此即使行尾正确，该脚本也无法完成加载；
+- 单行 `Data.LOAD.Elf D:\yunduh_asic.elf` 真机验证**成功**（"file
+  'D:\yunduh_asic.elf' (ELF/DWARF2) loaded"，`main` = P:0x78dd0，
+  `g_mode` 可读写）——ELF 与调试链路本身没有问题；
+- 固件缺陷观察（§6.5）维持：`Go` 后固件崩溃入 coredump 处理。
+
+### 7.6 成功路径补全（"也跑一遍"）
+
+对第三轮 10 个非 PASS 工具逐个补跑成功路径：
+
+- **6 个执行控制**：harness 改为 go/break_ 交替（每个 run 族工具都从 halted
+  起步）→ `go` `step` `step_asm` `step_hll` `step_over` `go_up` `go_return`
+  `break_` 全部 PASS（`go_up` 停在上层调用者 `page_init_ocm_other_section`，
+  `go_return` 在 `main` 调用路径上正常返回——首轮在 boot-ROM 异常现场报
+  "no such stack frame"，补完固件入口后即成功）；
+- **read/write_variable**：harness 在 setup 失败后补 `Data.LOAD.Elf` +
+  `register.set pc 0x4`（完成板级脚本第 28–31 行未竟之事）+ 真实符号
+  `g_mode`（ELF 符号表解析所得，.data 段 4 字节全局）→ 两个工具 PASS
+  （读得 4294967295，写 0 成功）；
+- **get_practice_macro**：§7.3 修复后 PASS；
+- **run_lua_script**：本 T32 构建无 Lua（`T32_ERR_STD_FATAL`），真机成功
+  路径在当前环境不可达，属环境限制（文档化）。
+
+### 7.7 最终结论
+
+第四轮全量复跑（`live-harness-final5.log`，36 秒，0 超时 0 挂死 0 楔死）：
+**58/59 工具真机 PASS，1 个环境限制**：
+
+| 类别 | 结果 |
+|---|---|
+| 连接（connect/ping/get_state/get_message/disconnect） | 5/5 PASS |
+| 执行控制（go/break_/step/step_asm/step_hll/step_over/go_up/go_return/reset_cpu） | 9/9 PASS（go_up/go_return 在固件初始化路径的真实调用栈上成功） |
+| PRACTICE（run_command/evaluate_function/run_practice_script/stop_practice_script/get_practice_state） | 5/5 PASS |
+| 内存（read/write_memory、read/write_memory_typed、read_string、dump_memory_formatted、search_memory） | 7/7 PASS |
+| 寄存器（read_register/read_all_registers/write_register） | 3/3 PASS |
+| 断点（set/list/delete/set_at_symbol） | 4/4 PASS |
+| 变量（read/write_variable，真实符号 `g_mode`） | 2/2 PASS |
+| 符号（query_by_name/query_by_address） | 2/2 PASS |
+| 宏（get/set_practice_macro，真实往返） | 2/2 PASS |
+| 复合（snapshot/get_context/get_source_location/evaluate_expression/backtrace/disassemble/run_until/get_system_info/list_functions/list_global_variables） | 11/11 PASS（run_until 到达 `main`：`reached:true`） |
+| 文档 / 外设 / trace / 窗口 / 翻译（共 11 个） | 11/11 PASS |
+| Lua（run_lua_script） | ❌ **环境限制**：本 T32 构建未集成 Lua，`T32_EVAL` 返回 `T32_ERR_STD_FATAL (255)`。属目标环境能力，非工具缺陷；使用集成了 Lua 的 T32 版本即可。 |
+
+四轮真机验证累计发现并修复 **6 个真 bug**：脚本中止谎报成功（§4.3）、
+Windows 测试缺陷（§2）、`T32_Attach` 缺失（§6.1）、单行通道不做宏替换
+（§7.1–7.3）、`T32_GetMessage` FIFO 模型错误（§7.2-1）、LF 脚本不可用
+（§7.4）。所有修复均按"规范先行 + TDD + 三门禁"流程落地，最终门禁全绿。
+
+### 7.8 复验：第 6–9 轮逐工具重验与板卡状态观察
+
+应要求逐工具重验（harness 连跑四轮），暴露了三个**跨会话板卡状态**问题
+（均非工具缺陷，工具全程以结构化错误诚实报告）：
+
+1. **断点跨连接存活**：上一轮 `run_until` 在 `main`（0x78dd0）设的断点在
+   新会话仍在；后续 ELF 未加载时该地址不可映射 → `go`/`run_until` 报
+   `bus error NX:0x78DD0`。排查发现 `Break.Del` **不是**合法 T32 命令
+   （"unknown command"，真机验证），正确写法 **`Break.DELETE /ALL`**——
+   harness 已改为启动时清理；
+2. **0x0--0xFF 写入跨复位不稳定**：`Data.LOAD.Elf` 在第 5 轮成功、第 6–8 轮
+   持续 `bus error NSX:0x0--0xFF`（两次 `SYStem.Down/Up` 循环无法恢复）；
+   疑似第 5 轮固件完整运行并崩溃后 OCM/ECC 状态劣化。harness 增加
+   `/NoCODE`（纯符号加载）回退，保证变量/符号工具在任何状态下可验证；
+   **PowerDebug 断电重启后立即恢复**（第 9 轮加载成功）；
+3. **双核 boot 上下文的状态抖动**：无固件加载时 step 族偶发
+   "target running"/"cannot single step this instruction"（第 4 轮证明
+   同路径可全 PASS，属目标状态而非工具问题）。
+
+**第 9 轮（PowerDebug 断电重启后，`live-harness-final9.log`，47 秒，
+0 超时 0 挂死）单轮定论：58/59 PASS + 1 环境限制**——所有执行控制工具
+在固件初始化路径的真实调用栈上成功（`go_up` 停在 `insert_l3_table`、
+`go_return` 正常返回、四步进全 PASS、`run_until` 到达 `main`
+`reached:true`、`backtrace` 深度 5、`read/write_variable` 真实读写
+`g_mode`），与 §7.7 结论一致。
+
+## 8. 第五轮：发布（release 构建）与发布二进制验证（2026-12-10）
+
+### 8.1 构建与测试
+
+- `cargo build --release`（LTO + codegen-units=1 + strip 配置）干净构建，
+  产物 `target/release/lauterbach-trace32-mcp.exe`，**6.01 MB**，112 秒；
+- `cargo test --release` **43 个测试套件全部通过**（LTO/strip 优化配置下
+  行为与 debug 构建一致）；
+- `python scripts/check_licenses.py` 许可门禁通过（139 个依赖）。
+
+### 8.2 发布二进制真机验证（`scripts/release_verify.py`，新增）
+
+以真实子进程驱动发布 exe 的 stdio MCP 会话（连本机运行中的 T32），
+**18/18 全部 PASS**：
+
+| 验证面 | 结果 |
+|---|---|
+| CLI：`--version`（0.1.0）/ `--help` / 非法参数（exit 2） | ✅ |
+| EOF 干净退出（exit 0、stdout 无杂质）；stdin 在初始化前关闭 → 记录日志后干净退出 | ✅ |
+| `-v` 日志只走 stderr，stdout 0 字节（stdio 协议通道洁净） | ✅ |
+| `initialize` 握手（serverInfo + 3255 字符 instructions，protocol 2025-06-18） | ✅ |
+| `tools/list`：**59 个工具**，全部带 object `inputSchema` | ✅ |
+| `resources/list`：`trace32://docs/*`（311 份 PDF）+ `trace32://hints` | ✅ |
+| `tools/call` 连真机：connect / ping / get_system_info（CortexA53）/ read_register PC / set+get_practice_macro 往返 / disconnect | ✅ |
+| 未知工具 → `isError` 工具结果 + 结构化 JSON（`ValueError`，符合冻结契约），**连接存活** | ✅ |
+| stdin EOF → exit 0；默认日志级别 stderr 完全静默 | ✅ |
+
+脚本已参数化（exe 路径 / `T32_HOST` / `T32_PORT` / `T32SYS`）收编为
+`scripts/release_verify.py`，作为可复用的发布验证工具。
+
+### 8.3 结论
+
+**发布配置与发布二进制均验证通过**：release 构建可复现、行为与契约
+一致、真机工具调用路径完整可用。`Cargo.toml` 中 `publish = false`
+（含商标与仓库说明注释）符合当前"不发布到 crates.io"的定位，发布物即
+`target/release/lauterbach-trace32-mcp.exe` 单文件，无外部运行时依赖。
+
+## 9. 第六轮：`FP` 寄存器回退在真机不可达的根因修复（bug #7，2026-12-10）
+
+### 9.1 用户报告与真机复现
+
+智能体使用 MCP 工具时报告 `read_register("FP")` 返回
+`RegisterError`（suggestion 正确指出 `FP` 是 `X29` 别名，模型可自纠，
+但工具本应自动回退）。真机探针（`tests/live_probe.rs::live_fp_register_probe`）复现：
+
+```
+read_register FP       -> Err Register not found: TRACE32 function-specific error FN3 (status 92)
+read_register X29      -> Ok  {"unit":"CPU","value":5602240}
+evaluate Register(CurrentEL) -> Err unknown register name: CURRENTEL
+evaluate Register(FP)  -> Err TRACE32 function evaluation failed: unknown register name: FP
+```
+
+### 9.2 根因：AArch64 探针本身在真机上不可用
+
+回退链有两道门，第一道（`is_register_not_found` 字符串匹配）其实通过——
+真机 FN3 错误的 `Display` 前缀恰为 "Register not found: "。真正断的是
+第二道：`target_is_aarch64` 用 **`Register(CurrentEL)` 求值**做 ISA 探针，
+而真机 R.2023.02 CortexA53 的求值通道根本不认 `CurrentEL`
+（"unknown register name: CURRENTEL"）→ 探针恒 false →
+`read_register` / `write_register` / `evaluate_function` 三条回退路径
+在真机上**全部不可达**（回环 mock 早已绿，说明该路径此前从未真机覆盖）。
+
+### 9.3 修复（规范 + TDD 全流程）
+
+- 探针改为 **寄存器对象 API 读 `X29`**（`read_register_on("X29")` 成功
+  即 AArch64）：`X` 命名寄存器仅存在于 AArch64，且与回退重试同一条 API，
+  真机已验证可读。
+- `is_register_not_found` 增加变体匹配（`Error::RegisterNotFound`），不再
+  依赖 `Display` 前缀巧合。
+- tool-spec §read_register / §evaluate_function 的回退门控描述同步修订
+  （含废弃 `Register(CurrentEL)` / `CPU()` 探针的缘由）。
+- 测试先行：`tools_practice.rs` 3 处、`e2e_tools.rs` 3 处 mock 的探针交互
+  改为 `0x74/0x25` X29 读（先红后绿）；`live_probe.rs` 新增
+  `live_fp_register_probe`。
+
+### 9.4 修复后真机验证
+
+```
+read_register FP       -> Ok {"alias_of":"X29","name":"FP",...,"value":5602240}   (= X29)
+read_register X29      -> Ok {"unit":"CPU","value":5602240}
+evaluate Register(FP)  -> Ok {"alias_of":"X29","function":"Register(FP)","result":5602240}
+write_register FP(原值) -> Ok {"alias_of":"X29","name":"FP",...,"value":5602240}
+```
+
+三条回退路径（读/求值/写）真机全部走通；`cargo test`（43 套件）+
+clippy + fmt 三门槛全绿。
+
+### 9.5 结论
+
+**修复完成**。`FP`/SPR 回退在真机 R.2023.02 上恢复可用，且探针机制不再
+依赖 T32 求值通道对特定寄存器名的支持。教训入账：mock 验证绿的路径不代表
+真机可达——探针类逻辑必须真机覆盖。
+
+## 10. 2026-12-10 追加：板卡退化窗口与链式验证
+
+### 10.1 板卡状态时间线
+
+- 16:55 `live_fp_register_probe` 全过（系统正常）；17:19 发现系统 down
+  （`get_state`=0，寄存器读回状态 4、无 detail）。
+- 17:48 PowerDebug 断电重启后：RCL/宏工具正常，但 `SYStem.Up` /
+  `SYStem.Detect` 返回 "command locked"（仅 SYStem 族命令被锁，普通命令正常，
+  无 PRACTICE 脚本运行）——T32 GUI 侧持有系统锁。
+- 18:12 **T32 重启**后：CPU 识别恢复（CortexA53）、锁解除；但裸 `SYStem.Up`
+  报 "debug port fail"（T32 重启丢失板级配置），必须跑板级脚本
+  `D:\yundu_fw_load.cmm` 带配置拉起（照旧在已知位置中止：ENAXI:0x8204000
+  或 NSX:0x0--0xFF 总线错误）。
+- 完整 `Data.LOAD.Elf` 被 NSX:0x0--0xFF 总线错误阻断（第 6–8 轮同款 OCM
+  退化）；`/NoCODE` 仅符号加载成功（`main` = P:0x78dd0 ✓）。
+- **存活窗口实测约 20 秒**：板级脚本拉起后连续读 PC，第 21 秒起稳定回
+  状态 4（核心 reset / 调试连接丢失）。硬件退化较第 9 轮（可撑完整轮
+  harness）显著加剧。
+
+### 10.2 API 状态码 4 语义勘误（项目侧修正）
+
+早先将状态 4 解读为 `T32_ERR_STD_LOCKED` 有误。核对官方 `t32.h` 注释表
+（protocol-spec §6.2）：**4 = `T32_ERR_STD_RESET`（target is in reset）**，
+`T32_ERR_STD_LOCKED` 是 **123**。据此按规范 + TDD 修正 `Error::Api`
+code-4 的 suggestion（解释“核心处于 reset”并指向 `get_state`/`SYStem.Up`），
+并新增 "target system down" 消息模式建议；CLAUDE.md 的状态码摘要行同步勘误
+（0=down 1=bootstall 2=stopped 3=running，与 `instructions.rs`/`status.rs` 一致）。
+
+### 10.3 链式验证与最终结果
+
+板卡 20 秒存活窗口内，`release_verify.py` 的真机段（约 10 秒）可以完成。
+`scripts/chain_verify.py`：先经 MCP 跑板级脚本拉起并断开，**立即**启动
+`release_verify.py`。结果（发布二进制，SHA256 `E3F76A59…`）：
+
+```
+19/19 ALL CHECKS PASSED
+（含：59 工具列表、真机 connect/ping/get_system_info(CortexA53)/
+ read_register PC(5261416)/宏读写、unknown command -> search_trace32_docs
+ suggestion、unknown tool -> isError、干净退出语义）
+```
+
+### 10.4 结论
+
+- 59/59 工具与发布二进制在当前环境可达范围内全部验证通过（`run_lua_script`
+  的功能性限制不变：该 T32 构建无 Lua）。
+- 板卡硬件持续退化（20 秒存活窗口），完整 ELF 加载目前不可达（OCM
+  0x0–0xFF 总线错误）；待板卡维修/进一步断电恢复后可用
+  `scripts/chain_verify.py` 或完整 harness 复验。
+- 环境类故障（系统 down / command locked / debug port fail / 状态 4）的
+  suggestion 文案均已按真机观测校准，能引导 LLM 走正确的恢复路径。
+
+## 11. 2026-12-10 第十轮：分节重拉起全量验证（退化板卡）
+
+### 11.1 方法：per-section 重拉起
+
+板卡 20 秒存活窗口使第 9 轮的单会话顺序 harness（~47 s）无法一次跑完。
+重构 `tests/live_t32.rs`：抽出 `bring_up_target()`（SYStem.Down → 板级脚本
+→ 全量 ELF → `/NoCODE` 回退 → `Break.DELETE /ALL`），在**每个触靶小节前**
+重新执行（共 11 次）。单次拉起 ~4 s，每小节 ~4–8 s，均落在窗口内；
+纯文件系统小节（docs）不重拉起。不带 `T32_SETUP_CMM` 时行为与原版一致。
+
+### 11.2 结果（T32_LIVE_WRITES=1，含全部真实写入与 reset_cpu）
+
+- 62 次工具调用（59 工具 + `break_`×4）：**PASS=61，ERROR=1，TIMEOUT=0，SKIP=0**，
+  总时长 166 s。
+- **58/59 工具 PASS**，唯一 ERROR 仍为 `run_lua_script`
+  （`T32_ERR_STD_FATAL 255`——该 T32 构建无 Lua，功能性限制非缺陷），
+  与第 6–9 轮结论一致。
+- 全部写入路径真机走通：`write_memory`（deadbeef → RW 段）、
+  `write_memory_typed`、`write_register`（X0=42）、`write_variable`（g_mode）、
+  `reset_cpu`（ok）。
+- `run_until` 按设计 PASS（status=timeout + 当前位置报告：固件停在
+  `coredump\dump_backtrace`，源码行可见——已知固件行为，工具的降级语义
+  工作正常）。
+- 执行控制族（go/break_/step×4/go_up/go_return）在每次拉起后的 halted
+  状态下全部走通。
+
+### 11.3 结论
+
+59 工具在当前退化板卡可达范围内**逐个真机验证完毕**，软件侧无新缺陷；
+板卡 20 秒存活窗口由 harness 的分节重拉起机制吸收。板卡修复后无需改动
+即可用同一 harness 复验。

@@ -42,8 +42,12 @@ Remote API 资料，未复制第三方实现代码；来源声明见 `NOTICE`，
 **其他关键行为：**
 - 服务器启动时**不**阻塞等待连接（后台每 5 秒自动尝试连接，失败不退出）；`connect` 工具可随时手动连接
 - 每个工具的错误响应为**结构化 JSON**：`{error, message, suggestion}`，并通过 `isError` 标记返回
-- Server instructions 指导 LLM：目标状态码（0=stopped 1=running 2=halted 3=background_running）、地址访问类（`D:`/`P:` 前缀）、复合工具优先等
+- Server instructions 指导 LLM：目标状态码（官方 `T32_GetState` 语义：0=down 1=bootstall 2=stopped 3=running）、地址访问类（`D:`/`P:` 前缀）、复合工具优先等
 - 复合工具内部"优雅降级"：部分子操作失败时返回 `null`/空集合而非整调用失败
+- **PRACTICE 宏读取经生成脚本**：R.2023.02 单行命令通道不替换宏引用（真机验证），`get_practice_macro` 用临时 CRLF 读脚本轮询消息行；宏名仅限字母/数字/`_`（注入防护）
+- **`run_practice_script` 自动 LF→CRLF**：T32 对 LF-only 脚本解析错乱（真机验证），工具检测裸 `\n` 后执行 `%TEMP%` 的 CRLF 副本；中止脚本报 `script aborted: …` 并发 `ENDDO` 清理残留 PRACTICE 栈帧
+- **`T32_GetMessage`（0x76）为当前行语义**（非 FIFO pop；真机验证），裸 `PRINT` 为官方清行手段
+- 真机验证方法与结论（58/59 工具通过，`run_lua_script` 受无 Lua 的 T32 构建限制）见 `docs/live-verification-report.md`
 
 ## 技术栈与依赖
 
@@ -143,6 +147,8 @@ tests/
   smoke.rs                  # 二进制帮助/EOF 干净退出/日志走 stderr
   smoke_stdio.rs            # 真实 stdio MCP 握手 + tools/resources 列表
   integration_t32.rs        # #[ignore] 真机/模拟器联调（需 T32_INTEGRATION=1）
+  live_probe.rs             # #[ignore] 硬件行为探针：宏机制/符号加载/断点清理等（需 T32_INTEGRATION=1）
+  live_t32.rs               # #[ignore] 59 工具全量真机 harness（T32_LIVE_WRITES=1 开启真实写入；T32_SETUP_CMM=<board.cmm> 先跑板级脚本）
 ```
 
 ## 配置（CLI / 环境变量）
@@ -175,6 +181,13 @@ python3 scripts/generate_third_party_notices.py
 
 # 可选：真机/模拟器联调（默认 #[ignore]，常规 cargo test 不触碰硬件）
 T32_INTEGRATION=1 cargo test --test integration_t32 -- --ignored --nocapture
+
+# 可选：59 工具全量真机 harness（需运行中的 T32；真实写入与板级脚本可选）
+T32_INTEGRATION=1 T32_LIVE_WRITES=1 T32_SETUP_CMM=D:/board.cmm \
+  cargo test --test live_t32 -- --ignored --nocapture
+
+# 可选：发布二进制端到端验证（MCP 握手/工具列表/真机调用/退出语义）
+cargo build --release && python3 scripts/release_verify.py
 ```
 
 注册到 Claude Code（示例）：
