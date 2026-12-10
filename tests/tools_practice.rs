@@ -20,8 +20,9 @@ use lauterbach_trace32_mcp::config::{Config, Protocol};
 use lauterbach_trace32_mcp::error::{ApiFamily, Error};
 use lauterbach_trace32_mcp::rcl::RclClient;
 use lauterbach_trace32_mcp::tools::practice::{
-    MAX_TOOL_TIMEOUT, alias_note, escape_quotes, practice_script_timeout, register_name,
-    spr_fallback_note,
+    MAX_TOOL_TIMEOUT, ScriptMessageScan, alias_note, escape_quotes, has_bare_lf,
+    is_unsubstituted_macro_line, is_valid_macro_name, macro_line_value, macro_reader_script,
+    practice_script_timeout, register_name, scan_script_message, spr_fallback_note, to_crlf,
 };
 use lauterbach_trace32_mcp::tools::{self, ToolContext, ToolOutput};
 use lauterbach_trace32_mcp::wire::{Frame, FrameBody};
@@ -105,6 +106,87 @@ fn escape_quotes_doubles_every_double_quote() {
     assert_eq!(escape_quotes("a\"b"), "a\"\"b");
     assert_eq!(escape_quotes("\"\""), "\"\"\"\"");
     assert_eq!(escape_quotes(""), "");
+}
+
+#[test]
+fn is_valid_macro_name_accepts_letters_digits_underscore_only() {
+    // The macro name is embedded verbatim into a generated PRACTICE script;
+    // anything beyond letters, digits, and underscore could inject script
+    // source and must be rejected before any I/O happens.
+    assert!(is_valid_macro_name("g_cnt"));
+    assert!(is_valid_macro_name("myMacro"));
+    assert!(is_valid_macro_name("A1"));
+    assert!(is_valid_macro_name("_"));
+    assert!(!is_valid_macro_name(""));
+    assert!(!is_valid_macro_name("a b"));
+    assert!(!is_valid_macro_name("a\"b"));
+    assert!(!is_valid_macro_name("a\nb"));
+    assert!(!is_valid_macro_name("a&b"));
+    assert!(!is_valid_macro_name("a.b"));
+    assert!(!is_valid_macro_name("a/b"));
+    assert!(!is_valid_macro_name("名字"));
+}
+
+#[test]
+fn macro_reader_script_prints_the_prefix_with_crlf_line_endings() {
+    // Live-verified against R.2023.02: macro references are substituted only
+    // inside DO scripts (never on the single-line command channel), and T32
+    // aborts LF-only script files, so the reader must be CRLF and must
+    // reference the macro inside the quoted PRINT argument.
+    assert_eq!(
+        macro_reader_script("g_cnt"),
+        "PRINT \"mcp-macro=&g_cnt\"\r\nENDDO\r\n"
+    );
+}
+
+#[test]
+fn macro_line_value_extracts_the_text_after_the_prefix() {
+    assert_eq!(
+        macro_line_value("mcp-macro=hello"),
+        Some("hello".to_owned())
+    );
+    assert_eq!(macro_line_value("  mcp-macro=v  "), Some("v".to_owned()));
+    assert_eq!(macro_line_value("mcp-macro="), Some(String::new()));
+    assert_eq!(macro_line_value("hello"), None);
+    assert_eq!(macro_line_value(""), None);
+}
+
+#[test]
+fn is_unsubstituted_macro_line_detects_a_missing_macro() {
+    // Live-verified on R.2023.02: referencing an undefined macro inside a
+    // quoted PRINT argument does not error — the `&name` text is printed
+    // literally. The reader line `mcp-macro=&<name>` therefore means "no
+    // such macro" and must be an error, not the macro's value.
+    assert!(is_unsubstituted_macro_line("mcp-macro=&nope", "nope"));
+    assert!(!is_unsubstituted_macro_line("mcp-macro=hello", "nope"));
+    assert!(!is_unsubstituted_macro_line("mcp-macro=&other", "nope"));
+    assert!(!is_unsubstituted_macro_line("hello", "nope"));
+}
+
+#[test]
+fn has_bare_lf_detects_line_ending_style() {
+    // T32 aborts LF-only scripts with misleading errors (live-verified:
+    // `GLOBAL &g1=4711` in an LF file -> "illegal macro name"), so the
+    // script tool must detect bare LF bytes and normalize to CRLF.
+    assert!(!has_bare_lf(b""));
+    assert!(!has_bare_lf(b"PRINT \"a\"")); // no newline at all
+    assert!(!has_bare_lf(b"PRINT \"a\"\r\nENDDO\r\n")); // pure CRLF
+    assert!(has_bare_lf(b"PRINT \"a\"\nENDDO\n")); // pure LF
+    assert!(has_bare_lf(b"PRINT \"a\"\r\nENDDO\n")); // mixed
+    assert!(has_bare_lf(b"\n")); // leading LF has no preceding CR
+}
+
+#[test]
+fn to_crlf_normalizes_every_line_ending() {
+    assert_eq!(to_crlf(b""), b"");
+    assert_eq!(
+        to_crlf(b"PRINT \"a\"\nENDDO\n"),
+        b"PRINT \"a\"\r\nENDDO\r\n"
+    );
+    // Existing CRLF must not grow a second CR.
+    assert_eq!(to_crlf(b"A\r\nB\r\n"), b"A\r\nB\r\n");
+    // Mixed endings are normalized.
+    assert_eq!(to_crlf(b"A\r\nB\nC"), b"A\r\nB\r\nC");
 }
 
 #[test]
@@ -293,6 +375,41 @@ fn message_payload(kind: u32, text: &str) -> Vec<u8> {
     payload
 }
 
+/// Hand-written `0x74/0x25` register-read-by-name request for "X29" with
+/// width R64 (the first width `read_register_on` tries) and no core selector:
+/// `[0x10][74][25][id][width 3:u16]["NM"][len 4:u16]["X29\0"]["XX"]`.
+fn x29_probe_request_body(id: u8) -> Vec<u8> {
+    vec![
+        0x10, 0x74, 0x25, id, 0x03, 0x00, b'N', b'M', 0x04, 0x00, b'X', b'2', b'9', 0x00, b'X',
+        b'X',
+    ]
+}
+
+/// Hand-written R64 register-object payload for the X29 probe reply:
+/// `[width 3:u16]["NM"][len 4:u16]["X29\0"]["LA"][8 value bytes]["XX"]`.
+fn x29_probe_payload(value: u64) -> Vec<u8> {
+    let mut payload = Vec::new();
+    payload.extend_from_slice(&3u16.to_le_bytes());
+    payload.extend_from_slice(b"NM");
+    payload.extend_from_slice(&4u16.to_le_bytes());
+    payload.extend_from_slice(b"X29\0");
+    payload.extend_from_slice(b"LA");
+    payload.extend_from_slice(&value.to_le_bytes());
+    payload.extend_from_slice(b"XX");
+    payload
+}
+
+/// Extract the command text from a `0x72/0x04` compact request body
+/// (`[len][72][04][id][BufferSize:u32][text][NUL]`).
+fn request_text(body: &[u8]) -> String {
+    let text = &body[8..];
+    let end = text
+        .iter()
+        .position(|byte| *byte == 0)
+        .unwrap_or(text.len());
+    String::from_utf8_lossy(&text[..end]).into_owned()
+}
+
 fn json_output(output: ToolOutput) -> Value {
     match output {
         ToolOutput::Json(value) => value,
@@ -355,6 +472,20 @@ async fn run_command_executes_the_raw_text_and_echoes_it() {
     server.await.unwrap();
 }
 
+/// Extract the sentinel text from a `PRINT "<sentinel>"` request body.
+///
+/// The body layout is `[len][72][04][id][BufferSize:u32]PRINT "<text>"\0[pad]`,
+/// so the command text starts at offset 8; the sentinel is between the two
+/// double quotes. The per-process counter makes the exact value unpredictable
+/// across parallel tests, so the scripted server captures it instead.
+fn printed_sentinel(body: &[u8]) -> String {
+    let text = String::from_utf8_lossy(&body[8..]);
+    let text = text.trim_end_matches('\0');
+    let start = text.find('"').expect("opening quote") + 1;
+    let end = text.rfind('"').expect("closing quote");
+    text[start..end].to_owned()
+}
+
 #[tokio::test]
 async fn run_practice_script_sends_a_raw_do_command_and_reports_practice_errors() {
     let (listener, port) = bind_tcp().await;
@@ -362,14 +493,47 @@ async fn run_practice_script_sends_a_raw_do_command_and_reports_practice_errors(
         let (mut stream, _) = listener.accept().await.unwrap();
         tcp_handshake(&mut stream).await;
 
+        // Waiting mode pushes a unique sentinel line before the DO...
         let (_, body) = read_tcp_frame(&mut stream).await;
-        assert_eq!(body, text_request_body(1, 0x04, "DO demo.cmm arg1"));
-        stream.write_all(&response_frame(1, 0, &[])).await.unwrap();
+        let sentinel = printed_sentinel(&body);
+        assert!(sentinel.starts_with("mcp-script-sentinel-"));
+        stream
+            .write_all(&response_frame(1, 0, &function_payload(0, "")))
+            .await
+            .unwrap();
 
         let (_, body) = read_tcp_frame(&mut stream).await;
-        assert_eq!(body, text_request_body(2, 0x04, "DO bad.cmm"));
+        assert_eq!(body, text_request_body(2, 0x04, "DO demo.cmm arg1"));
+        stream.write_all(&response_frame(2, 0, &[])).await.unwrap();
+
+        // ...and drains the message area afterwards: the sentinel line first,
+        // then the FIFO-empty line, with no error-typed lines in between.
+        let (_, body) = read_tcp_frame(&mut stream).await;
+        assert_eq!(body, [2, 0x76, 0x00, 3]);
         stream
-            .write_all(&response_frame(2, 90, &function_payload(0, "script boom")))
+            .write_all(&response_frame(3, 0, &message_payload(64, &sentinel)))
+            .await
+            .unwrap();
+        let (_, body) = read_tcp_frame(&mut stream).await;
+        assert_eq!(body, [2, 0x76, 0x00, 4]);
+        stream
+            .write_all(&response_frame(4, 0, &message_payload(0, "")))
+            .await
+            .unwrap();
+
+        // A DO whose RCL response itself fails propagates the practice error
+        // without any message-area reads.
+        let (_, body) = read_tcp_frame(&mut stream).await;
+        let _ = printed_sentinel(&body);
+        stream
+            .write_all(&response_frame(5, 0, &function_payload(0, "")))
+            .await
+            .unwrap();
+
+        let (_, body) = read_tcp_frame(&mut stream).await;
+        assert_eq!(body, text_request_body(6, 0x04, "DO bad.cmm"));
+        stream
+            .write_all(&response_frame(6, 90, &function_payload(0, "script boom")))
             .await
             .unwrap();
         stream.shutdown().await.ok();
@@ -406,21 +570,208 @@ async fn run_practice_script_sends_a_raw_do_command_and_reports_practice_errors(
     server.await.unwrap();
 }
 
+#[tokio::test]
+async fn run_practice_script_detects_a_script_abort_from_error_messages() {
+    // T32 answers a `DO` whose script aborts with an RCL success; the error
+    // only shows up in the message area as error-typed lines (type 2 = Error,
+    // type 16 = Error Information). The tool must turn them into a
+    // PracticeError instead of a false "Script completed".
+    let (listener, port) = bind_tcp().await;
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        tcp_handshake(&mut stream).await;
+
+        let (_, body) = read_tcp_frame(&mut stream).await;
+        let sentinel = printed_sentinel(&body);
+        stream
+            .write_all(&response_frame(1, 0, &function_payload(0, "")))
+            .await
+            .unwrap();
+
+        let (_, body) = read_tcp_frame(&mut stream).await;
+        assert_eq!(body, text_request_body(2, 0x04, "DO board.cmm"));
+        // The DO succeeds on the wire even though the script aborts.
+        stream.write_all(&response_frame(2, 0, &[])).await.unwrap();
+
+        let lines: Vec<(u32, String)> = vec![
+            (64, sentinel.clone()),
+            (2, "      ^ debug port fail".to_owned()),
+            // T32 returns the same line once per open AREA window.
+            (2, "      ^ debug port fail".to_owned()),
+            (16, "debug port fail".to_owned()),
+            (0, String::new()),
+        ];
+        for (index, (kind, text)) in lines.iter().enumerate() {
+            let id = u8::try_from(3 + index).unwrap();
+            let (_, body) = read_tcp_frame(&mut stream).await;
+            assert_eq!(body, [2, 0x76, 0x00, id]);
+            stream
+                .write_all(&response_frame(id, 0, &message_payload(*kind, text)))
+                .await
+                .unwrap();
+        }
+
+        // Live-verified on R.2023.02: an aborted script leaves its PRACTICE
+        // stack frame open (PRACTICE.SD() stays 1, PMACRO.RESet does not
+        // close it), poisoning every later command; a top-level ENDDO closes
+        // the leftover frame (SD 1 -> 0). The tool must send it before
+        // reporting the abort.
+        let (_, body) = read_tcp_frame(&mut stream).await;
+        assert_eq!(body, text_request_body(8, 0x04, "ENDDO"));
+        stream.write_all(&response_frame(8, 0, &[])).await.unwrap();
+        stream.shutdown().await.ok();
+    });
+
+    let context = ToolContext {
+        client: Arc::new(Mutex::new(Some(connect_client(port).await))),
+        config: Arc::new(test_config()),
+        pdf_program: None,
+    };
+    match call(
+        "run_practice_script",
+        &context,
+        json!({"script_path": "board.cmm", "timeout": 5}),
+    )
+    .await
+    {
+        Err(Error::Practice(message)) => {
+            assert_eq!(
+                message,
+                "script aborted: ^ debug port fail; debug port fail"
+            );
+        }
+        Err(other) => panic!("expected PracticeError, got {other:?}"),
+        Ok(_) => panic!("expected the script abort to surface as an error"),
+    }
+
+    let mut client = disconnect(&context).await;
+    client.disconnect().await.unwrap();
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn run_practice_script_ignores_error_lines_older_than_the_sentinel() {
+    // Error lines that predate the sentinel belong to earlier activity and
+    // must not fail an otherwise successful script run.
+    let (listener, port) = bind_tcp().await;
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        tcp_handshake(&mut stream).await;
+
+        let (_, body) = read_tcp_frame(&mut stream).await;
+        let sentinel = printed_sentinel(&body);
+        stream
+            .write_all(&response_frame(1, 0, &function_payload(0, "")))
+            .await
+            .unwrap();
+
+        let (_, body) = read_tcp_frame(&mut stream).await;
+        assert_eq!(body, text_request_body(2, 0x04, "DO ok.cmm"));
+        stream.write_all(&response_frame(2, 0, &[])).await.unwrap();
+
+        let lines: Vec<(u32, String)> = vec![
+            (16, "stale error from an earlier command".to_owned()),
+            (64, sentinel),
+            (64, "script output line".to_owned()),
+            (32, "remote PING received".to_owned()),
+            (0, String::new()),
+        ];
+        for (index, (kind, text)) in lines.iter().enumerate() {
+            let id = u8::try_from(3 + index).unwrap();
+            let (_, body) = read_tcp_frame(&mut stream).await;
+            assert_eq!(body, [2, 0x76, 0x00, id]);
+            stream
+                .write_all(&response_frame(id, 0, &message_payload(*kind, text)))
+                .await
+                .unwrap();
+        }
+        stream.shutdown().await.ok();
+    });
+
+    let context = ToolContext {
+        client: Arc::new(Mutex::new(Some(connect_client(port).await))),
+        config: Arc::new(test_config()),
+        pdf_program: None,
+    };
+    let output = call(
+        "run_practice_script",
+        &context,
+        json!({"script_path": "ok.cmm", "timeout": 5}),
+    )
+    .await
+    .expect("a clean script run must succeed");
+    assert_eq!(text_output(output), "Script completed: ok.cmm");
+
+    let mut client = disconnect(&context).await;
+    client.disconnect().await.unwrap();
+    server.await.unwrap();
+}
+
+// ---------------------------------------------------------------------------
+// run_practice_script: post-script message scan (pure)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn scan_script_message_ignores_everything_before_the_sentinel() {
+    let mut scan = ScriptMessageScan::default();
+    scan_script_message(&mut scan, "mcp-script-sentinel-1", 16, "old error");
+    scan_script_message(&mut scan, "mcp-script-sentinel-1", 2, "^ old script error");
+    assert!(!scan.seen_sentinel);
+    assert!(scan.errors.is_empty());
+
+    scan_script_message(&mut scan, "mcp-script-sentinel-1", 64, "unrelated line");
+    assert!(!scan.seen_sentinel);
+
+    scan_script_message(
+        &mut scan,
+        "mcp-script-sentinel-1",
+        64,
+        "mcp-script-sentinel-1",
+    );
+    assert!(scan.seen_sentinel);
+    assert!(scan.errors.is_empty());
+}
+
+#[test]
+fn scan_script_message_collects_error_typed_lines_after_the_sentinel() {
+    let mut scan = ScriptMessageScan::default();
+    scan_script_message(&mut scan, "s", 64, "s");
+    scan_script_message(&mut scan, "s", 2, "  ^ unknown command  ");
+    scan_script_message(&mut scan, "s", 2, "  ^ unknown command  ");
+    scan_script_message(&mut scan, "s", 16, "debug port fail");
+    scan_script_message(&mut scan, "s", 64, "normal output");
+    scan_script_message(&mut scan, "s", 32, "remote PING received");
+    scan_script_message(&mut scan, "s", 8, "status info");
+    scan_script_message(&mut scan, "s", 2, "^ unknown command");
+    assert_eq!(scan.errors, ["^ unknown command", "debug port fail"]);
+}
+
+#[test]
+fn scan_script_message_skips_empty_error_lines() {
+    let mut scan = ScriptMessageScan::default();
+    scan_script_message(&mut scan, "s", 64, "s");
+    scan_script_message(&mut scan, "s", 2, "   ");
+    assert!(scan.errors.is_empty());
+}
+
 // ---------------------------------------------------------------------------
 // PRACTICE macros
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn get_practice_macro_prints_the_macro_and_reads_the_message() {
+async fn get_practice_macro_reads_the_value_via_a_generated_script() {
+    // R.2023.02 live verification: the single-line command channel never
+    // substitutes PRACTICE macro references (`PRINT &x` fails with "operand
+    // expected", `PRINT "&x"` prints literally); macros are only readable
+    // from inside a DO script. The tool therefore clears the message line
+    // with the official bare `PRINT` (api_remote_c.pdf T32_GetMessageString
+    // example: "delete previous outputs"), runs a generated CRLF reader
+    // script, and reads the message line.
     let (listener, port) = bind_tcp().await;
     let server = tokio::spawn(async move {
         let (mut stream, _) = listener.accept().await.unwrap();
         tcp_handshake(&mut stream).await;
 
-        // A bare `PRINT` (0x72/0x04) pushes an empty sentinel line into the
-        // message area; `T32_GetMessage` (0x76) pops the oldest line, so the
-        // tool drains lines until the sentinel arrives before printing the
-        // macro (`PRINT &myMacro`) and reading back its `name=value` line.
         let (_, body) = read_tcp_frame(&mut stream).await;
         assert_eq!(body, text_request_body(1, 0x04, "PRINT"));
         stream
@@ -428,24 +779,24 @@ async fn get_practice_macro_prints_the_macro_and_reads_the_message() {
             .await
             .unwrap();
 
+        // The generated reader script is DO'd; only the name-stem is
+        // predictable (a process-wide counter varies).
         let (_, body) = read_tcp_frame(&mut stream).await;
-        assert_eq!(body, [2, 0x76, 0x00, 2]);
-        stream
-            .write_all(&response_frame(2, 0, &message_payload(0, "")))
-            .await
-            .unwrap();
+        let text = request_text(&body);
+        assert!(
+            text.starts_with("DO ") && text.contains("t32-mcp-macro-"),
+            "expected a generated reader-script DO, got {text:?}"
+        );
+        stream.write_all(&response_frame(2, 0, &[])).await.unwrap();
 
         let (_, body) = read_tcp_frame(&mut stream).await;
-        assert_eq!(body, text_request_body(3, 0x04, "PRINT &myMacro"));
+        assert_eq!(body, [2, 0x76, 0x00, 3]);
         stream
-            .write_all(&response_frame(3, 0, &function_payload(0, "")))
-            .await
-            .unwrap();
-
-        let (_, body) = read_tcp_frame(&mut stream).await;
-        assert_eq!(body, [2, 0x76, 0x00, 4]);
-        stream
-            .write_all(&response_frame(4, 0, &message_payload(0, "myMacro=hello")))
+            .write_all(&response_frame(
+                3,
+                0,
+                &message_payload(0, "mcp-macro=hello"),
+            ))
             .await
             .unwrap();
         stream.shutdown().await.ok();
@@ -470,11 +821,11 @@ async fn get_practice_macro_prints_the_macro_and_reads_the_message() {
 }
 
 #[tokio::test]
-async fn get_practice_macro_drains_stale_fifo_lines_before_reading() {
-    // The message area is a FIFO: `T32_GetMessage` pops the *oldest* line,
-    // so lines left over from earlier PRINTs/log output would be returned
-    // instead of the macro line. The drain loop pops them one by one until
-    // the empty sentinel pushed by the bare `PRINT` arrives.
+async fn get_practice_macro_polls_the_message_line_until_the_value_arrives() {
+    // Live-verified: `T32_GetMessage` returns the *current* message line (30
+    // identical reads after one PRINT), not a FIFO pop, and the `DO` response
+    // arrives before the script finishes, so the tool must keep polling past
+    // unrelated non-error lines until the reader script's output shows up.
     let (listener, port) = bind_tcp().await;
     let server = tokio::spawn(async move {
         let (mut stream, _) = listener.accept().await.unwrap();
@@ -487,33 +838,25 @@ async fn get_practice_macro_drains_stale_fifo_lines_before_reading() {
             .await
             .unwrap();
 
-        // Two stale lines precede the sentinel.
-        for (id, stale) in [(2u8, "old log line 1"), (3, "old log line 2")] {
-            let (_, body) = read_tcp_frame(&mut stream).await;
-            assert_eq!(body, [2, 0x76, 0x00, id]);
-            stream
-                .write_all(&response_frame(id, 0, &message_payload(0, stale)))
-                .await
-                .unwrap();
-        }
+        let (_, body) = read_tcp_frame(&mut stream).await;
+        let text = request_text(&body);
+        assert!(
+            text.starts_with("DO ") && text.contains("t32-mcp-macro-"),
+            "expected a generated reader-script DO, got {text:?}"
+        );
+        stream.write_all(&response_frame(2, 0, &[])).await.unwrap();
+
+        let (_, body) = read_tcp_frame(&mut stream).await;
+        assert_eq!(body, [2, 0x76, 0x00, 3]);
+        stream
+            .write_all(&response_frame(3, 0, &message_payload(64, "synchronizing")))
+            .await
+            .unwrap();
+
         let (_, body) = read_tcp_frame(&mut stream).await;
         assert_eq!(body, [2, 0x76, 0x00, 4]);
         stream
-            .write_all(&response_frame(4, 0, &message_payload(0, "")))
-            .await
-            .unwrap();
-
-        let (_, body) = read_tcp_frame(&mut stream).await;
-        assert_eq!(body, text_request_body(5, 0x04, "PRINT &myMacro"));
-        stream
-            .write_all(&response_frame(5, 0, &function_payload(0, "")))
-            .await
-            .unwrap();
-
-        let (_, body) = read_tcp_frame(&mut stream).await;
-        assert_eq!(body, [2, 0x76, 0x00, 6]);
-        stream
-            .write_all(&response_frame(6, 0, &message_payload(0, "myMacro=hello")))
+            .write_all(&response_frame(4, 0, &message_payload(0, "mcp-macro=7")))
             .await
             .unwrap();
         stream.shutdown().await.ok();
@@ -529,7 +872,7 @@ async fn get_practice_macro_drains_stale_fifo_lines_before_reading() {
         .expect("get_practice_macro must succeed");
     assert_eq!(
         json_output(output),
-        json!({"name": "myMacro", "value": "hello"})
+        json!({"name": "myMacro", "value": "7"})
     );
 
     let mut client = disconnect(&context).await;
@@ -538,9 +881,11 @@ async fn get_practice_macro_drains_stale_fifo_lines_before_reading() {
 }
 
 #[tokio::test]
-async fn get_practice_macro_rejects_an_unrecognized_message_line() {
-    // A message that does not start with `<name>=` cannot be parsed into a
-    // macro value; the tool must fail rather than guess.
+async fn get_practice_macro_maps_reader_script_errors_to_practice_errors() {
+    // The bare `PRINT` cleared the message line, so any error-typed line read
+    // after the `DO` belongs to the reader script itself (e.g. the macro does
+    // not exist) and must surface as a PracticeError instead of running into
+    // the poll timeout.
     let (listener, port) = bind_tcp().await;
     let server = tokio::spawn(async move {
         let (mut stream, _) = listener.accept().await.unwrap();
@@ -554,23 +899,21 @@ async fn get_practice_macro_rejects_an_unrecognized_message_line() {
             .unwrap();
 
         let (_, body) = read_tcp_frame(&mut stream).await;
-        assert_eq!(body, [2, 0x76, 0x00, 2]);
-        stream
-            .write_all(&response_frame(2, 0, &message_payload(0, "")))
-            .await
-            .unwrap();
+        let text = request_text(&body);
+        assert!(
+            text.starts_with("DO ") && text.contains("t32-mcp-macro-"),
+            "expected a generated reader-script DO, got {text:?}"
+        );
+        stream.write_all(&response_frame(2, 0, &[])).await.unwrap();
 
         let (_, body) = read_tcp_frame(&mut stream).await;
-        assert_eq!(body, text_request_body(3, 0x04, "PRINT &myMacro"));
+        assert_eq!(body, [2, 0x76, 0x00, 3]);
         stream
-            .write_all(&response_frame(3, 0, &function_payload(0, "")))
-            .await
-            .unwrap();
-
-        let (_, body) = read_tcp_frame(&mut stream).await;
-        assert_eq!(body, [2, 0x76, 0x00, 4]);
-        stream
-            .write_all(&response_frame(4, 0, &message_payload(0, "unrelated text")))
+            .write_all(&response_frame(
+                3,
+                0,
+                &message_payload(2, "      ^ symbol not found"),
+            ))
             .await
             .unwrap();
         stream.shutdown().await.ok();
@@ -583,19 +926,202 @@ async fn get_practice_macro_rejects_an_unrecognized_message_line() {
     };
     let result = call("get_practice_macro", &context, json!({"name": "myMacro"})).await;
     match result {
-        Err(Error::InvalidArgument(message)) => {
+        Err(Error::Practice(message)) => {
             assert!(
-                message.contains("unrecognized macro line"),
+                message.contains("symbol not found"),
                 "unexpected message: {message}"
             );
         }
-        Ok(_) => panic!("expected InvalidArgument, got a result"),
-        Err(other) => panic!("expected InvalidArgument, got {other:?}"),
+        Ok(_) => panic!("expected PracticeError, got a result"),
+        Err(other) => panic!("expected PracticeError, got {other:?}"),
     }
 
     let mut client = disconnect(&context).await;
     client.disconnect().await.unwrap();
     server.await.unwrap();
+}
+
+#[tokio::test]
+async fn get_practice_macro_reports_undefined_macros_from_the_literal_line() {
+    // Live-verified on R.2023.02: an undefined macro referenced inside the
+    // reader script's quoted PRINT argument does not raise a script error —
+    // the `&name` text is printed literally. The tool must recognize that
+    // line as "no such macro" and fail instead of returning `&name` as the
+    // value.
+    let (listener, port) = bind_tcp().await;
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        tcp_handshake(&mut stream).await;
+
+        let (_, body) = read_tcp_frame(&mut stream).await;
+        assert_eq!(body, text_request_body(1, 0x04, "PRINT"));
+        stream
+            .write_all(&response_frame(1, 0, &function_payload(0, "")))
+            .await
+            .unwrap();
+
+        let (_, body) = read_tcp_frame(&mut stream).await;
+        let text = request_text(&body);
+        assert!(
+            text.starts_with("DO ") && text.contains("t32-mcp-macro-"),
+            "expected a generated reader-script DO, got {text:?}"
+        );
+        stream.write_all(&response_frame(2, 0, &[])).await.unwrap();
+
+        let (_, body) = read_tcp_frame(&mut stream).await;
+        assert_eq!(body, [2, 0x76, 0x00, 3]);
+        stream
+            .write_all(&response_frame(
+                3,
+                0,
+                &message_payload(0, "mcp-macro=&myMacro"),
+            ))
+            .await
+            .unwrap();
+        stream.shutdown().await.ok();
+    });
+
+    let context = ToolContext {
+        client: Arc::new(Mutex::new(Some(connect_client(port).await))),
+        config: Arc::new(test_config()),
+        pdf_program: None,
+    };
+    let result = call("get_practice_macro", &context, json!({"name": "myMacro"})).await;
+    match result {
+        Err(Error::Practice(message)) => {
+            assert!(
+                message.contains("myMacro is not defined"),
+                "unexpected message: {message}"
+            );
+        }
+        Ok(_) => panic!("expected PracticeError, got a result"),
+        Err(other) => panic!("expected PracticeError, got {other:?}"),
+    }
+
+    let mut client = disconnect(&context).await;
+    client.disconnect().await.unwrap();
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn get_practice_macro_rejects_names_that_could_inject_script_source() {
+    // The macro name is embedded verbatim into the generated reader script,
+    // so quotes, whitespace, newlines, and other special characters are
+    // rejected with a ValueError before any RCL traffic happens.
+    let (listener, port) = bind_tcp().await;
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        tcp_handshake(&mut stream).await;
+
+        // Nothing may be sent: the name check must reject before any I/O.
+        // Both a silent 200 ms window and the client closing the socket
+        // (its disconnect) count as "no request"; any received byte is a
+        // failure.
+        let mut probe = [0u8; 8];
+        match tokio::time::timeout(Duration::from_millis(200), stream.read(&mut probe)).await {
+            Err(_) => {}
+            Ok(Ok(0)) => {}
+            Ok(Ok(n)) => panic!("unexpected request: {:02x?}", &probe[..n]),
+            Ok(Err(e)) => panic!("read error: {e}"),
+        }
+        stream.shutdown().await.ok();
+    });
+
+    let context = ToolContext {
+        client: Arc::new(Mutex::new(Some(connect_client(port).await))),
+        config: Arc::new(test_config()),
+        pdf_program: None,
+    };
+    for name in ["a\"b", "a b", "a\nb", "a&b", "a.b"] {
+        let result = call("get_practice_macro", &context, json!({"name": name})).await;
+        match result {
+            Err(Error::InvalidArgument(message)) => {
+                assert!(
+                    message.contains("macro name"),
+                    "unexpected message for {name:?}: {message}"
+                );
+            }
+            Ok(_) => panic!("expected InvalidArgument for {name:?}, got a result"),
+            Err(other) => panic!("expected InvalidArgument for {name:?}, got {other:?}"),
+        }
+    }
+
+    let mut client = disconnect(&context).await;
+    client.disconnect().await.unwrap();
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn run_practice_script_converts_lf_scripts_to_a_crlf_copy() {
+    // Live-verified on R.2023.02: T32 aborts LF-only script files with
+    // misleading errors (a real LF board script from a Linux toolchain never
+    // even loaded its ELF because the macro assignments parsed wrong). The
+    // tool must DO a CRLF-normalized copy under %TEMP% while the frozen
+    // success text still names the caller's original path.
+    let original = std::env::temp_dir().join("t32-mcp-lf-test.cmm");
+    std::fs::write(&original, "PRINT \"lf ok\"\nENDDO\n").expect("write LF script");
+
+    let (listener, port) = bind_tcp().await;
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        tcp_handshake(&mut stream).await;
+
+        let (_, body) = read_tcp_frame(&mut stream).await;
+        let text = request_text(&body);
+        assert!(
+            text.starts_with("PRINT \"mcp-script-sentinel-"),
+            "expected the sentinel PRINT, got {text:?}"
+        );
+        let sentinel = text
+            .strip_prefix("PRINT \"")
+            .and_then(|rest| rest.strip_suffix('"'))
+            .unwrap_or_default()
+            .to_owned();
+        stream
+            .write_all(&response_frame(1, 0, &function_payload(0, "")))
+            .await
+            .unwrap();
+
+        let (_, body) = read_tcp_frame(&mut stream).await;
+        let text = request_text(&body);
+        assert!(
+            text.starts_with("DO ") && text.contains("t32-mcp-script-"),
+            "expected the DO to target the CRLF copy, got {text:?}"
+        );
+        stream.write_all(&response_frame(2, 0, &[])).await.unwrap();
+
+        for (id, kind, text) in [(3u8, 64u32, sentinel.as_str()), (4, 0, "")] {
+            let (_, body) = read_tcp_frame(&mut stream).await;
+            assert_eq!(body, [2, 0x76, 0x00, id]);
+            stream
+                .write_all(&response_frame(id, 0, &message_payload(kind, text)))
+                .await
+                .unwrap();
+        }
+        stream.shutdown().await.ok();
+    });
+
+    let context = ToolContext {
+        client: Arc::new(Mutex::new(Some(connect_client(port).await))),
+        config: Arc::new(test_config()),
+        pdf_program: None,
+    };
+    let output = call(
+        "run_practice_script",
+        &context,
+        json!({"script_path": original.display().to_string(), "timeout": 5}),
+    )
+    .await
+    .expect("run_practice_script must succeed");
+    let ToolOutput::Text(text) = output else {
+        panic!("expected text output");
+    };
+    assert_eq!(text, format!("Script completed: {}", original.display()));
+
+    let mut client = disconnect(&context).await;
+    client.disconnect().await.unwrap();
+    server.await.unwrap();
+    let _ = std::fs::remove_file(&original);
 }
 
 #[tokio::test]

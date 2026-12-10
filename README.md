@@ -343,12 +343,22 @@ through the SPR access class; the response then adds `spr` and a `note`.
 
 #### `run_practice_script`
 
-Run a CMM script and wait for it to finish.
+Run a CMM script and wait for it to finish. A script that aborts mid-way is
+reported as an error (`script aborted: <error lines>`), never as success —
+T32 answers the `DO` request itself with success, so the tool scans the
+message area (bounded by a unique sentinel line) for error-type lines after
+the run.
 
 | Argument | Type | Required? | Description |
 |---|---|---|---|
 | `script_path` | string | yes | Path of the CMM script, optionally followed by arguments (`C:/init.cmm arg1`) |
-| `timeout` | number | no | Wait limit in seconds; if omitted, wait forever |
+| `timeout` | number | no | Wait limit in seconds. Missing or non-numeric values default to a 300 s cap (the tool holds the shared connection, so an unbounded default would block every other tool); `<= 0` sends the `DO` without waiting (fire-and-forget, no completion check) |
+
+Line endings: TRACE32 aborts LF-only script files with misleading errors
+(live-verified on R.2023.02 — a Linux-authored board script never even loaded
+its ELF because the macro assignments mis-parsed). The tool detects bare `\n`
+and transparently runs a CRLF-normalized copy; scripts with CRLF endings run
+unchanged.
 
 ---
 
@@ -505,14 +515,22 @@ containing function.
 
 ### PRACTICE macros
 
+Both tools take the macro name without the leading `&` and return
+`{name, value}`. Names may only contain letters, digits, and `_` (the name is
+embedded in generated PRACTICE source, so this also guards against script
+injection); anything else is rejected with `ValueError`.
+
 #### `get_practice_macro`
 
-Read a global PRACTICE macro and return `{name, value}`. Pass the name without
-the leading `&`.
+Read a global PRACTICE macro. On R.2023.02 the single-line Remote API command
+channel never substitutes macro references (live-verified), so the tool runs a
+small generated reader script (`PRINT "mcp-macro=&<name>"`) and reads the
+value from the message line. An undefined macro is an error
+(`macro <name> is not defined`), not an empty value.
 
 #### `set_practice_macro`
 
-Assign a string to a global PRACTICE macro and return `{name, value}`. Embedded
+Assign a string to a global PRACTICE macro. Embedded
 double quotes are escaped by doubling them.
 
 ---

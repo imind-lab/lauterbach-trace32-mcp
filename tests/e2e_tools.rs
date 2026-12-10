@@ -475,11 +475,35 @@ async fn evaluate_function_decodes_the_boolean_result() {
 
 #[tokio::test]
 async fn run_practice_script_reports_completion() {
-    let (client, server, _connected) = setup(|request| match (request.command, request.option) {
-        (0x72, 0x04) if request.text == r"DO C:\tmp\s.cmm" => (0, Vec::new()),
-        _ => (90, b"unexpected request".to_vec()),
-    })
-    .await;
+    // Waiting mode pushes a unique sentinel line (`PRINT "mcp-script-…"`),
+    // runs the DO, then drains the message area: the sentinel line first,
+    // then the FIFO-empty line. The pump captures the sentinel from the
+    // PRINT request because the per-process counter is unpredictable.
+    let sentinel = std::cell::Cell::new(String::new());
+    let pumps = std::cell::Cell::new(0usize);
+    let (client, server, _connected) =
+        setup(move |request| match (request.command, request.option) {
+            (0x72, 0x04) if request.text.starts_with("PRINT \"mcp-script-sentinel-") => {
+                let inner = request
+                    .text
+                    .strip_prefix("PRINT \"")
+                    .and_then(|rest| rest.strip_suffix('"'))
+                    .unwrap_or_default();
+                sentinel.set(inner.to_owned());
+                (0, Vec::new())
+            }
+            (0x72, 0x04) if request.text == r"DO C:\tmp\s.cmm" => (0, Vec::new()),
+            (0x76, 0x00) => {
+                let pump = pumps.get();
+                pumps.set(pump + 1);
+                match pump {
+                    0 => (0, message_payload(64, &sentinel.take())),
+                    _ => (0, message_payload(0, "")),
+                }
+            }
+            _ => (90, b"unexpected request".to_vec()),
+        })
+        .await;
 
     let text = text_of(
         &call_raw(
@@ -496,33 +520,89 @@ async fn run_practice_script_reports_completion() {
 }
 
 #[tokio::test]
-async fn get_and_set_practice_macro_round_trip() {
-    // The message-pump answers the first `T32_GetMessage` (the drain sentinel)
-    // with an empty line and the second with the macro line.
+async fn run_practice_script_reports_script_abort_as_an_error() {
+    // A DO whose script aborts answers with an RCL success; the abort only
+    // surfaces as error-typed message lines (type 2 = Error), which the tool
+    // must report as a PracticeError instead of a false completion.
+    let sentinel = std::cell::Cell::new(String::new());
     let pumps = std::cell::Cell::new(0usize);
-    let (client, server, _connected) = setup(move |request| {
-        match (request.command, request.option) {
-            // get_practice_macro drains the message area first: a bare
-            // `PRINT` pushes an empty sentinel line, `T32_GetMessage` pops
-            // it, then the macro line is printed and read back.
+    let (client, server, _connected) =
+        setup(move |request| match (request.command, request.option) {
+            (0x72, 0x04) if request.text.starts_with("PRINT \"mcp-script-sentinel-") => {
+                let inner = request
+                    .text
+                    .strip_prefix("PRINT \"")
+                    .and_then(|rest| rest.strip_suffix('"'))
+                    .unwrap_or_default();
+                sentinel.set(inner.to_owned());
+                (0, Vec::new())
+            }
+            (0x72, 0x04) if request.text == r"DO C:\tmp\bad.cmm" => (0, Vec::new()),
+            // The abort cleanup: a top-level ENDDO closes the aborted
+            // script's leftover PRACTICE stack frame.
+            (0x72, 0x04) if request.text == "ENDDO" => (0, Vec::new()),
+            (0x76, 0x00) => {
+                let pump = pumps.get();
+                pumps.set(pump + 1);
+                match pump {
+                    0 => (0, message_payload(64, &sentinel.take())),
+                    1 => (0, message_payload(2, "      ^ unknown command")),
+                    _ => (0, message_payload(0, "")),
+                }
+            }
+            _ => (90, b"unexpected request".to_vec()),
+        })
+        .await;
+
+    let value = call_err(
+        &client,
+        "run_practice_script",
+        json!({"script_path": r"C:\tmp\bad.cmm"}),
+    )
+    .await;
+    assert_eq!(value["error"], json!("PracticeError"));
+    assert_eq!(
+        value["message"],
+        json!("TRACE32 PRACTICE error: script aborted: ^ unknown command")
+    );
+    assert!(
+        value["suggestion"]
+            .as_str()
+            .is_some_and(|text| !text.is_empty()),
+        "the error must carry a suggestion: {value}"
+    );
+
+    client.cancel().await.expect("cancel client");
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn get_and_set_practice_macro_round_trip() {
+    // R.2023.02 live verification: the single-line command channel does not
+    // substitute PRACTICE macro references, so `get_practice_macro` clears
+    // the message line with a bare `PRINT` (the official "delete previous
+    // outputs" pattern), DOs a generated CRLF reader script, and polls the
+    // message line for the `mcp-macro=` prefix.
+    let pumps = std::cell::Cell::new(0usize);
+    let (client, server, _connected) =
+        setup(move |request| match (request.command, request.option) {
             (0x72, 0x04) if request.text == "PRINT" => (0, Vec::new()),
+            (0x72, 0x04) if request.text.starts_with("DO ") => (0, Vec::new()),
             (0x76, 0x00) => {
                 let pump = pumps.get();
                 pumps.set(pump + 1);
                 if pump == 0 {
-                    (0, message_payload(0, ""))
+                    (0, message_payload(0, "mcp-macro=7"))
                 } else {
-                    (0, message_payload(0, "g_cnt=7"))
+                    (0, message_payload(0, ""))
                 }
             }
-            (0x72, 0x04) if request.text == "PRINT &g_cnt" => (0, Vec::new()),
             (0x72, 0x04) if request.text == "GLOBAL &g_cnt" || request.text == r#"&g_cnt="v""# => {
                 (0, Vec::new())
             }
             _ => (90, b"unexpected request".to_vec()),
-        }
-    })
-    .await;
+        })
+        .await;
 
     let value = call(&client, "get_practice_macro", json!({"name": "g_cnt"})).await;
     assert_eq!(value, json!({"name": "g_cnt", "value": "7"}));

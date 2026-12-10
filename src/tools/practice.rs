@@ -11,14 +11,17 @@
 //! system registers are read through the SPR access class. A failed fallback
 //! returns the original error.
 //!
-//! Global macros are read with the documented `PRINT &<name>` mechanism:
-//! PRACTICE renders `<name>=<value>` into the message area and
-//! `T32_GetMessage` (`0x76`) returns and clears that line — there is no
-//! official `PRACTICE.GLOBAL.VALUE` command. Macros are written with
-//! `GLOBAL &<name>` (an existing macro makes that declaration fail, which
-//! is ignored) followed by `&<name>="<value>"` with every double quote
-//! doubled, mirroring the official `STRing.ESCapeQuotes` semantics.
+//! Global macros are written through single-line commands — `GLOBAL &<name>`
+//! (declaring an already existing macro fails, which is ignored) followed by
+//! `&<name>="<value>"` with every double quote doubled, mirroring the
+//! official `STRing.ESCapeQuotes` semantics; live-verified on R.2023.02 that
+//! single-line definitions really reach the macro table. Reading needs a
+//! different path: the single-line command channel never substitutes macro
+//! references (`PRINT &x` fails with "operand expected"), so
+//! `get_practice_macro` generates a temporary CRLF script whose `DO` prints
+//! `mcp-macro=&<name>` and polls the message line for that prefix.
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -36,6 +39,129 @@ use crate::tools::{ToolContext, ToolDef, ToolFuture, ToolOutput};
 /// let one never-ending script block every other tool — including
 /// `stop_practice_script`, the documented abort path — indefinitely.
 pub const DEFAULT_SCRIPT_TIMEOUT: Duration = Duration::from_secs(300);
+
+/// Upper bound on `T32_GetMessage` reads after a script completes.
+///
+/// T32 reports a script abort only through the message area (the `DO`
+/// command itself answers with an RCL success; `api_remote_c.pdf` `T32_Cmd`:
+/// "Errors caused while executing the command are not reported … use the
+/// call `T32_GetMessage()` and check the message type"). `0x76` has
+/// current-line semantics on R.2023.02 (live-verified: consecutive reads
+/// keep returning the same line until it is cleared), so the sentinel may
+/// stay invisible for many reads while older lines repeat. The bound keeps
+/// a stale or busy message area from stalling the tool; reaching it without
+/// a verdict counts as success (documented in `docs/tool-spec.md`).
+pub const SCRIPT_MESSAGE_DRAIN_CAP: usize = 512;
+
+/// Message-type bits that mark an error line (`api_remote_c.pdf`
+/// `T32_GetMessage`: 2 = Error, 16 = Error Information; types are a
+/// combinable bitmask).
+pub const MESSAGE_ERROR_TYPE_BITS: u16 = 2 | 16;
+
+/// Prefix of the per-call sentinel line pushed before every waited `DO`.
+const SCRIPT_SENTINEL_PREFIX: &str = "mcp-script-sentinel-";
+
+/// Process-wide counter making each sentinel line unique across calls.
+static SCRIPT_SENTINEL_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// Prefix of the value line printed by the generated macro reader script.
+pub const MACRO_LINE_PREFIX: &str = "mcp-macro=";
+
+/// How long `get_practice_macro` polls the message line for the reader
+/// script's output before giving up (the two-line script finishes in
+/// milliseconds on real hardware).
+pub const MACRO_POLL_WINDOW: Duration = Duration::from_secs(3);
+
+/// Pause between message-line polls while waiting for the reader script.
+const MACRO_POLL_INTERVAL: Duration = Duration::from_millis(20);
+
+/// Process-wide counter making each generated reader script unique.
+static MACRO_SCRIPT_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// The sentinel line text for call number `id` (ids start at 1).
+pub fn script_sentinel(id: u64) -> String {
+    format!("{SCRIPT_SENTINEL_PREFIX}{id}")
+}
+
+/// Whether the buffer contains a bare `\n` (not preceded by `\r`).
+///
+/// T32 aborts LF-only script files with misleading errors (live-verified on
+/// R.2023.02: `GLOBAL &g1=4711` in an LF file fails with "illegal macro
+/// name"; a real LF board script from a Linux toolchain never loaded its
+/// ELF because the macro assignments parsed wrong).
+pub fn has_bare_lf(bytes: &[u8]) -> bool {
+    bytes
+        .iter()
+        .enumerate()
+        .any(|(index, byte)| *byte == b'\n' && (index == 0 || bytes[index - 1] != b'\r'))
+}
+
+/// Normalize every line ending to CRLF (existing `\r\n` pairs are kept).
+pub fn to_crlf(bytes: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(bytes.len() + bytes.len() / 8);
+    let mut previous_was_cr = false;
+    for &byte in bytes {
+        if byte == b'\n' && !previous_was_cr {
+            out.push(b'\r');
+        }
+        out.push(byte);
+        previous_was_cr = byte == b'\r';
+    }
+    out
+}
+
+/// The path whose `DO` reaches T32 for `script_path`.
+///
+/// LF-only scripts are transparently converted: a CRLF-normalized copy is
+/// written to `%TEMP%\t32-mcp-script-<id>.cmm` and its path returned. CRLF
+/// (or newline-free) scripts, unreadable files, and copy-write failures all
+/// fall back to the original path so T32 keeps reporting its own errors.
+pub fn script_path_for_t32(script_path: &str, id: u64) -> String {
+    let Ok(raw) = std::fs::read(script_path) else {
+        return script_path.to_owned();
+    };
+    if !has_bare_lf(&raw) {
+        return script_path.to_owned();
+    }
+    let copy = std::env::temp_dir().join(format!("t32-mcp-script-{id}.cmm"));
+    match std::fs::write(&copy, to_crlf(&raw)) {
+        Ok(()) => copy.display().to_string(),
+        Err(_) => script_path.to_owned(),
+    }
+}
+
+/// State of the post-script message-area scan (pure; unit-tested).
+#[derive(Debug, Default)]
+pub struct ScriptMessageScan {
+    /// Whether the sentinel line has been read; lines read before it belong
+    /// to older activity and are ignored.
+    pub seen_sentinel: bool,
+    /// Distinct error lines read after the sentinel, in first-seen order.
+    pub errors: Vec<String>,
+}
+
+/// Record one message-area line read after a `DO` completed.
+///
+/// Lines before the sentinel are dropped. After the sentinel, every line
+/// whose type has an error bit set contributes its trimmed text; exact
+/// duplicates (T32 returns each line once per open AREA window) and blank
+/// lines are skipped.
+pub fn scan_script_message(scan: &mut ScriptMessageScan, sentinel: &str, kind: u16, text: &str) {
+    if !scan.seen_sentinel {
+        if text == sentinel {
+            scan.seen_sentinel = true;
+        }
+        return;
+    }
+    if kind & MESSAGE_ERROR_TYPE_BITS == 0 {
+        return;
+    }
+    let trimmed = text.trim();
+    if trimmed.is_empty() || scan.errors.iter().any(|error| error == trimmed) {
+        return;
+    }
+    scan.errors.push(trimmed.to_owned());
+}
 
 /// Hard upper bound for a single blocking tool-call timeout.
 ///
@@ -112,15 +238,45 @@ pub fn register_name(expression: &str) -> Option<String> {
     Some(compact[9..compact.len() - 1].to_owned())
 }
 
-/// Extract a global macro's value from the `PRINT &name` message line.
+/// Extract a global macro's value from the reader script's message line.
 ///
-/// PRACTICE renders `PRINT &<name>` as `<name>=<value>` in the message area;
-/// the value is everything after the first `name=` prefix, trimmed.
-pub fn macro_value(print_line: &str, name: &str) -> Option<String> {
-    let line = print_line.trim();
-    let prefix = format!("{name}=");
-    line.strip_prefix(&prefix)
+/// The generated script prints `mcp-macro=<value>`; the value is everything
+/// after that prefix, trimmed.
+pub fn macro_line_value(line: &str) -> Option<String> {
+    line.trim()
+        .strip_prefix(MACRO_LINE_PREFIX)
         .map(|value| value.trim().to_owned())
+}
+
+/// Whether `name` is a safe PRACTICE macro name.
+///
+/// The name is embedded verbatim into PRACTICE commands and the generated
+/// reader script, so only ASCII letters, digits, and underscore are allowed;
+/// anything else could inject script source.
+pub fn is_valid_macro_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+}
+
+/// Body of the generated macro reader script.
+///
+/// Live-verified on R.2023.02: macro references are substituted only inside
+/// DO scripts (never on the single-line command channel), and T32 aborts
+/// LF-only script files, so the body must use CRLF line endings and must
+/// reference the macro inside the quoted `PRINT` argument.
+pub fn macro_reader_script(name: &str) -> String {
+    format!("PRINT \"{MACRO_LINE_PREFIX}&{name}\"\r\nENDDO\r\n")
+}
+
+/// Whether `line` is the reader script's output for an *undefined* macro.
+///
+/// Live-verified on R.2023.02: referencing an undefined macro inside a
+/// quoted `PRINT` argument does not raise a script error — the `&name` text
+/// is printed literally, so `mcp-macro=&<name>` means "no such macro".
+pub fn is_unsubstituted_macro_line(line: &str, name: &str) -> bool {
+    macro_line_value(line).is_some_and(|value| value == format!("&{name}"))
 }
 
 /// The frozen `evaluate_function` `FP` alias note.
@@ -221,6 +377,11 @@ pub fn evaluate_function(context: ToolContext, arguments: Value) -> ToolFuture {
 }
 
 /// Run a PRACTICE CMM script as one raw `DO <script_path>` command.
+///
+/// Waiting mode (`timeout` > 0) also detects script aborts: T32 answers an
+/// aborting script's `DO` with an RCL success and only writes error-typed
+/// lines into the message area, so a unique sentinel line is pushed before
+/// the `DO` and the area is drained afterwards (see [`ScriptMessageScan`]).
 pub fn run_practice_script(context: ToolContext, arguments: Value) -> ToolFuture {
     Box::pin(async move {
         let mut slot = context.client.lock().await;
@@ -229,9 +390,51 @@ pub fn run_practice_script(context: ToolContext, arguments: Value) -> ToolFuture
         let args = Args::new(arguments);
         let script_path = args.required_s("run_practice_script", "script_path")?;
         let timeout = practice_script_timeout(args.value("timeout"));
+
+        let id = SCRIPT_SENTINEL_COUNTER.fetch_add(1, Ordering::Relaxed) + 1;
+        // T32 aborts LF-only scripts (see [`script_path_for_t32`]); run a
+        // CRLF copy when needed so scripts from Linux toolchains just work.
+        let do_path = script_path_for_t32(&script_path, id);
+
+        // Fire-and-forget does not wait for the DO response, so there is no
+        // completion to verify and no message window to attribute lines to.
+        // The success text stays as frozen by the tool contract.
+        if timeout == Some(Duration::ZERO) {
+            client
+                .execute_practice_with_timeout(&format!("DO {do_path}"), timeout)
+                .await?;
+            return Ok(ToolOutput::Text(format!("Script completed: {script_path}")));
+        }
+
+        let sentinel = script_sentinel(id);
         client
-            .execute_practice_with_timeout(&format!("DO {script_path}"), timeout)
+            .execute_practice(&format!("PRINT \"{sentinel}\""))
             .await?;
+        client
+            .execute_practice_with_timeout(&format!("DO {do_path}"), timeout)
+            .await?;
+
+        let mut scan = ScriptMessageScan::default();
+        for _ in 0..SCRIPT_MESSAGE_DRAIN_CAP {
+            let message = client.message().await?;
+            if message.text.is_empty() {
+                break;
+            }
+            scan_script_message(&mut scan, &sentinel, message.kind, &message.text);
+        }
+        if !scan.errors.is_empty() {
+            // Live-verified on R.2023.02: an aborted script leaves its
+            // PRACTICE stack frame open (PRACTICE.SD() stays > 0;
+            // PMACRO.RESet does not close it), which floods every later
+            // command with "operand expected" error lines. A top-level
+            // ENDDO closes the leftover frame (SD 1 -> 0), so send it before
+            // reporting the abort.
+            let _ = client.execute_practice("ENDDO").await;
+            return Err(Error::Practice(format!(
+                "script aborted: {}",
+                scan.errors.join("; ")
+            )));
+        }
         Ok(ToolOutput::Text(format!("Script completed: {script_path}")))
     })
 }
@@ -244,28 +447,61 @@ pub fn get_practice_macro(context: ToolContext, arguments: Value) -> ToolFuture 
 
         let args = Args::new(arguments);
         let name = args.required_s("get_practice_macro", "name")?;
-        // There is no official command to read a macro value; the documented
-        // mechanism is `PRINT &<name>` (renders "name=value" into the
-        // message area) followed by `T32_GetMessage`, which returns and
-        // clears the *oldest* message line. The message area is a FIFO, so
-        // lines left over from earlier output would surface before ours; the
-        // official t32apicmd.c pattern first pushes an empty sentinel line
-        // with a bare `PRINT` and drains lines until that sentinel arrives.
-        client.execute_practice("PRINT").await?;
-        loop {
-            let line = client.last_message().await?;
-            if line.is_empty() {
-                break;
-            }
-        }
-        client.execute_practice(&format!("PRINT &{name}")).await?;
-        let line = client.last_message().await?;
-        let Some(value) = macro_value(&line, &name) else {
+        if !is_valid_macro_name(&name) {
             return Err(Error::InvalidArgument(format!(
-                "PRACTICE answered with an unrecognized macro line for {name}: {line:?}"
+                "macro name must contain only letters, digits, and '_': {name:?}"
             )));
+        }
+
+        // Live-verified on R.2023.02: the single-line command channel never
+        // substitutes PRACTICE macro references (`PRINT &x` fails with
+        // "operand expected"; `PRINT "&x"` prints literally), so a macro is
+        // only readable from inside a DO script. A temporary CRLF reader
+        // script is generated and DO'd; its PRINT output becomes the message
+        // line.
+        let id = MACRO_SCRIPT_COUNTER.fetch_add(1, Ordering::Relaxed) + 1;
+        let path = std::env::temp_dir().join(format!("t32-mcp-macro-{id}.cmm"));
+        std::fs::write(&path, macro_reader_script(&name)).map_err(|error| {
+            Error::Practice(format!("cannot write macro reader script: {error}"))
+        })?;
+
+        // The official T32_GetMessageString example clears the message line
+        // with a bare `PRINT` ("delete previous outputs") first, so any
+        // error-typed line read after the DO belongs to the reader script
+        // itself.
+        client.execute_practice("PRINT").await?;
+        client
+            .execute_practice(&format!("DO \"{}\"", path.display()))
+            .await?;
+
+        // `T32_GetMessage` returns the *current* message line (live-verified:
+        // 30 identical reads after one PRINT), and the DO response arrives
+        // before the script finishes, so poll until the reader script's line
+        // shows up.
+        let deadline = std::time::Instant::now() + MACRO_POLL_WINDOW;
+        let result = loop {
+            let message = client.message().await?;
+            if message.kind & MESSAGE_ERROR_TYPE_BITS != 0 {
+                break Err(Error::Practice(format!(
+                    "macro read failed: {}",
+                    message.text.trim()
+                )));
+            }
+            if let Some(value) = macro_line_value(&message.text) {
+                if is_unsubstituted_macro_line(&message.text, &name) {
+                    break Err(Error::Practice(format!("macro {name} is not defined")));
+                }
+                break Ok(ToolOutput::Json(json!({"name": name, "value": value})));
+            }
+            if std::time::Instant::now() >= deadline {
+                break Err(Error::Practice(format!(
+                    "macro read timed out: no '{MACRO_LINE_PREFIX}...' message line for {name}"
+                )));
+            }
+            tokio::time::sleep(MACRO_POLL_INTERVAL).await;
         };
-        Ok(ToolOutput::Json(json!({"name": name, "value": value})))
+        let _ = std::fs::remove_file(&path);
+        result
     })
 }
 
@@ -277,10 +513,17 @@ pub fn set_practice_macro(context: ToolContext, arguments: Value) -> ToolFuture 
 
         let args = Args::new(arguments);
         let name = args.required_s("set_practice_macro", "name")?;
+        if !is_valid_macro_name(&name) {
+            return Err(Error::InvalidArgument(format!(
+                "macro name must contain only letters, digits, and '_': {name:?}"
+            )));
+        }
         let value = args.required_s("set_practice_macro", "value")?;
 
-        // Declaring an already existing macro fails; that must not fail the
-        // assignment that follows.
+        // Live-verified on R.2023.02: single-line definitions really reach
+        // the macro table (a DO script can read them back). Declaring an
+        // already existing macro fails; that must not fail the assignment
+        // that follows.
         let _ = client.execute_practice(&format!("GLOBAL &{name}")).await;
         let escaped = escape_quotes(&value);
         client

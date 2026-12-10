@@ -703,6 +703,8 @@ op0<<16 | op1<<12 | CRn<<8 | CRm<<4 | op2
 
 **用途**：读取 TRACE32 消息行最近一次输出及其消息类型码。
 
+**语义**（R.2023.02 真机验证）：`T32_GetMessage`（`0x76`）为**当前行**语义——同一行会被重复读出直到被清除（一次 `PRINT` 后连续 30 次读取返回同一行），**不是** FIFO 弹出；官方清行手段是发送一条裸 `PRINT`（api_remote_c.pdf 官方例程注释 "delete previous outputs"）。
+
 **参数**
 
 无参数。
@@ -1076,15 +1078,31 @@ AArch64 SPR 回退：
 
 纯文本：`Script completed: {script_path}`。
 
+到达条件（`timeout` > 0 的等待模式）：`DO` 命令的 RCL 响应成功 **且** 消息区中本脚本执行窗口内没有错误类型的消息行。
+
+**脚本中止检测（等待模式）**：T32 对 `DO` 的 RCL 响应在脚本中止时**仍为成功**——执行期错误只写入消息区（`api_remote_c.pdf` `T32_Cmd`："Errors caused while executing the command are not reported … use the call `T32_GetMessage()` and check the message type"）。因此等待模式在 `DO` 前先 `PRINT` 一条本次调用唯一的哨兵行（`mcp-script-sentinel-<n>`，进程内递增计数器），`DO` 返回后有界地读取 `T32_GetMessage`（`0x76`，上限 `SCRIPT_MESSAGE_DRAIN_CAP = 512` 次读，读到空行即止）：
+
+- 哨兵行之前读到的行属于更早的活动，全部忽略（防止陈旧错误行误报）；
+- 哨兵行之后、消息类型位掩码含错误位（`2` = Error、`16` = Error Information，二者按位检测）的非空行视为脚本错误，按首次出现顺序去重合并；
+- 检测到错误行 → `PracticeError`，消息为 `script aborted: <错误行；错误行…>`（行文本去除首尾空白）；报告错误前发送一条顶层 `ENDDO`（见下方"中止清栈"）；
+- 读数达到上限仍未见到哨兵行 → 无法归因，按成功返回（文档化限制）；
+- 消息区同一行会被 T32 重复返回多次（每个打开的 AREA 窗口一份），去重依赖文本比较而非读数。
+
+**LF 行尾兼容**：T32（R.2023.02 真机验证）对 **LF-only** 脚本文件解析错乱（例如 `GLOBAL &g1=4711` 报 "illegal macro name"，宏赋值失效、脚本文本错位执行——实测一块来自 Linux 环境的 LF 板级脚本因此从未加载 ELF）。工具在 `DO` 前读取脚本文件字节：检测到裸 `\n`（前一字节非 `\r`）时，把全部行尾归一为 CRLF 写入临时副本 `%TEMP%\t32-mcp-script-<n>.cmm` 并 `DO` 该副本；否则直接 `DO` 原路径。文件不可读或副本写入失败 → 回退 `DO` 原路径（由 T32 报告其自身错误，保持既有行为）。成功文本仍报**原始** `script_path`。等待与 fire-and-forget 两种模式同样处理。
+
+**中止清栈**：真机验证（R.2023.02）中止的脚本会留下未闭合的 PRACTICE 栈帧（`PRACTICE.SD()` 保持 >0，且 `PMACRO.RESet` 无法清除），污染后续所有命令（错误行洪流、宏表不可清）；**顶层单行 `ENDDO` 可关闭该残留帧（SD 1→0）**。因此等待模式检测到脚本中止后，先尽力发送 `ENDDO`（结果忽略）再返回错误。
+
+`timeout` ≤ 0（fire-and-forget）不等待完成，**无法**做完成性错误检查；命令发送成功即返回（成功文本保持冻结契约不变，实际完成状态未知）。
+
 **错误**
 
 - 未连接 → `RuntimeError`
 - `script_path` 缺失/类型不符 → `ValueError`
 - 命令文本过大（编码后超过 Remote API 单帧上限 `0x40f8`，约 16 KB）→ `ValueError`，连接保持可用
-- T32 侧：脚本失败/超时；具体类别取决于操作族（通常 `PracticeError` 或 `CommandError`，超时为 `TimeoutError`；见 §待确认项）
+- T32 侧：`DO` 命令本身的 RCL 错误（状态码 90..=93 等）按操作族映射（通常 `PracticeError` 或 `CommandError`，超时为 `TimeoutError`；见 §待确认项）；**脚本中止（RCL 成功但消息区出现错误类型行）→ `PracticeError`（`script aborted: …`）**
 - 传输失败 → `ApiConnectionError`
 
-**副作用**：在 T32 侧执行脚本，可能产生任意目标/文件/环境副作用。
+**副作用**：在 T32 侧执行脚本，可能产生任意目标/文件/环境副作用；LF-only 脚本会在 `%TEMP%` 产生一个 CRLF 副本文件。
 
 **依赖**：活动连接；脚本路径对 T32 宿主机可见。
 
@@ -1603,13 +1621,23 @@ JSON 数组；每项：
 
 **用途**：读取一个全局 PRACTICE 宏的当前值。
 
-**机制**：官方 `GLOBAL` 命令没有读取值的子命令（`PRACTICE.GLOBAL.VALUE` 在 R.2023.02 文档不存在）；本工具按官方文档机制实现：先执行 `PRINT &<name>`（`0x72/0x04`，PRACTICE 将宏渲染为 `<name>=<value>` 写入消息区），再用 `T32_GetMessage`（`0x76`）取回并清除该消息行，解析 `<name>=` 前缀后的值。
+**机制**（R.2023.02 真机验证修订）：Remote API 的**单行命令通道不解析 PRACTICE 宏引用**——`PRINT &<name>` 报 "operand expected"，`PRINT "&<name>"` 字面输出；宏引用只在 `DO` 脚本内替换。而写入路径的单行 `GLOBAL &<name>` + `&<name>="<value>"` 确实生效（脚本内可见）。因此：
+
+- **写**（`set_practice_macro`）：单行 `GLOBAL &<name>`（已存在时报错，忽略）+ `&<name>="<value>"`（引号加倍转义），机制不变。
+- **读**（本工具）：生成临时脚本 `%TEMP%\t32-mcp-macro-<n>.cmm`（**CRLF 行尾**——T32 对 LF-only 脚本报 "illegal macro name" 类错误）：
+
+  ```text
+  PRINT "mcp-macro=&<name>"
+  ENDDO
+  ```
+
+  先读一次消息行丢弃当前行，`DO` 该脚本，然后轮询 `T32_GetMessage`（`0x76`，**当前行语义**：返回消息区最新一行，不清空）直到出现 `mcp-macro=` 前缀行（上限约 3 秒）。`value` 为前缀后的文本（trimmed）。字符串宏原样替换；数值宏会带 PRACTICE 格式装饰（如 `0x` 前缀）。
 
 **参数**
 
 | 参数 | 类型 | 必填 | 默认 | 允许值 / 说明 |
 |---|---|---|---|---|
-| `name` | string | 是 | — | 宏名（不带前导 `&`） |
+| `name` | string | 是 | — | 宏名（不带前导 `&`）；仅允许字母/数字/`_`（名字要嵌入生成脚本，拒绝其余字符以防注入），否则 `ValueError` |
 
 **成功结果**
 
@@ -1618,18 +1646,21 @@ JSON 数组；每项：
 ```
 
 - `name`（string）：客户端返回的宏名。
-- `value`（string）：`PRINT &<name>` 消息行中 `<name>=` 之后的文本（trimmed）。
+- `value`（string）：`mcp-macro=` 消息行前缀之后的文本（trimmed）。
 
 **错误**
 
 - 未连接 → `RuntimeError`
 - `name` 缺失/类型不符 → `ValueError`
-- 消息行不以 `<name>=` 开头 → `ValueError`（冻结消息 `PRACTICE answered with an unrecognized macro line for <name>: ...`）
-- 宏不存在或 `PRINT` 失败 → `PracticeError`（`0x72/0x04` 的 FN1 映射）
+- `name` 含非法字符 → `ValueError`（`macro name must contain only letters, digits, and '_'`）
+- 读取脚本执行失败（消息区出现错误行，类型位 `2|16`）→ `PracticeError`
+- **宏不存在**：PRACTICE 对未定义宏的引用**不报错**——`&<name>` 字面留在行中（真机验证）。工具识别 `mcp-macro=&<name>` 的字面行 → `PracticeError`（`macro <name> is not defined`）
+- 轮询窗口内未见 `mcp-macro=` 行 → `PracticeError`（`macro read timed out`）
+- 临时脚本写入失败 → `PracticeError`
 
-**副作用**：向消息区写入一条 `PRINT` 输出（随后被本工具自读自清除）。
+**副作用**：向消息区写入一条 `PRINT` 输出；在 `%TEMP%` 写入并尽力删除一个小脚本文件。
 
-**依赖**：活动连接。
+**依赖**：活动连接；对 `%TEMP%` 的写权限。
 
 **降级**：无。
 
