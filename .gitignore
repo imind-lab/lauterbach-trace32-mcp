@@ -1,6 +1,7 @@
 /target
 .superpowers/
 docs/superpowers/
+.DS_Store
 
 # Python audit tool cache
 __pycache__/
