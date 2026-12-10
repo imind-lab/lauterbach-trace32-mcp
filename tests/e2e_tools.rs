@@ -1958,19 +1958,33 @@ impl Drop for TempDir {
     }
 }
 
-/// A shell script that cats `$2` — a fake `pdftotext` whose "extraction" is
-/// the PDF file content itself (tools_docs.rs:68 pattern).
+/// A fake `pdftotext` whose "extraction" is the PDF file content itself
+/// (tools_docs.rs:68 pattern).
+///
+/// Unix: an executable `sh` script. Windows: a `.cmd` batch file that `type`s
+/// its second argument (the PDF path, matching `$2` of the shell script);
+/// `Command::new` runs `.cmd` files through `cmd.exe /c`, so there is no
+/// executable bit to set and no chmod step is needed.
 fn fake_pdftotext(dir: &std::path::Path) -> std::path::PathBuf {
-    use std::os::unix::fs::PermissionsExt;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
 
-    let path = dir.join("fake-pdftotext");
-    std::fs::write(&path, "#!/bin/sh\ncat \"$2\"\n").expect("write fake pdftotext");
-    let mut permissions = std::fs::metadata(&path)
-        .expect("stat fake pdftotext")
-        .permissions();
-    permissions.set_mode(0o755);
-    std::fs::set_permissions(&path, permissions).expect("make fake pdftotext executable");
-    path
+        let path = dir.join("fake-pdftotext");
+        std::fs::write(&path, "#!/bin/sh\ncat \"$2\"\n").expect("write fake pdftotext");
+        let mut permissions = std::fs::metadata(&path)
+            .expect("stat fake pdftotext")
+            .permissions();
+        permissions.set_mode(0o755);
+        std::fs::set_permissions(&path, permissions).expect("make fake pdftotext executable");
+        path
+    }
+    #[cfg(windows)]
+    {
+        let path = dir.join("fake-pdftotext.cmd");
+        std::fs::write(&path, "@echo off\r\ntype \"%~2\"\r\n").expect("write fake pdftotext");
+        path
+    }
 }
 
 /// A [`connect_server`] variant whose server carries a custom `pdftotext`.

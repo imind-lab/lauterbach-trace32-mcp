@@ -145,7 +145,8 @@ pub fn load_per_file(context: ToolContext, arguments: Value) -> ToolFuture {
 
         let args = Args::new(arguments);
         let file_path = args.required_s("load_per_file", "file_path")?;
-        let resolved = resolve_per_path(&context.config.t32_dir, &file_path);
+        let resolved =
+            crate::util::normalize_path(&resolve_per_path(&context.config.t32_dir, &file_path));
 
         if !resolved.is_file() {
             // A missing file is a successful result, not a tool error.

@@ -25,6 +25,7 @@ use lauterbach_trace32_mcp::error::Error;
 use lauterbach_trace32_mcp::rcl::RclClient;
 use lauterbach_trace32_mcp::tools::peripheral::resolve_per_path;
 use lauterbach_trace32_mcp::tools::{self, ToolContext, ToolOutput};
+use lauterbach_trace32_mcp::util::normalize_path;
 use lauterbach_trace32_mcp::wire::{Frame, FrameBody};
 
 const NOT_CONNECTED: &str = "Not connected to a TRACE32 debugger. Call the 'connect' tool first.";
@@ -295,31 +296,31 @@ async fn lists_per_files_recursively_sorted_by_name_and_path() {
         "files": [
             {
                 "name": "b.per",
-                "path": path_text(&t32.join("deep/a/b.per")),
+                "path": path_text(&normalize_path(&t32.join("deep/a/b.per"))),
                 "size_kb": 0,
                 "title": "",
             },
             {
                 "name": "b.per",
-                "path": path_text(&t32.join("sub/b.per")),
+                "path": path_text(&normalize_path(&t32.join("sub/b.per"))),
                 "size_kb": 0,
                 "title": "",
             },
             {
                 "name": "inside.per",
-                "path": path_text(&t32.join("dir.per/inside.per")),
+                "path": path_text(&normalize_path(&t32.join("dir.per/inside.per"))),
                 "size_kb": 0,
                 "title": "",
             },
             {
                 "name": "nested.per",
-                "path": path_text(&t32.join("sub/nested.per")),
+                "path": path_text(&normalize_path(&t32.join("sub/nested.per"))),
                 "size_kb": 1,
                 "title": "",
             },
             {
                 "name": "root.per",
-                "path": path_text(&t32.join("root.per")),
+                "path": path_text(&normalize_path(&t32.join("root.per"))),
                 "size_kb": 2,
                 "title": "",
             }
@@ -400,7 +401,7 @@ async fn load_per_file_sends_per_program_for_relative_and_absolute_paths() {
     let temp = TempDir::new("load");
     let t32 = temp.path().join("t32");
     fs::create_dir_all(t32.join("demo/per")).expect("create demo/per");
-    let relative = t32.join("demo/per/sample.per");
+    let relative = normalize_path(&t32.join("demo/per/sample.per"));
     fs::write(&relative, b"per file").expect("write relative per");
 
     let absolute = temp.path().join("absolute.per");

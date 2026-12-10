@@ -10,7 +10,12 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
+// `Duration`/`Instant` are used by the deadline tests, which are Unix-only
+// (they run a fake shell extractor); keep the imports per-platform so the
+// Windows build has no unused-import errors under `clippy -D warnings`.
+#[cfg(unix)]
+use std::time::{Duration, Instant};
 
 use lauterbach_trace32_mcp::error::Error;
 use lauterbach_trace32_mcp::util::PdfCache;
@@ -61,6 +66,7 @@ fn fake_pdftotext(dir: &Path, body: &str) -> PathBuf {
     path
 }
 
+#[cfg(unix)]
 fn md5_hex(bytes: &[u8]) -> String {
     use md5::{Digest, Md5};
 

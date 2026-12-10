@@ -11,11 +11,23 @@ pub mod hex;
 pub mod pdf;
 pub mod typed;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub use hex::{ascii_repr, hex_decode, hex_dump, hex_value, parse_int};
 pub use pdf::PdfCache;
 pub use typed::{decode_typed, dtype_width, encode_typed};
+
+/// Re-render a path with the host platform's native separators.
+///
+/// `PathBuf::join` keeps the separator bytes of its argument verbatim, so a
+/// relative path spelled with `/` (as callers commonly do) yields a
+/// mixed-separator value on Windows (`C:\t32\demo/x.per`). Rebuilding from
+/// [`Path::components`] normalizes the separators without resolving `.`/`..`,
+/// touching the filesystem, or expanding symlinks — it is a lexical
+/// re-render, not canonicalization.
+pub fn normalize_path(path: &Path) -> PathBuf {
+    path.components().collect()
+}
 
 /// Expand a leading `~` or `~/` using the current user's home directory.
 ///
