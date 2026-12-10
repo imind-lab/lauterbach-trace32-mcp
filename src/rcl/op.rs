@@ -59,6 +59,13 @@ const COMMAND_PING: u8 = 0x73;
 const COMMAND_EXECUTE_PRACTICE: u8 = 0x72;
 /// `RAPI_CMD_GETMSG`.
 const COMMAND_GET_MESSAGE: u8 = 0x76;
+/// `RAPI_CMD_ATTACH`.
+const COMMAND_ATTACH: u8 = 0x71;
+
+/// `T32_DEV_ICE` — the "Debugger" device channel (`"B::"`) that unlocks all
+/// API functions. The implicit default (`T32_DEV_OS`, `"::"`) disables every
+/// device-specific command (`0x74` family).
+const ATTACH_DEVICE_ICE: u8 = 0x01;
 
 /// `RAPI_DSCMD_GETSTATE`.
 const OPTION_GET_STATE: u8 = 0x10;
@@ -169,7 +176,17 @@ pub struct RclClient {
 }
 
 impl RclClient {
-    /// Opens a transport (including its handshake) and returns a client.
+    /// Opens a transport (including its handshake), attaches to the debugger
+    /// device channel, and returns a client.
+    ///
+    /// The attach (`T32_Attach(T32_DEV_ICE)`, `0x71/0x01`) follows the
+    /// transport handshake immediately: without it the session stays on the
+    /// default `"::"` basic-OS channel, where every device-specific command
+    /// (`0x74` family) is disabled and never answered (protocol-spec §1.1
+    /// step 4; live-verified on TRACE32 R.2023.02). The attach consumes
+    /// request id 1; the counter then resets, so application traffic still
+    /// starts at id 1 — RCL ids are correlation tokens, and the official
+    /// clients reuse them too (wrap at 255).
     pub async fn connect(
         host: &str,
         port: u16,
@@ -177,11 +194,27 @@ impl RclClient {
         timeout: Duration,
     ) -> Result<Self> {
         let transport = Transport::open(host, port, protocol, timeout).await?;
-        Ok(Self {
+        let mut client = Self {
             transport,
             timeout,
             id: 0,
-        })
+        };
+        let response = client
+            .transact(
+                COMMAND_ATTACH,
+                ATTACH_DEVICE_ICE,
+                Vec::new(),
+                RequestFormat::Compact,
+            )
+            .await?;
+        if response.status != 0 {
+            return Err(Error::Connection(format!(
+                "T32_Attach(T32_DEV_ICE) failed with status {}",
+                response.status
+            )));
+        }
+        client.id = 0;
+        Ok(client)
     }
 
     /// Closes the transport. Calling it more than once is a no-op.

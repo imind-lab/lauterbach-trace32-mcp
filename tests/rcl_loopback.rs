@@ -62,7 +62,31 @@ async fn read_tcp_frame(stream: &mut TcpStream) -> (u32, Vec<u8>) {
 
 /// Performs the server half of the TCP handshake, asserting the client-info
 /// layout on the way.
+///
+/// `RclClient::connect` sends `T32_Attach(T32_DEV_ICE)` immediately after
+/// the handshake (protocol-spec §1.1 step 4), so the shared server script
+/// accepts it here once; the id counter resets afterwards, which keeps every
+/// test's 1-based request ids unchanged.
 async fn tcp_handshake(stream: &mut TcpStream) {
+    tcp_handshake_raw(stream).await;
+
+    // T32_Attach(T32_DEV_ICE) with id 1 must be the first RCL request.
+    let (message_type, body) = read_tcp_frame(stream).await;
+    assert_eq!(message_type, 0x0010, "attach RCL request frame");
+    assert_eq!(
+        body,
+        vec![0x02, 0x71, 0x01, 0x01],
+        "T32_Attach(T32_DEV_ICE) request"
+    );
+    stream
+        .write_all(&response_frame(0x01, 0, &[]))
+        .await
+        .unwrap();
+}
+
+/// The transport handshake only, without the attach exchange; for tests that
+/// script the attach request themselves.
+async fn tcp_handshake_raw(stream: &mut TcpStream) {
     let (message_type, body) = read_tcp_frame(stream).await;
     assert_eq!(message_type, 0x0001, "client-info frame type");
     assert_eq!(body.len(), 32, "client-info payload is fixed at 32 bytes");
@@ -224,6 +248,74 @@ async fn ping_round_trips_over_a_real_tcp_connection_and_disconnect_is_idempoten
     client.disconnect().await.unwrap();
     let error = client.ping().await.unwrap_err();
     assert!(matches!(error, Error::Connection(_)));
+    server.await.unwrap();
+}
+
+/// `RclClient::connect` must send `T32_Attach(T32_DEV_ICE)` as the first RCL
+/// request after the transport handshake (protocol-spec §1.1 step 4): without
+/// it the session stays on the `"::"` basic-OS channel where every
+/// `0x74` device command is disabled and never answered.
+#[tokio::test]
+async fn connect_sends_t32_attach_before_the_first_application_request() {
+    let (listener, port) = bind_tcp().await;
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        tcp_handshake_raw(&mut stream).await;
+
+        // First request after the handshake: T32_Attach, DeviceSpecifier 1.
+        let (message_type, body) = read_tcp_frame(&mut stream).await;
+        assert_eq!(message_type, 0x0010, "RCL request frame");
+        assert_eq!(
+            body,
+            vec![0x02, 0x71, 0x01, 0x01],
+            "connect must send T32_Attach(T32_DEV_ICE) with id 1"
+        );
+        stream
+            .write_all(&response_frame(0x01, 0, &[]))
+            .await
+            .unwrap();
+
+        // The attach consumed id 1; the counter resets, so the first
+        // application request (ping) is id 1 again.
+        let (_, body) = read_tcp_frame(&mut stream).await;
+        assert_eq!(body, vec![0x02, 0x73, 0x00, 0x01], "ping after attach");
+        stream
+            .write_all(&response_frame(0x01, 0, &[]))
+            .await
+            .unwrap();
+        stream.shutdown().await.ok();
+    });
+
+    let mut client = connect_client(port).await;
+    client.ping().await.unwrap();
+    client.disconnect().await.unwrap();
+    server.await.unwrap();
+}
+
+/// A rejected attach must surface as a connection error from `connect`.
+#[tokio::test]
+async fn connect_fails_when_t32_attach_is_rejected() {
+    let (listener, port) = bind_tcp().await;
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        tcp_handshake_raw(&mut stream).await;
+
+        let (_, body) = read_tcp_frame(&mut stream).await;
+        assert_eq!(body, vec![0x02, 0x71, 0x01, 0x01], "T32_Attach request");
+        stream
+            .write_all(&response_frame(0x01, 0xff, &[]))
+            .await
+            .unwrap();
+        stream.shutdown().await.ok();
+    });
+
+    let error = RclClient::connect("127.0.0.1", port, Protocol::Tcp, Duration::from_secs(2))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, Error::Connection(_)),
+        "expected a connection error, got {error:?}"
+    );
     server.await.unwrap();
 }
 

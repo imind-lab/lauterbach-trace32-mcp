@@ -41,6 +41,19 @@ TCP 是面向连接的字节流。官方 C API 的 TCP 通道在建立 TCP 连�
    - 接口类型必须为 `0x0001`；
    - RCL 版本 major 必须相同；若客户端 RCL minor > 0，服务端 RCL minor 不得小于客户端 minor；
    - payload 长度小于 12 或类型不匹配时，官方 C API 关闭连接并报错。
+4. 信息交换成功后，客户端必须立即发送一次 **`T32_Attach`**（`0x71`，`DeviceSpecifier = 1` 即
+   `T32_DEV_ICE`），请求体为 Compact 格式 `[02, 0x71, 0x01, id]`，并要求响应状态 `0`。
+   - 官方文档（`api_remote_c.pdf` §T32_Attach）明确：默认附加到 `T32_DEV_OS`（`"::"` 基础
+     OS 通道）时会 **禁用所有 device-specific 命令**，并"recommended to attach to
+     `T32_DEV_ICE` immediately after `T32_Init()`"；官方 Python RCL 1.0.8 的
+     `Debugger.connect()` 无条件执行 `T32_Attach(1)`。
+   - 真机实测（R.2023.02，`RCL=NETTCP`）：不发送 attach 时，`0x72` 族（基础 OS 命令）
+     正常工作，但 **所有 `0x74` 设备族命令（`GetState`/内存/寄存器/断点/符号/trace）永远
+     得不到响应**（服务端只发 keepalive），无论目标 up 还是 down。
+   - attach 失败（响应状态非 0）视为连接建立失败（`Error::Connection`）。
+   - attach 消耗一个请求 id（本实现中为 id `1`）；其响应在 `connect()` 内完成匹配后，
+     id 计数器复位为 `0`，使应用层第一个请求仍从 id `1` 开始。RCL 的 id 只是关联令牌，
+     官方客户端自身也会在 `255` 处回绕复用，在途唯一即可。
 
 TCP 的 `T32_Init` 只完成上述信息交换；官方 TCP 驱动的 `Sync` 函数直接返回成功，不再发送 UDP 式的 sync 包。
 
@@ -356,12 +369,12 @@ RCL 响应没有长度字段；其边界由 TCP 帧的 payload length 给出：
 | 值 | 名称 | 说明 | 本服务器用途 |
 |---:|---|---|---|
 | `0x70` | `RAPI_CMD_NOP` | NOP | 连通性/空消息测试 |
-| `0x71` | `RAPI_CMD_ATTACH` | Attach to Device（官方注释：deprecated，does nothing） | 旧接口；新实现不应依赖其副作用 |
+| `0x71` | `RAPI_CMD_ATTACH` | Attach to Device：附加到指定设备通道。`DeviceSpecifier=1`（`T32_DEV_ICE`）解锁全部 API；默认 `T32_DEV_OS`（`"::"`）**禁用所有 device-specific 命令** | `RclClient::connect` 在传输握手后立即发送（§1.1 步骤 4） |
 | `0x72` | `RAPI_CMD_EXECUTE_PRACTICE` | 执行通用 PRACTICE 命令 | `run_command`、`evaluate_function`、`run_practice_script` |
 | `0x73` | `RAPI_CMD_PING` | Ping | `ping` |
 | `0x74` | `RAPI_CMD_DEVICE_SPECIFIC` | 设备特定命令的容器 | 绝大多数 RCL 操作 |
 | `0x75` | `RAPI_CMD_CMDWINDOW` | 带远端窗口句柄的 PRACTICE 命令 | 不需要；官方标记 deprecated |
-| `0x76` | `RAPI_CMD_GETMSG` | 取消息行 | `get_message` |
+| `0x76` | `RAPI_CMD_GETMSG` | 取消息行。**当前行语义**（R.2023.02 真机验证：一次 `PRINT` 后连续 30 次读取返回同一行，不弹出；官方文档 T32_GetMessageString："reads the contents of the message line"）；裸 `PRINT` 是官方清行手段 | `get_message` |
 | `0x77` | `RAPI_CMD_SELECTPRECMD` | 选择客户端序号的前置命令；官方注明仅 PowerView 内部使用 | 不使用 |
 | `0x78` | `RAPI_CMD_EDITNOTIFY` | 编辑通知 | 不需要 |
 | `0x79` | `RAPI_CMD_TERMINATE` | 终止 TRACE32 实例 | `disconnect`/退出路径 |

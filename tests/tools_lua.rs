@@ -95,6 +95,17 @@ async fn tcp_handshake(stream: &mut TcpStream) {
     assert_eq!(&body[8..12], &CLIENT_RCL_VERSION.to_le_bytes());
 
     stream.write_all(&server_info_frame()).await.unwrap();
+
+    // `RclClient::connect` sends T32_Attach(T32_DEV_ICE) right after
+    // the handshake (protocol-spec §1.1 step 4); accept it here so the
+    // test's scripted traffic and 1-based request ids stay unchanged.
+    let (message_type, body) = read_tcp_frame(stream).await;
+    assert_eq!(message_type, 0x0010, "attach request frame");
+    assert_eq!(body, vec![0x02, 0x71, 0x01, 0x01], "T32_Attach request");
+    stream
+        .write_all(&response_frame(0x01, 0, &[]))
+        .await
+        .unwrap();
 }
 
 async fn bind_tcp() -> (TcpListener, u16) {

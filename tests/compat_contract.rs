@@ -397,6 +397,45 @@ async fn handshake_server() -> (u16, tokio::task::JoinHandle<()>) {
         frame.resize(wire_len, 0);
         stream.write_all(&frame).await.expect("write server info");
 
+        // RclClient::connect sends T32_Attach(T32_DEV_ICE) right after the
+        // handshake (protocol-spec §1.1 step 4); answer it so the session
+        // comes up, then hold the session until the client closes.
+        let mut header = [0u8; 8];
+        stream
+            .read_exact(&mut header)
+            .await
+            .expect("read attach header");
+        let length = u32::from_le_bytes(header[0..4].try_into().expect("length")) as usize;
+        assert_eq!(
+            u32::from_le_bytes(header[4..8].try_into().expect("type")),
+            0x0010,
+            "attach request frame type"
+        );
+        let mut body = vec![0u8; length];
+        stream
+            .read_exact(&mut body)
+            .await
+            .expect("read attach body");
+        let padding = ((8 + length + 7) & !7) - 8 - length;
+        if padding > 0 {
+            let mut pad = vec![0u8; padding];
+            stream
+                .read_exact(&mut pad)
+                .await
+                .expect("read attach padding");
+        }
+        assert_eq!(
+            body,
+            vec![0x02, 0x71, 0x01, 0x01],
+            "T32_Attach(T32_DEV_ICE) request"
+        );
+        let mut response = Vec::new();
+        response.extend_from_slice(&2u32.to_le_bytes());
+        response.extend_from_slice(&0x0011u32.to_le_bytes());
+        response.extend_from_slice(&[0x00, 0x01]); // status 0, id 1
+        response.resize(16, 0); // align8(8 + 2) = 16
+        stream.write_all(&response).await.expect("write attach ok");
+
         // Hold the session until the client closes the socket.
         let mut buffer = [0u8; 64];
         loop {
