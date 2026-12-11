@@ -191,6 +191,13 @@ T32_INTEGRATION=1 T32_LIVE_WRITES=1 T32_SETUP_CMM=D:/board.cmm \
 
 # 可选：发布二进制端到端验证（MCP 握手/工具列表/真机调用/退出语义）
 cargo build --release && python3 scripts/release_verify.py
+
+# 可选：交叉编译自包含 Linux(musl)/Windows(gnu) 二进制（zig 工具链；
+# 前置、wrapper 脚本与机制说明见 docs/cross-compile.md；.cargo/config.toml 为本机配置，不提交仓库）
+CC_x86_64_unknown_linux_musl=muslcc AR_x86_64_unknown_linux_musl="zig ar" \
+  cargo build --release --target x86_64-unknown-linux-musl
+CC_x86_64_pc_windows_gnu=wincc AR_x86_64_pc_windows_gnu="zig ar" \
+  cargo build --release --target x86_64-pc-windows-gnu
 ```
 
 注册到 Claude Code（示例）：
