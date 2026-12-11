@@ -215,6 +215,17 @@ claude mcp add --transport stdio lauterbach-trace32 \
 
 > 例外：依赖真实 TRACE32 硬件的行为（连接握手、`run_until` 轮询等）不纳入自动化测试，需在真实 TRACE32 环境单独联调（与 `docs/spec.md` 的测试策略一致）；协议/模型/格式化等纯逻辑由函数级契约测试覆盖，项目未使用 trait/mock 抽象。
 
+## Git 提交规范（强制）
+
+1. **提交身份固定**：author 与 committer 一律为 `daniel <ant8090@gmail.com>`（本机 git 全局配置已固定；不要用 `--author`/`--committer` 覆盖）。
+2. **禁止 `Co-Authored-By` trailer**：任何提交信息不得包含 `Co-Authored-By: Claude Code <noreply@anthropic.com>`（或其他 AI 署名）。GitHub Contributors 统计以提交历史中的 author/co-author 为准，混入后 Contributors 会残留 AI 身份且无法从网页清除，只能重写历史。若外部会话/工具添加了此类 trailer，需要按第 4 条重写历史并 force-push 清除。
+3. **提交信息规范**：一行主题，使用 `feat:`/`fix:`/`docs:`/`test:`/`build:`/`refactor:` 前缀；有需要时正文换行说明动机；**不附加任何署名 trailer**。
+4. **历史清理**：改写共享分支历史与 force-push 必须事先获得用户明确同意。清理 `Co-Authored-By` trailer 的标准流程：
+   `git filter-branch -f --msg-filter 'sed "/^Co-Authored-By: Claude Code <noreply@anthropic.com>$/d"' -- main`
+   随后 `git push --force-with-lease origin main`，并清理本地残留：
+   `git update-ref -d refs/original/refs/heads/main`、`git reflog expire --expire=now --all`、`git gc --prune=now`。
+   完成后验证：`git log --format='%an <%ae> | %an <%ae>'` 全部为 `daniel <ant8090@gmail.com>`，且远程历史中无 trailer 残留。
+
 ## Rust 开发规范（本项目遵循）
 
 1. **类型化建模**：目标状态、断点类型/实现、内存类型、字节序等一律用 Rust `enum` + 显式 `FromStr`/`Display`，不做字符串散养
