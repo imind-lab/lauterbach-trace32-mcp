@@ -63,12 +63,22 @@ exec zig cc -target x86_64-linux-musl $out
 
 ```sh
 #!/bin/sh
-# 同 muslcc，仅 -target 换成 x86_64-windows-gnu；并按构建段注释经 -L
-# 引用 mingw-w64 的 lib 目录，把 -lmsvcrt/-lsynchronization 改写为
-# -l:lib<name>.a 显式形式（zig 对已知系统 DLL 名只按 <name>.dll 查找，
-# import lib 名是 lib<name>.a）
-out=""; for a in "$@"; do case "$a" in --target=*) continue;; *) out="$out $a";; esac; done
-exec zig cc -target x86_64-windows-gnu -L/opt/homebrew/opt/mingw-w64/toolchain-x86_64/lib $out
+# -L 指向 mingw-w64 的 API import lib 目录（brew 布局随版本变动：本机
+# Apple Silicon 上为 .../toolchain-x86_64/x86_64-w64-mingw32/lib，按本机
+# 调整）；zig 对已知系统 DLL 名只按 <name>.dll 查找，import lib 名是
+# lib<name>.a，故把 -lmsvcrt/-lsynchronization/-lpthread 改写为
+# -l:lib<name>.a 显式形式（pthread 映射到 winpthread 实际实现，
+# capstone-sys 链接时即回 "unable to find ... libpthread.a"）
+out=""; for a in "$@"; do
+  case "$a" in
+    --target=*) continue;;
+    -lmsvcrt) out="$out -l:libmsvcrt.a";;
+    -lsynchronization) out="$out -l:libsynchronization.a";;
+    -lpthread) out="$out -l:libwinpthread.a";;
+    *) out="$out $a";;
+  esac
+done
+exec zig cc -target x86_64-windows-gnu -L/opt/homebrew/opt/mingw-w64/toolchain-x86_64/x86_64-w64-mingw32/lib $out
 ```
 
 `~/tools/zig-0.17.1/bin/zigdlltool`（Windows 构建必需）:
@@ -85,8 +95,12 @@ ln -sf zigdlltool ~/tools/zig-0.17.1/bin/x86_64-w64-mingw32-dlltool
 #   等 crate 生成 import lib 的场合）
 ```
 
-> 注：`/opt/homebrew/opt/mingw-w64/toolchain-x86_64/lib` 为 macOS Apple
-> Silicon 上 Homebrew mingw-w64 的示例路径，按本机安装位置调整。
+> 注：`/opt/homebrew/opt/mingw-w64/toolchain-x86_64/x86_64-w64-mingw32/lib`
+> 为 macOS Apple Silicon 上 Homebrew mingw-w64 的 import lib 目录示例
+> （API import lib：libmsvcrt.a / libsynchronization.a / libwinpthread.a
+> 等，共约 900+ 个 `.a`），目录布局随 Homebrew 与 mingw-w64 版本变动，
+> 按本机实际位置调整；用
+> `ls <mingw>/x86_64-w64-mingw32/lib | grep -E "msvcrt|synchronization"` 核对。
 
 ## 本机配置（.cargo/config.toml，不提交仓库）
 
@@ -161,6 +175,7 @@ objdump -p <exe>        # DLL Name 应只有 KERNEL32/ntdll/ws2_32/
   libgcc_s_seh-1.dll / libwinpthread-1.dll。
 - **`-l:lib<name>.a` 显式 import lib**：zig 对已知系统 DLL 名只按
   `<name>.dll` 查找，import lib 名是 `lib<name>.a`；故 wincc 把
-  `-lmsvcrt` / `-lsynchronization` 改写为显式形式。
+  `-lmsvcrt` / `-lsynchronization` 改写为显式形式，
+  `-lpthread` 映射到 `libwinpthread.a`（capstone-sys 的真实链接需求）。
 - **`x86_64-w64-mingw32-dlltool` 同名符号链接**：cc-rs 硬编码该命令名
   且无视 `DLLTOOL` 环境变量，只能以同名文件出现在 PATH 上。
