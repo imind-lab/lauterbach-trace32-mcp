@@ -207,7 +207,9 @@ impl Error {
     /// operation that received them; this table mirrors the externally
     /// observable category mapping of the frozen baseline.
     fn from_function_status(family: ApiFamily, status: u8, detail: Option<String>) -> Error {
-        let text = detail.unwrap_or_else(|| {
+        // `detail` is cloned here so the FN2 register arm below can still
+        // consume the original for its core-range default.
+        let text = detail.clone().unwrap_or_else(|| {
             format!(
                 "TRACE32 function-specific error FN{} (status {status})",
                 status - 89
@@ -220,6 +222,15 @@ impl Error {
             (ApiFamily::MemoryRead, 90) => Error::MemoryRead(text),
             (ApiFamily::MemoryWrite, 90) => Error::MemoryWrite(text),
             (ApiFamily::Register, 90) => Error::RegisterParameter(text),
+            // Official t32.h: FN2 on a register object is *_REGOBJ_MAXCORE
+            // (0x1031 read / 0x1041 write) — the requested core id exceeds
+            // the number of cores on the target. Live-verified on a
+            // dual-core Cortex-A53 (R.2023.02): every register width
+            // answers status 91 for a core id that does not exist, and the
+            // generic "halt/check register name" advice was misleading.
+            (ApiFamily::Register, 91) => Error::RegisterParameter(
+                detail.unwrap_or_else(|| REGISTER_CORE_RANGE_MESSAGE.to_owned()),
+            ),
             (ApiFamily::Register, 92) => Error::RegisterNotFound(text),
             (ApiFamily::Register, _) => Error::Register(text),
             (ApiFamily::BreakpointWrite, 92) => Error::BreakpointAddress(text),
@@ -235,6 +246,12 @@ impl Error {
         }
     }
 }
+
+/// Default detail for register FN2 (status 91): the official
+/// `T32_ERR_READREGOBJ_MAXCORE`/`T32_ERR_WRITEREGOBJ_MAXCORE` meaning,
+/// surfaced so the suggestion can point at the core range instead of
+/// hinting at a halt.
+const REGISTER_CORE_RANGE_MESSAGE: &str = "the requested core id exceeds the number of cores on this target (T32_ERR_READREGOBJ_MAXCORE/WRITEREGOBJ_MAXCORE, FN2 status 91)";
 
 /// Error body attached to a failed tool call.
 #[derive(Debug, Clone, Serialize)]

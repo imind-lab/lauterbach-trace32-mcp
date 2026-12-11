@@ -60,6 +60,16 @@ pub const RUN_UNTIL_BREAK_FAILED_NOTE: &str = "run_until timed out and the follo
 /// Delay between `run_until` target-state polls.
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
 
+/// Maximum `Break` attempts for the halt paths.
+///
+/// A single rejected `Break` (transient debugger busy-ness, degraded board)
+/// must not leave the target running; the halt is retried with a bound.
+/// Shared by the `run_until` timeout branch and the `break_` tool (bug #11).
+pub(crate) const BREAK_ATTEMPTS: usize = 3;
+
+/// Pause between `Break` attempts.
+pub(crate) const BREAK_RETRY_DELAY: Duration = Duration::from_millis(100);
+
 /// Default number of frames returned by `backtrace`.
 const BACKTRACE_DEPTH: usize = 20;
 
@@ -622,7 +632,9 @@ pub fn disassemble(context: ToolContext, arguments: Value) -> ToolFuture {
 /// target-running rejection is handled by sending `Break` and retrying
 /// `Go.direct`; any other rejection falls back to `Go`, and a second failure
 /// propagates. Polling observes the raw halted state `2`; a timeout is not an
-/// error and always attempts a follow-up `Break`.
+/// error and always attempts a follow-up `Break`, retried up to
+/// [`BREAK_ATTEMPTS`] times with [`BREAK_RETRY_DELAY`] between attempts so a
+/// transiently rejected halt does not leave the target running.
 pub fn run_until(context: ToolContext, arguments: Value) -> ToolFuture {
     Box::pin(async move {
         let mut slot = context.client.lock().await;
@@ -658,21 +670,31 @@ pub fn run_until(context: ToolContext, arguments: Value) -> ToolFuture {
         output.insert("reached".to_owned(), Value::Bool(false));
         output.insert("status".to_owned(), Value::String("timeout".to_owned()));
         output.insert("target".to_owned(), Value::String(target));
-        match client.execute("Break").await {
-            Ok(_) => {
-                let location = read_location(client).await;
-                location.insert_into(&mut output);
-                output.insert(
-                    "note".to_owned(),
-                    Value::String(RUN_UNTIL_TIMEOUT_NOTE.to_owned()),
-                );
+        // Bounded retry: a transiently rejected Break must not leave the
+        // target running (live-observed failure mode: one rejection and the
+        // tool gave up).
+        let mut halted = false;
+        for attempt in 0..BREAK_ATTEMPTS {
+            if attempt > 0 {
+                tokio::time::sleep(BREAK_RETRY_DELAY).await;
             }
-            Err(_) => {
-                output.insert(
-                    "note".to_owned(),
-                    Value::String(RUN_UNTIL_BREAK_FAILED_NOTE.to_owned()),
-                );
+            if client.execute("Break").await.is_ok() {
+                halted = true;
+                break;
             }
+        }
+        if halted {
+            let location = read_location(client).await;
+            location.insert_into(&mut output);
+            output.insert(
+                "note".to_owned(),
+                Value::String(RUN_UNTIL_TIMEOUT_NOTE.to_owned()),
+            );
+        } else {
+            output.insert(
+                "note".to_owned(),
+                Value::String(RUN_UNTIL_BREAK_FAILED_NOTE.to_owned()),
+            );
         }
         Ok(ToolOutput::Json(Value::Object(output)))
     })

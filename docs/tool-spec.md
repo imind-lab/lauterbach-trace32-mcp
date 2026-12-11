@@ -115,6 +115,8 @@
 8. 含 `target running` 或 `err_std_running` → 先 `break_` 的建议。
 9. 含 `no breakpoint exists` → 断点不存在的建议。
 10. 含 `still listed` 且含 `breakpoint` → 删除未生效的建议。
+11. 含 `halt was rejected` → 停机请求被拒建议（`break_` 专属包装消息；**先于**第 8
+    条检查——`break_` 失败时绝不能建议"先调 break_"）。
 
 所有建议原文见 §稳定文本。
 
@@ -298,10 +300,18 @@ Go.Return was rejected by TRACE32 (no/too many return points in this function); 
 
 其中 `{real}`=`X29`，`{human}`=`frame pointer`，`{name}` 为用户请求名。
 
-`read_register` 的 SPR 回退：
+`read_register` 的 SPR 回退（未显式指定 `core` / 显式指定 `core` 两个变体）：
 
 ```text
-AArch64 system registers are not in the T32 register window (CPU/FPU/VPU only); read via the SPR access class: {expression} (SPR address = MRS encoding op0<<16|op1<<12|CRn<<8|CRm<<4|op2). The SPR read follows PowerView's current core focus; `core` is echoed only.
+AArch64 system registers are not in the T32 register window (CPU/FPU/VPU only); read via the SPR access class: {expression} (SPR address = MRS encoding op0<<16|op1<<12|CRn<<8|CRm<<4|op2). The SPR read follows PowerView's current core focus; pass `core` to read a specific core.
+AArch64 system registers are not in the T32 register window (CPU/FPU/VPU only); read via the SPR access class: {expression} (SPR address = MRS encoding op0<<16|op1<<12|CRn<<8|CRm<<4|op2). The SPR read follows PowerView's core focus, so the explicit `core` is honored by temporarily switching the focus and restoring it afterwards.
+```
+
+`write_register` 的 SPR 回退（两个变体，措辞同上）：
+
+```text
+AArch64 system registers are not in the T32 register window (CPU/FPU/VPU only); written via the SPR access class: {expression} (SPR address = MRS encoding op0<<16|op1<<12|CRn<<8|CRm<<4|op2). The SPR write follows PowerView's current core focus; pass `core` to write a specific core.
+AArch64 system registers are not in the T32 register window (CPU/FPU/VPU only); written via the SPR access class: {expression} (SPR address = MRS encoding op0<<16|op1<<12|CRn<<8|CRm<<4|op2). The SPR write follows PowerView's core focus, so the explicit `core` is honored by temporarily switching the focus and restoring it afterwards.
 ```
 
 `read_register` 的 CurrentEL 不可读消息：
@@ -430,6 +440,7 @@ TRACE32 memory write failed: {detail}
 TRACE32 register access failed: {detail}
 Register not found: {detail}
 Register parameter error: {detail}
+Register parameter error: the requested core id exceeds the number of cores on this target (T32_ERR_READREGOBJ_MAXCORE/WRITEREGOBJ_MAXCORE, FN2 status 91)
 TRACE32 breakpoint operation failed: {detail}
 Breakpoint address error: {detail}
 TRACE32 symbol query failed: {detail}
@@ -473,7 +484,13 @@ Check the tool's input schema and retry.
 The target is in reset (T32_ERR_STD_RESET, code 4) — the debug connection to the core is not usable. Check get_state; bring the system up with run_command("SYStem.Up") or your board bring-up script and retry.
 ```
 
-（官方 `t32.h`：4 = `T32_ERR_STD_RESET`，123 才是 `T32_ERR_STD_LOCKED`。真机验证：R.2023.02 上系统 down 时寄存器对象读取即回状态 4、无 detail，只有代码可驱动建议；其余 API 代码保持上面的通用默认。）
+`Error::Api` 代码特例（`code: 16`）：
+
+```text
+The target answered with a bus error (T32_ERR_STD_BUSERROR, code 16): the address is likely unmapped, protected, or outside the memory this target maps. The connection is fine — do not reconnect. Read a small range inside a mapped region first (check the ELF or board map for valid ranges) and keep reads and searches within it.
+```
+
+（官方 `t32.h`：4 = `T32_ERR_STD_RESET`，123 才是 `T32_ERR_STD_LOCKED`；16 = `T32_ERR_STD_BUSERROR`。真机验证：R.2023.02 上系统 down 时寄存器对象读取即回状态 4、无 detail；对目标未映射的地址（如超出映射窗口）读内存/搜索内存回状态 16、无 detail，此时连接本身健康——两种情况都只有代码可驱动建议，其余 API 代码保持上面的通用默认。）
 
 消息模式覆盖建议：
 
@@ -498,6 +515,10 @@ TRACE32's register window only exposes CPU/FPU/VPU registers. On AArch64 targets
 ```
 
 ```text
+The 'core' argument is out of range: core ids run from 0 to the number of cores minus 1 (a dual-core target exposes cores 0 and 1). Check the target's core count in your board configuration; evaluate_function("CORE()") returns the core currently in focus.
+```
+
+```text
 TRACE32 does not recognize this command name — this is not a syntax/parameter error. Check the exact command spelling with the search_trace32_docs tool (or the TRACE32 documentation); the command may not exist in this T32 version. Window commands such as List.Asm / Data.View only refresh PowerView and do not return data.
 ```
 
@@ -507,6 +528,16 @@ The target rejected this memory access (unmapped/read-only/protected region or w
 
 ```text
 The target is already running. Call 'break_' first (run_until now stops a running target automatically).
+```
+
+break_ 停机失败专属 message 前缀与建议（bug #11；前缀用于建议模式 11 的匹配）：
+
+```text
+halt was rejected while the target is running: {原始错误文本}
+```
+
+```text
+The Break command was rejected even though the target reports running — the core is likely not responding to the debug halt request (observed live after a session left the target running on a degraded debug link). Retry break_ after a few seconds and check get_state; if halts keep failing, power-cycle the board or re-run your bring-up script (SYStem.Up) — the debug connection itself is fine and does not need reconnecting.
 ```
 
 ```text
@@ -794,11 +825,19 @@ op0<<16 | op1<<12 | CRn<<8 | CRm<<4 | op2
 - T32 拒绝（族推断 Command）：按 §错误类别与映射（FN1 → `CommandError` 等）
 - 传输失败 → `ApiConnectionError` / `TimeoutError`
 
+**停机有界重试**（bug #11，与 `run_until` 超时分支同参）：`Break` 被"target
+running"类拒绝（瞬态拒绝，bug #8 真机观测）时**有界重试**——最多 3 次、间隔
+100 ms，任一次成功即停止；其他错误（含超时/传输错误）**立即**失败，不重试。
+
+**停机失败专属信封**：重试耗尽且错误仍属"target running"类时，不透传原始
+错误（其建议"先调 break_"与停机动作自相矛盾），改为：
+
+- `CommandError`，message = `halt was rejected while the target is running: {原始错误文本}`（真机场景：上一会话遗留 running + 退化调试链路下，T32 每次约
+  3 s 拒绝停机，直至断电重启才恢复）
+- suggestion = §稳定文本的停机请求被拒建议（重试/查 get_state/断电重启/
+  重新 SYStem.Up，勿重连——连接本身健康）
+
 **副作用**：目标停止执行。上下文读取失败不影响成功返回。
-
-**依赖**：活动连接；符号加载仅影响 `function`/`source_*` 是否有值。
-
-**降级**：PC/符号子查询失败时对应字段为 `null`，工具仍成功。
 
 ### `step`
 
@@ -1290,7 +1329,7 @@ AArch64 SPR 回退：
 | 参数 | 类型 | 必填 | 默认 | 允许值 / 说明 |
 |---|---|---|---|---|
 | `name` | string | 是 | — | 寄存器名，如 `PC`、`SP`、`R0` |
-| `core` | integer | 否 | — | 目标核号；`0..=32767`，负值视为未指定，超出报 `ValueError` |
+| `core` | integer | 否 | — | 目标核号；`0..=32767`，负值视为未指定，超出报 `ValueError`。核号超出目标实际核数（如双核目标传 2）时 T32 回 **FN2/status 91**（官方 `T32_ERR_READREGOBJ_MAXCORE`，0x1031），映射为 `RegisterError` 并附核范围建议 |
 
 **成功结果**
 
@@ -1313,8 +1352,10 @@ AArch64 SPR 回退：
 SPR 回退：
 
 ```json
-{"core":0,"name":"ESR_EL1","note":"AArch64 system registers are not in the T32 register window (CPU/FPU/VPU only); read via the SPR access class: d.l(spr:0x30520) (SPR address = MRS encoding op0<<16|op1<<12|CRn<<8|CRm<<4|op2). The SPR read follows PowerView's current core focus; `core` is echoed only.","spr":"0x30520","unit":"SPR","value":0,"width":32}
+{"core":0,"name":"ESR_EL1","note":"AArch64 system registers are not in the T32 register window (CPU/FPU/VPU only); read via the SPR access class: d.l(spr:0x30520) (SPR address = MRS encoding op0<<16|op1<<12|CRn<<8|CRm<<4|op2). The SPR read follows PowerView's core focus, so the explicit `core` is honored by temporarily switching the focus and restoring it afterwards.","spr":"0x30520","unit":"SPR","value":0,"width":32}
 ```
+
+- 跨核语义（R.2023.02 真机验证修订）：SPR 访问类表达式（`d.l/d.q(spr:…)`）**跟随 PowerView 当前核焦点**，寄存器对象的 `CO` 标签对该通道无效（真机实测）；显式 `core` 现通过 `CORE()` 查询焦点 → `CORE <n>.` 切换 → 执行表达式 → 恢复原焦点实现。未显式指定 `core` 时行为不变（读焦点核）。焦点查询/切换失败时报 `RegisterError`（不静默读错核）。
 
 - 回退触发条件（R.2023.02 真机验证修订）：寄存器对象读取失败且错误为 `RegisterNotFound`（错误类别或消息小写含 `register not found`；真机上 T32 对未知寄存器名回 **状态 92 "function-specific error FN3"**，映射为该类别），随后经 **AArch64 探针**（寄存器对象 API 读 `X29` 成功——`X` 命名寄存器仅存在于 AArch64，且与回退重试同一条 API）确认目标为 AArch64；非 AArch64 目标直接返回原始错误，不发送 `Register(X29)`/`d.l(spr:…)` 等 AArch64-only 表达式。早先用 `Register(CurrentEL)` 求值或 `CPU()` 名单做探针：`CPU()` 名单漏主流核，而 `Register(CurrentEL)` 在真机 R.2023.02 Cortex-A53 上被求值通道拒绝（"unknown register name: CURRENTEL"），导致回退在真机上不可达——已废弃。
 - `CurrentEL` 走不可读分支，返回 `RegisterError`。
@@ -1323,7 +1364,7 @@ SPR 回退：
 
 - 未连接 → `RuntimeError`
 - `name` 缺失/类型不符、`core` 越界（> 32767）→ `ValueError`
-- 寄存器失败（族 Register）：状态 90/91/93 → `RegisterError`；92 → `RegisterError`（未找到），并可能进入 AArch64 回退
+- 寄存器失败（族 Register）：状态 90/93 → `RegisterError`；91 → `RegisterError`（FN2 核号超范围，见参数表与 §错误 `suggestion` 原文）；92 → `RegisterError`（未找到），并可能进入 AArch64 回退
 - 回退失败 → `RegisterError`（见 §稳定文本）
 - 传输失败 → `ApiConnectionError` / `TimeoutError`
 
@@ -1374,7 +1415,7 @@ JSON 数组，每项为 `read_register` 的寄存器对象（字段可省略）�
 |---|---|---|---|---|
 | `name` | string | 是 | — | 寄存器名 |
 | `value` | 无 JSON type 约束 | 是 | — | 整数（CPU/VPU）或浮点（FPU）；原样传给客户端 |
-| `core` | integer | 否 | — | 目标核号；`0..=32767`，负值视为未指定，超出报 `ValueError` |
+| `core` | integer | 否 | — | 目标核号；`0..=32767`，负值视为未指定，超出报 `ValueError`。核号超出目标实际核数时报 FN2/status 91（官方 `T32_ERR_WRITEREGOBJ_MAXCORE`，0x1041），映射同 `read_register` |
 
 **成功结果**
 
@@ -1394,7 +1435,7 @@ JSON 数组，每项为 `read_register` 的寄存器对象（字段可省略）�
 
 **依赖**：活动连接；目标 halted。
 
-**降级**：无。
+**降级**：寄存器未找到时尝试 `FP` 别名与已知 SPR（AArch64 回退，与 `read_register` 相同）；SPR 写在显式 `core` 下同样经焦点切换/恢复执行。
 
 ## 6. 断点
 
@@ -2062,7 +2103,9 @@ JSON 数组；每项：
 
 - `reached=true` 的条件：轮询 `get_state` 观测到状态码 2（halted）。
 - 零超时时不轮询，直接进入超时分支（即使目标已 halted）。
-- 超时分支总会尝试 `break_`；成功则附 PC/符号字段，失败则只附说明。
+- 超时分支总会尝试 `break_`，**有界重试**：最多 3 次、间隔 100 ms（单次
+  `Break` 被拒不应把目标留在 running）；任一次成功即 halt 并附 PC/符号
+  字段，全部失败才只附失败说明。
 
 **错误**
 

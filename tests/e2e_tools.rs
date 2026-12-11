@@ -1047,6 +1047,224 @@ async fn read_register_runs_aarch64_fallbacks_even_outside_the_cpu_name_list() {
 }
 
 #[tokio::test]
+async fn read_register_spr_fallback_switches_the_core_focus_and_restores_it() {
+    // Live-verified behavior driving this contract (bug #9): SPR access-class
+    // expressions (d.l/d.q(spr:...)) follow PowerView's *current* core focus —
+    // the register object's CO tag has no effect on that path. An explicit
+    // `core` must therefore query the focus (CORE()), switch (CORE n.),
+    // evaluate, and restore the focus (CORE m.), in that order.
+    let log = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let seen = Arc::clone(&log);
+    let (client, server, _connected) = setup(move |request| {
+        if request.command == 0x72 {
+            seen.lock().unwrap().push(request.text.clone());
+        }
+        match (request.command, request.option) {
+            (0x74, 0x25) if request.register_name == "X29" => {
+                (0, register_object_payload(b"X3", &[0, 0, 0, 0]))
+            }
+            (0x74, 0x25) => (92, b"register not found\0".to_vec()),
+            (0x72, 0x05) if request.text == "CORE()" => (0, function_payload(0x0008, "0.")),
+            (0x72, 0x04) if request.text == "CORE 1." => (0, Vec::new()),
+            (0x72, 0x04) if request.text == "CORE 0." => (0, Vec::new()),
+            (0x72, 0x05) if request.text == "d.l(spr:0x30100)" => {
+                (0, function_payload(0x0008, "1395"))
+            }
+            _ => (90, b"unexpected request".to_vec()),
+        }
+    })
+    .await;
+
+    let value = call(
+        &client,
+        "read_register",
+        json!({"name": "SCTLR_EL1", "core": 1}),
+    )
+    .await;
+    assert_eq!(value["value"], json!(1395), "SPR result: {value}");
+    assert_eq!(value["spr"], json!("0x30100"));
+    assert_eq!(value["core"], json!(1));
+    assert_eq!(value["unit"], json!("SPR"));
+    assert!(
+        value["note"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("temporarily switching the focus"),
+        "note must describe the focus switch: {value}"
+    );
+
+    let texts = log.lock().unwrap().clone();
+    let core_traffic: Vec<&String> = texts.iter().filter(|t| t.starts_with("CORE")).collect();
+    assert_eq!(
+        core_traffic,
+        vec!["CORE()", "CORE 1.", "CORE 0."],
+        "focus must be queried, switched, and restored in order: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "d.l(spr:0x30100)"),
+        "the SPR read must run between the switch and the restore: {texts:?}"
+    );
+
+    client.cancel().await.expect("cancel client");
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn read_register_spr_fallback_without_core_never_touches_the_focus() {
+    // Without an explicit core the SPR read follows the focus as before:
+    // no CORE()/CORE n. request may appear on the wire.
+    let (client, server, _connected) =
+        setup(move |request| match (request.command, request.option) {
+            (0x74, 0x25) if request.register_name == "X29" => {
+                (0, register_object_payload(b"X3", &[0, 0, 0, 0]))
+            }
+            (0x74, 0x25) => (92, b"register not found\0".to_vec()),
+            (0x72, 0x05) if request.text == "d.l(spr:0x30100)" => {
+                (0, function_payload(0x0008, "1395"))
+            }
+            _ => (90, b"unexpected request".to_vec()),
+        })
+        .await;
+
+    let value = call(&client, "read_register", json!({"name": "SCTLR_EL1"})).await;
+    assert_eq!(value["value"], json!(1395), "SPR result: {value}");
+    assert!(
+        value["note"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("pass `core` to read a specific core"),
+        "note must invite the caller to pass core: {value}"
+    );
+
+    client.cancel().await.expect("cancel client");
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn read_register_spr_fallback_restores_the_focus_even_when_the_read_fails() {
+    // The focus must return to the original core even when the SPR read
+    // fails; the read error still surfaces to the caller.
+    let log = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let seen = Arc::clone(&log);
+    let (client, server, _connected) = setup(move |request| {
+        if request.command == 0x72 {
+            seen.lock().unwrap().push(request.text.clone());
+        }
+        match (request.command, request.option) {
+            (0x74, 0x25) if request.register_name == "X29" => {
+                (0, register_object_payload(b"X3", &[0, 0, 0, 0]))
+            }
+            (0x74, 0x25) => (92, b"register not found\0".to_vec()),
+            (0x72, 0x05) if request.text == "CORE()" => (0, function_payload(0x0008, "0.")),
+            (0x72, 0x04) if request.text == "CORE 1." => (0, Vec::new()),
+            (0x72, 0x04) if request.text == "CORE 0." => (0, Vec::new()),
+            (0x72, 0x05) if request.text == "d.l(spr:0x30100)" => {
+                (90, function_payload(0, "bus error at address SPR:0x30100"))
+            }
+            _ => (90, b"unexpected request".to_vec()),
+        }
+    })
+    .await;
+
+    let value = call_err(
+        &client,
+        "read_register",
+        json!({"name": "SCTLR_EL1", "core": 1}),
+    )
+    .await;
+    assert_eq!(value["error"], json!("RegisterError"), "error: {value}");
+    assert!(
+        value["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("SPR fallback"),
+        "the SPR failure must surface: {value}"
+    );
+    let texts = log.lock().unwrap().clone();
+    assert!(
+        texts.iter().any(|t| t == "CORE 0."),
+        "the focus must be restored after the failure: {texts:?}"
+    );
+
+    client.cancel().await.expect("cancel client");
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn write_register_spr_fallback_switches_the_core_focus_and_restores_it() {
+    // The SPR write follows the same focus discipline as the read.
+    let log = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let seen = Arc::clone(&log);
+    let (client, server, _connected) = setup(move |request| {
+        if request.command == 0x72 {
+            seen.lock().unwrap().push(request.text.clone());
+        }
+        match (request.command, request.option) {
+            (0x74, 0x25) if request.register_name == "X29" => {
+                (0, register_object_payload(b"X3", &[0, 0, 0, 0]))
+            }
+            (0x74, 0x25) => (92, b"register not found\0".to_vec()),
+            (0x72, 0x05) if request.text == "CORE()" => (0, function_payload(0x0008, "0.")),
+            (0x72, 0x04) if request.text == "CORE 1." => (0, Vec::new()),
+            (0x72, 0x04) if request.text == "CORE 0." => (0, Vec::new()),
+            (0x72, 0x04) if request.text == "d.l(spr:0x30520):0x2A" => (0, Vec::new()),
+            _ => (90, b"unexpected request".to_vec()),
+        }
+    })
+    .await;
+
+    let value = call(
+        &client,
+        "write_register",
+        json!({"name": "ESR_EL1", "value": 42, "core": 1}),
+    )
+    .await;
+    assert_eq!(value["value"], json!(42), "SPR write result: {value}");
+    assert_eq!(value["spr"], json!("0x30520"));
+    assert_eq!(value["core"], json!(1));
+    let texts = log.lock().unwrap().clone();
+    let core_traffic: Vec<&String> = texts.iter().filter(|t| t.starts_with("CORE")).collect();
+    assert_eq!(
+        core_traffic,
+        vec!["CORE()", "CORE 1.", "CORE 0."],
+        "focus must be queried, switched, and restored: {texts:?}"
+    );
+
+    client.cancel().await.expect("cancel client");
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn read_register_out_of_range_core_reports_the_core_range() {
+    // Live-verified on a dual-core Cortex-A53 (bug #9): a core id that does
+    // not exist makes every register width answer FN2/status 91 (official
+    // T32_ERR_READREGOBJ_MAXCORE). The error must explain the core range
+    // instead of hinting at a halt.
+    let (client, server, _connected) =
+        setup(move |request| match (request.command, request.option) {
+            (0x74, 0x25) => (91, b"\0".to_vec()),
+            _ => (90, b"unexpected request".to_vec()),
+        })
+        .await;
+
+    let value = call_err(&client, "read_register", json!({"name": "PC", "core": 2})).await;
+    assert_eq!(value["error"], json!("RegisterError"), "error: {value}");
+    let message = value["message"].as_str().unwrap_or_default();
+    assert!(
+        message.contains("exceeds the number of cores"),
+        "message must name the core-range cause: {value}"
+    );
+    let suggestion = value["suggestion"].as_str().unwrap_or_default();
+    assert!(
+        suggestion.contains("core") && !suggestion.contains("break_"),
+        "suggestion must point at the core range, not a halt: {value}"
+    );
+
+    client.cancel().await.expect("cancel client");
+    server.await.unwrap();
+}
+
+#[tokio::test]
 async fn write_register_runs_aarch64_fallbacks() {
     // `write_register` mirrors `read_register`: a window read that fails
     // with "register not found" retries the write through the AArch64
@@ -1495,6 +1713,131 @@ async fn break_reports_halt_location() {
 
     let value = call(&client, "break_", json!({})).await;
     assert_eq!(value, expected_halt_location("break", "halted"));
+
+    client.cancel().await.expect("cancel client");
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn break_retries_a_transiently_rejected_halt() {
+    // Bug #8 live-observed failure mode (now applying to plain break_): T32
+    // can reject a Break with a "target running" FN1 error once and accept
+    // the next attempt. break_ must retry with a bound instead of surfacing
+    // the first rejection.
+    let attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let seen = Arc::clone(&attempts);
+    let (client, server, _connected) = setup(move |request| {
+        if let Some(response) = location_responses(request) {
+            return response;
+        }
+        match (request.command, request.option) {
+            (0x72, 0x04) if request.text == "Break" => {
+                let count = seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                if count < 2 {
+                    (90, function_payload(0, "target running"))
+                } else {
+                    (0, Vec::new())
+                }
+            }
+            _ => (90, b"unexpected request".to_vec()),
+        }
+    })
+    .await;
+
+    let value = call(&client, "break_", json!({})).await;
+    assert_eq!(
+        value,
+        expected_halt_location("break", "halted"),
+        "the third attempt must halt and report the location: {value}"
+    );
+    assert_eq!(
+        attempts.load(std::sync::atomic::Ordering::SeqCst),
+        3,
+        "exactly three Break requests (two rejections + one success)"
+    );
+
+    client.cancel().await.expect("cancel client");
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn break_reports_a_halt_specific_envelope_when_the_rejection_persists() {
+    // Bug #11: in a wedged running state (a previous session left the target
+    // running on a degraded debug link), T32 rejects every Break with a
+    // "target running" error. The generic suggestion for that text ("Call
+    // 'break_' first") contradicts the failing action, so the final error
+    // must be rewritten into the halt-specific envelope.
+    let attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let seen = Arc::clone(&attempts);
+    let (client, server, _connected) =
+        setup(move |request| match (request.command, request.option) {
+            (0x72, 0x04) if request.text == "Break" => {
+                seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                (90, function_payload(0, "target running"))
+            }
+            _ => (90, b"unexpected request".to_vec()),
+        })
+        .await;
+
+    let value = call_err(&client, "break_", json!({})).await;
+    assert_eq!(value["error"], json!("CommandError"), "error: {value}");
+    let message = value["message"].as_str().expect("message string");
+    assert!(
+        message.starts_with("halt was rejected while the target is running:"),
+        "message must use the halt-specific prefix: {message}"
+    );
+    assert!(
+        message.contains("target running"),
+        "message must keep the T32 detail: {message}"
+    );
+    let suggestion = value["suggestion"].as_str().expect("suggestion string");
+    assert!(
+        suggestion.contains("power-cycle") && suggestion.contains("SYStem.Up"),
+        "suggestion must point at recovery, not reconnecting: {suggestion}"
+    );
+    assert!(
+        !suggestion.contains("break_' first"),
+        "a failing halt must not recommend calling break_: {suggestion}"
+    );
+    assert_eq!(
+        attempts.load(std::sync::atomic::Ordering::SeqCst),
+        3,
+        "the bounded retry must run all three attempts"
+    );
+
+    client.cancel().await.expect("cancel client");
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn break_does_not_retry_other_errors() {
+    // Only the "target running" rejection class is retried; anything else
+    // (including transport-shaped failures) must surface immediately without
+    // burning the retry budget.
+    let attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let seen = Arc::clone(&attempts);
+    let (client, server, _connected) =
+        setup(move |request| match (request.command, request.option) {
+            (0x72, 0x04) if request.text == "Break" => {
+                seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                (90, function_payload(0, "some other failure"))
+            }
+            _ => (90, b"unexpected request".to_vec()),
+        })
+        .await;
+
+    let value = call_err(&client, "break_", json!({})).await;
+    assert_eq!(value["error"], json!("CommandError"), "error: {value}");
+    let message = value["message"].as_str().expect("message string");
+    assert!(
+        message.contains("some other failure") && !message.contains("halt was rejected"),
+        "the original error must surface unchanged: {message}"
+    );
+    assert_eq!(
+        attempts.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "non-rejection errors must not be retried"
+    );
 
     client.cancel().await.expect("cancel client");
     server.await.unwrap();

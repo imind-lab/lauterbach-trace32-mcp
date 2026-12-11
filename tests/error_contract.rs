@@ -632,6 +632,67 @@ fn api_error_4_suggestion_explains_the_reset() {
 }
 
 #[test]
+fn api_error_16_suggestion_explains_the_bus_error() {
+    // Live-verified on R.2023.02: reading an address the target does not map
+    // (beyond the mapped window) answers with status 16 and an empty detail
+    // while the connection itself is healthy. Official t32.h:
+    // 16 = T32_ERR_STD_BUSERROR. The stale-connection default advice was
+    // actively misleading in that situation (bug #10).
+    let hint = suggestion(&Error::Api {
+        code: 16,
+        detail: None,
+    })
+    .to_ascii_lowercase();
+    assert!(
+        hint.contains("bus error") && hint.contains("unmapped"),
+        "hint should explain the bus error and unmapped regions: {hint}"
+    );
+    assert!(
+        !hint.contains("ping") && !hint.contains("stale"),
+        "hint must not claim a stale connection: {hint}"
+    );
+}
+
+#[test]
+fn register_fn2_maps_to_a_core_range_parameter_error() {
+    // Official t32.h: FN2 on the register object is *_REGOBJ_MAXCORE
+    // (0x1031 read / 0x1041 write) — the requested core id exceeds the
+    // number of cores. Live-verified on a dual-core Cortex-A53: asking for
+    // core 2 makes every register width answer status 91 (bug #9).
+    let err = Error::from_status(ApiFamily::Register, 91, None);
+    assert_eq!(category(&err), "RegisterError");
+    match &err {
+        Error::RegisterParameter(text) => {
+            assert!(
+                text.contains("exceeds the number of cores"),
+                "default detail must name the core-range cause: {text}"
+            );
+            assert!(
+                text.contains("FN2"),
+                "default detail must keep the FN2 marker: {text}"
+            );
+        }
+        other => panic!("expected RegisterParameter, got {other:?}"),
+    }
+    // The suggestion points at the core range instead of hinting at a halt.
+    let hint = suggestion(&err).to_ascii_lowercase();
+    assert!(
+        hint.contains("core") && hint.contains("0"),
+        "hint should explain the core id range: {hint}"
+    );
+    assert!(
+        !hint.contains("break_"),
+        "hint must not suggest halting for an out-of-range core: {hint}"
+    );
+    // A wire-provided detail still wins over the default text.
+    let detailed = Error::from_status(ApiFamily::Register, 91, Some("wire detail".into()));
+    match detailed {
+        Error::RegisterParameter(text) => assert_eq!(text, "wire detail"),
+        other => panic!("expected RegisterParameter, got {other:?}"),
+    }
+}
+
+#[test]
 fn missing_breakpoint_suggestion_points_at_listing() {
     let hint = suggestion_for("no breakpoint exists at 0x1000").to_ascii_lowercase();
     assert!(hint.contains("list_breakpoints"), "hint: {hint}");
@@ -704,5 +765,27 @@ fn mmu_translation_failure_is_an_api_error() {
     assert!(
         suggestion(&err).contains("ping"),
         "suggestion should point at a liveness check"
+    );
+}
+
+#[test]
+fn halt_rejection_suggestion_does_not_recommend_break_() {
+    // Bug #11: a break_ whose Break command was rejected with "target
+    // running" is rewritten into the halt-specific message; its suggestion
+    // must describe recovery, never "call break_ first" (the failing action).
+    let suggestion = suggestion_for(
+        "halt was rejected while the target is running: target running (T32_ERR_STD_RUNNING)",
+    );
+    assert!(
+        suggestion.contains("power-cycle") && suggestion.contains("SYStem.Up"),
+        "suggestion must point at board recovery: {suggestion}"
+    );
+    assert!(
+        !suggestion.contains("break_' first"),
+        "a failing halt must not recommend calling break_: {suggestion}"
+    );
+    assert!(
+        !suggestion.contains("ping"),
+        "the connection is healthy in this failure mode; no reconnect hint: {suggestion}"
     );
 }

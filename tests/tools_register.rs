@@ -65,13 +65,66 @@ fn spr_read_expressions_choose_l_or_q_and_pad_to_five_uppercase_digits() {
 
 #[test]
 fn spr_note_embeds_the_expression_verbatim() {
+    // Without an explicit core the read follows the focus and the note
+    // invites the caller to pass `core`.
     assert_eq!(
-        spr_note("d.l(spr:0x30520)"),
+        spr_note("d.l(spr:0x30520)", None),
         "AArch64 system registers are not in the T32 register window (CPU/FPU/VPU only); \
          read via the SPR access class: d.l(spr:0x30520) (SPR address = MRS encoding \
          op0<<16|op1<<12|CRn<<8|CRm<<4|op2). The SPR read follows PowerView's current core \
-         focus; `core` is echoed only."
+         focus; pass `core` to read a specific core."
     );
+    // An explicit core is honored by a temporary focus switch, so the note
+    // must say so instead of claiming `core` is echoed only.
+    assert_eq!(
+        spr_note("d.l(spr:0x30520)", Some(1)),
+        "AArch64 system registers are not in the T32 register window (CPU/FPU/VPU only); \
+         read via the SPR access class: d.l(spr:0x30520) (SPR address = MRS encoding \
+         op0<<16|op1<<12|CRn<<8|CRm<<4|op2). The SPR read follows PowerView's core focus, \
+         so the explicit `core` is honored by temporarily switching the focus and \
+         restoring it afterwards."
+    );
+}
+
+#[test]
+fn spr_write_note_matches_the_read_note_variants() {
+    use lauterbach_trace32_mcp::tools::register::spr_write_note;
+    assert_eq!(
+        spr_write_note("d.l(spr:0x30520):0x2A", None),
+        "AArch64 system registers are not in the T32 register window (CPU/FPU/VPU only); \
+         written via the SPR access class: d.l(spr:0x30520):0x2A (SPR address = MRS \
+         encoding op0<<16|op1<<12|CRn<<8|CRm<<4|op2). The SPR write follows PowerView's \
+         current core focus; pass `core` to write a specific core."
+    );
+    assert_eq!(
+        spr_write_note("d.l(spr:0x30520):0x2A", Some(1)),
+        "AArch64 system registers are not in the T32 register window (CPU/FPU/VPU only); \
+         written via the SPR access class: d.l(spr:0x30520):0x2A (SPR address = MRS \
+         encoding op0<<16|op1<<12|CRn<<8|CRm<<4|op2). The SPR write follows PowerView's \
+         core focus, so the explicit `core` is honored by temporarily switching the focus \
+         and restoring it afterwards."
+    );
+}
+
+#[test]
+fn focus_values_decode_from_numbers_and_dotted_text() {
+    // The wire result of CORE() is a decimal with one trailing dot; the
+    // practice decoder turns "0." into the number 0, but the raw string
+    // spelling must decode as well.
+    use lauterbach_trace32_mcp::tools::register::focus_from_value;
+    assert_eq!(focus_from_value(&json!(0)), Some(0));
+    assert_eq!(focus_from_value(&json!(1)), Some(1));
+    assert_eq!(focus_from_value(&json!("0.")), Some(0));
+    assert_eq!(focus_from_value(&json!("12.")), Some(12));
+    // Cores above i16::MAX, non-numeric text, and other JSON types are not
+    // a usable focus and must not silently become 0.
+    assert_eq!(focus_from_value(&json!(40000)), None);
+    assert_eq!(focus_from_value(&json!("-1")), None);
+    assert_eq!(focus_from_value(&json!("current")), None);
+    assert_eq!(focus_from_value(&json!("")), None);
+    assert_eq!(focus_from_value(&json!(true)), None);
+    assert_eq!(focus_from_value(&json!(null)), None);
+    assert_eq!(focus_from_value(&json!({"core": 0})), None);
 }
 
 #[test]

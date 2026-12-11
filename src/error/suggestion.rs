@@ -70,6 +70,14 @@ pub fn from_message(message: &str) -> Option<&'static str> {
              names this core exposes.",
         );
     }
+    if lower.contains("exceeds the number of cores") {
+        return Some(
+            "The 'core' argument is out of range: core ids run from 0 to the number of cores \
+             minus 1 (a dual-core target exposes cores 0 and 1). Check the target's core count \
+             in your board configuration; evaluate_function(\"CORE()\") returns the core \
+             currently in focus.",
+        );
+    }
     if lower.contains("unknown command") {
         return Some(
             "TRACE32 does not recognize this command name — this is not a syntax/parameter \
@@ -92,6 +100,21 @@ pub fn from_message(message: &str) -> Option<&'static str> {
             "The target system is down (SYStem.Mode Down, get_state state 0). Bring it up with \
              run_command(\"SYStem.Up\") or your board bring-up script, then verify with get_state; \
              memory/register tools need the system up.",
+        );
+    }
+    // Bug #11: the break_ tool rewrites a persistent halt rejection into
+    // "halt was rejected while the target is running: …". This pattern must
+    // be checked BEFORE "target running" (which would advise "Call 'break_'
+    // first" — the very action that just failed) and before the generic
+    // Api/Desync default (the connection is healthy in this failure mode).
+    if lower.contains("halt was rejected") {
+        return Some(
+            "The Break command was rejected even though the target reports running — the core \
+             is likely not responding to the debug halt request (observed live after a session \
+             left the target running on a degraded debug link). Retry break_ after a few \
+             seconds and check get_state; if halts keep failing, power-cycle the board or \
+             re-run your bring-up script (SYStem.Up) — the debug connection itself is fine \
+             and does not need reconnecting.",
         );
     }
     if lower.contains("target running") || lower.contains("err_std_running") {
@@ -146,6 +169,18 @@ fn default_for(err: &Error) -> &'static str {
             "The target is in reset (T32_ERR_STD_RESET, code 4) — the debug connection \
              to the core is not usable. Check get_state; bring the system up with \
              run_command(\"SYStem.Up\") or your board bring-up script and retry."
+        }
+        Error::Api { code: 16, .. } => {
+            // Official t32.h: 16 = T32_ERR_STD_BUSERROR. Live-verified on
+            // R.2023.02: reading an address the target does not map (beyond
+            // the mapped window) answers with status 16 and an empty detail
+            // while the connection itself is healthy, so the
+            // stale-connection default advice was actively misleading.
+            "The target answered with a bus error (T32_ERR_STD_BUSERROR, code 16): the \
+             address is likely unmapped, protected, or outside the memory this target \
+             maps. The connection is fine — do not reconnect. Read a small range inside \
+             a mapped region first (check the ELF or board map for valid ranges) and \
+             keep reads and searches within it."
         }
         Error::Api { .. } | Error::Desync => {
             "Connection state may be stale. Try calling 'ping' or reconnecting."

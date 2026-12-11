@@ -983,8 +983,11 @@ async fn run_until_falls_back_to_go_for_other_start_failures() {
 
 #[tokio::test]
 async fn run_until_notes_a_failed_follow_up_break() {
+    let log = Arc::new(StdMutex::new(Vec::new()));
+    let server_log = Arc::clone(&log);
     let (listener, port) = bind_tcp().await;
-    let server = run_server(listener, |request| {
+    let server = run_server(listener, move |request| {
+        note_requests(&server_log, request.text.clone());
         if let Some(response) = location_responses(request) {
             return response;
         }
@@ -1020,6 +1023,85 @@ async fn run_until_notes_a_failed_follow_up_break() {
             "status": "timeout",
             "target": "main",
         })
+    );
+    // The follow-up Break is retried with a bound before giving up.
+    assert_eq!(
+        log.lock()
+            .unwrap()
+            .iter()
+            .filter(|text| text.as_str() == "Break")
+            .count(),
+        3,
+        "the timeout branch retries Break before reporting failure"
+    );
+
+    let mut client = disconnect(&context).await;
+    client.disconnect().await.unwrap();
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn run_until_retries_the_follow_up_break_until_it_halts() {
+    let log = Arc::new(StdMutex::new(Vec::new()));
+    let server_log = Arc::clone(&log);
+    let break_calls = Arc::new(AtomicUsize::new(0));
+    let server_break = Arc::clone(&break_calls);
+    let (listener, port) = bind_tcp().await;
+    let server = run_server(listener, move |request| {
+        note_requests(&server_log, request.text.clone());
+        if let Some(response) = location_responses(request) {
+            return response;
+        }
+        match (request.command, request.option) {
+            (0x72, _) => match request.text.as_str() {
+                "Go.direct main" => (0, Vec::new()),
+                // Fail the first two attempts (transient rejection, as
+                // observed with a busy/degraded debugger), succeed on the
+                // third.
+                "Break" => {
+                    if server_break.fetch_add(1, Ordering::SeqCst) < 2 {
+                        (90, function_payload(0, "cannot halt"))
+                    } else {
+                        (0, Vec::new())
+                    }
+                }
+                _ => (90, function_payload(0, "unexpected request")),
+            },
+            (0x74, 0x10) => (0, vec![2]),
+            _ => (90, b"unexpected request".to_vec()),
+        }
+    })
+    .await;
+
+    let context = ToolContext {
+        client: Arc::new(Mutex::new(Some(connect_client(port).await))),
+        config: Arc::new(test_config()),
+        pdf_program: None,
+    };
+    let output = call(
+        "run_until",
+        &context,
+        json!({"target": "main", "timeout": 0}),
+    )
+    .await
+    .expect("a transient Break rejection must not leave the target running");
+    assert_eq!(
+        json_output(output),
+        json!({
+            "function": "main",
+            "note": RUN_UNTIL_TIMEOUT_NOTE,
+            "pc": "0x5f180",
+            "reached": false,
+            "source_file": "main.c",
+            "source_line": 42,
+            "status": "timeout",
+            "target": "main",
+        })
+    );
+    assert_eq!(
+        break_calls.load(Ordering::SeqCst),
+        3,
+        "Break is attempted until it succeeds (bounded at 3)"
     );
 
     let mut client = disconnect(&context).await;

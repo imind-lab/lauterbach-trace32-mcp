@@ -46,7 +46,11 @@ scripts, and browse peripheral registers without leaving the conversation.
 whose text is `{error, message, suggestion}` JSON. Suggestions are derived from
 the typed error and, when the TRACE32 message matches a known pattern, from
 that message (for example `wrong parameter type`, `unknown command`, a bus
-error, or an AArch64 system-register lookup).
+error, or an AArch64 system-register lookup). API status codes with official
+semantics get dedicated advice: code 4 (`T32_ERR_STD_RESET`) points at system
+bring-up, code 16 (`T32_ERR_STD_BUSERROR`) explains that the address is likely
+unmapped while the connection itself is fine, and register FN2/status 91
+reports that the requested `core` exceeds the target's core count.
 
 **LLM-oriented instructions.** The server instructions explain target states,
 address access classes, when debug symbols are required, which composite tools
@@ -58,7 +62,8 @@ server stays up and the `connect` tool can open a session later.
 
 **Defensive behavior.** Breakpoint deletion is verified instead of trusting
 TRACE32's success reply, AArch64 system registers fall back to the SPR access
-class, `run_until` halts an already-running target first, and common TRACE32
+class (switching the core focus around the access when `core` is given),
+`run_until` halts an already-running target first, and common TRACE32
 failures produce actionable suggestions.
 
 ---
@@ -313,6 +318,14 @@ return point (no return points, too many return points, or not inside a
 function); the result then carries `"fallback": "go_up"` and an explanatory
 `note`.
 
+`break_` sends `Break` with a bounded retry (3 attempts, 100 ms apart) when
+TRACE32 rejects the halt with a "target running" error — a live-observed
+transient rejection. Other errors surface immediately. When the rejection
+persists (a wedged core, e.g. after a session left the target running on a
+degraded debug link), the error is rewritten into a halt-specific envelope
+whose suggestion points at recovery (retry, check `get_state`, power-cycle or
+re-run the bring-up script) instead of the contradictory "call break_ first".
+
 ---
 
 ### PRACTICE commands and scripts
@@ -425,6 +438,14 @@ On AArch64, a failed read triggers the fallbacks:
   exposes it.
 - Other unknown names keep the original `Register not found` error.
 
+Cross-core behavior (live-verified on a dual-core Cortex-A53): window
+registers honor `core` directly through the register object. SPR reads follow
+PowerView's core focus, so an explicit `core` temporarily switches the focus
+with `CORE <n>.` and restores the previous focus afterwards (verified with
+`MPIDR_EL1`, which reads `0x80000000` on core 0 and `0x80000001` on core 1).
+A `core` id beyond the target's core count (e.g. `2` on a dual-core target)
+fails with a core-range error naming the valid ids.
+
 #### `read_all_registers`
 
 Enumerate registers through `Register.LIST` and return an array of register
@@ -441,7 +462,10 @@ Write a register and return the resulting register object.
 | `value` | integer or number | Integer for CPU/VPU/SPR; number for FPU |
 | `core` | integer | Optional core number |
 
-Writes wider than 64 bits are rejected.
+Writes wider than 64 bits are rejected. `core` is honored for window registers
+and, for the SPR fallback, through the same temporary focus switch as
+`read_register`; a core id beyond the target's core count fails with a
+core-range error.
 
 ---
 
@@ -548,8 +572,10 @@ instead of failing the whole call.
 #### `get_context`
 
 Return `state`, `state_name`, `pc`, `function`, `source_file`, `source_line`,
-`sp`, `lr`, and `cpu`. The schema accepts `core`, but registers are read from
-TRACE32's current core focus.
+`sp`, `lr`, and `cpu`. Registers are always read from TRACE32's **current core
+focus**; a `core` argument has no effect here (use `evaluate_function` with
+`"CORE()"` to check which core is in focus, or `read_register` with `core` for
+a core-specific value).
 
 #### `get_source_location`
 
@@ -636,7 +662,8 @@ sends `Break` and retries once.
 A timeout is a normal result: it includes `reached: false`,
 `status: "timeout"`, the current PC/function/source location when the target
 could be halted, and a note about whether execution appears to have reached the
-target.
+target. The follow-up halt on timeout retries `Break` up to three times (100 ms
+apart), so a transiently rejected halt does not leave the target running.
 
 #### `snapshot`
 

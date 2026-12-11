@@ -862,7 +862,10 @@ UDP 的 RCL 层与 TCP 相同：
 - `type`：`T32_REGTYPE_R32=2`、`R64=3`、`R128=4`、`R256=5`、`R512=6`；`NONE=0`、`COMMON=1`。
 - `44 49`：官方 C API 序列化出的寄存器 ID tag 字节（源码注释写作 `"ID"`，但按小端写出的实际字节为 `44 49`，即 ASCII `"DI"`；注释与字节不一致，未验证，见第 7 节）。
 - `4e 4d`（`"NM"`）：u16 tag + u16 length + 名称；length 包含 NUL，并补齐到偶数。
-- `"CO"`（`43 4f`）：可选 u16 core。
+- `"CO"`（`43 4f`）：可选 u16 core。真机结论（R.2023.02，Cortex-A53 双核，2026-12-11）：
+  - 窗口寄存器读写（0x25/0x26）**尊重** `CO`——不带 ID 标签、`NM`+`CO` 的请求即可按核读写（`CO=1` 读 PC 返回 core1 的值）；若按官方 `streamRegisterParams` 全量带 `ID` 标签（无效 ID 哨兵 0xFFFFFFFF），反而返回垃圾值 0，故按名读**不要**携带 `ID` 标签。
+  - `CO` 超出目标核数（如双核传 2）时所有宽度一致回 **FN2/status 91**（`T32_ERR_READREGOBJ_MAXCORE`/`WRITEREGOBJ_MAXCORE`）。
+  - `CO` 对 **SPR 访问类表达式无效**：`d.l/d.q(spr:…)` 走 0x72/0x05 求值通道，始终跟随 PowerView 当前核焦点；跨核 SPR 访问须先 `CORE()` 查焦点、`CORE <n>.` 切换、事后恢复（`src/tools/register.rs` 的 `switch_core_focus`/`restore_core_focus`）。
 - `"XX"`（`58 58`）结束。
 
 值块（仅写对象或读对象响应时）：

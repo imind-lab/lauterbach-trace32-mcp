@@ -82,13 +82,28 @@ pub fn spr_read_expression(address: u32, bytes: usize) -> String {
     format!("d.{access}(spr:0x{address:05X})")
 }
 
-/// The frozen `read_register` SPR fallback note.
-pub fn spr_note(expression: &str) -> String {
+/// The frozen `read_register` SPR fallback note, with one variant per core
+/// argument.
+///
+/// Without `core` the SPR expression follows PowerView's current focus and
+/// the note invites the caller to pass `core`; an explicit `core` is honored
+/// by a temporary focus switch (see [`run_with_core_focus`]), which the note
+/// must state instead of the old "echoed only" wording.
+pub fn spr_note(expression: &str, core: Option<i16>) -> String {
+    let core_tail = match core {
+        None => {
+            "The SPR read follows PowerView's current core focus; pass `core` to read \
+                 a specific core."
+        }
+        Some(_) => {
+            "The SPR read follows PowerView's core focus, so the explicit `core` is \
+                    honored by temporarily switching the focus and restoring it afterwards."
+        }
+    };
     format!(
         "AArch64 system registers are not in the T32 register window (CPU/FPU/VPU only); \
          read via the SPR access class: {expression} (SPR address = MRS encoding \
-         op0<<16|op1<<12|CRn<<8|CRm<<4|op2). The SPR read follows PowerView's current core \
-         focus; `core` is echoed only."
+         op0<<16|op1<<12|CRn<<8|CRm<<4|op2). {core_tail}"
     )
 }
 
@@ -322,6 +337,93 @@ pub(crate) async fn target_is_aarch64(client: &mut RclClient) -> bool {
     client.read_register_on("X29", None).await.is_ok()
 }
 
+/// Decode the core focus reported by `CORE()`.
+///
+/// The wire result is a decimal with one trailing dot; the practice decoder
+/// turns `0.` into the number `0`, but a server handing back the raw text
+/// still decodes. Cores are non-negative and at most `i16::MAX`; anything
+/// else (other JSON types, non-numeric text) is not a usable focus and
+/// returns `None` rather than silently becoming core 0.
+pub fn focus_from_value(value: &Value) -> Option<i16> {
+    match value {
+        Value::Number(_) => value
+            .as_i64()
+            .and_then(|focus| i16::try_from(focus).ok())
+            .filter(|focus| *focus >= 0),
+        Value::String(text) => text
+            .trim()
+            .trim_end_matches('.')
+            .parse::<i16>()
+            .ok()
+            .filter(|focus| *focus >= 0),
+        _ => None,
+    }
+}
+
+/// Query PowerView's current core focus with `CORE()`.
+///
+/// Live-verified on R.2023.02 (A53 SMP): `CORE()` evaluates to the focus
+/// core as a decimal with one trailing dot (`0.`). A focus that cannot be
+/// queried or decoded makes a cross-core SPR access fail loudly instead of
+/// silently reading the focus core while labeling it with the requested
+/// core.
+async fn current_core_focus(client: &mut RclClient) -> Result<i16> {
+    let value = client.evaluate("CORE()").await.map_err(|error| {
+        Error::Register(format!(
+            "cross-core SPR access could not query the current core focus (CORE()): {error}"
+        ))
+    })?;
+    focus_from_value(&value).ok_or_else(|| {
+        Error::Register(format!(
+            "cross-core SPR access could not decode the core focus reported by CORE(): {value}"
+        ))
+    })
+}
+
+/// Switch PowerView's core focus to `core` for an SPR access.
+///
+/// Live-verified on R.2023.02 A53 SMP (bug #9): SPR access-class expressions
+/// (`d.l`/`d.q(spr:…)`) always follow the debugger's *current* core focus —
+/// the register object's `CO` tag has no effect on that path (unlike window
+/// register reads, which honor `CO`). An explicit `core` therefore queries
+/// the focus with `CORE()` and switches with `CORE <n>.`; the returned value
+/// is the previous focus, which the caller must pass to
+/// [`restore_core_focus`] after the access — including on its error paths.
+/// `None` means no switch happened (no explicit core, or the focus already
+/// matched) and nothing needs restoring.
+async fn switch_core_focus(client: &mut RclClient, core: Option<i16>) -> Result<Option<i16>> {
+    let Some(core) = core else {
+        return Ok(None);
+    };
+
+    let focus = current_core_focus(client).await?;
+    if focus == core {
+        return Ok(None);
+    }
+
+    client
+        .execute(&format!("CORE {core}."))
+        .await
+        .map_err(|error| {
+            Error::Register(format!(
+                "switching the core focus to core {core} for the SPR access failed: {error}"
+            ))
+        })?;
+    Ok(Some(focus))
+}
+
+/// Return PowerView's core focus to `previous` after an SPR access.
+///
+/// A failed restore stays failed and is dropped, matching the `Frame.Down`
+/// restore behavior in `backtrace`: the access result is more informative
+/// than the restore failure, and later tools observe the switched focus
+/// rather than a silently inconsistent session.
+async fn restore_core_focus(client: &mut RclClient, previous: Option<i16>) {
+    if let Some(focus) = previous {
+        let _ = client.execute(&format!("CORE {focus}.")).await;
+    }
+}
+
 /// Read one register through the ordinary path and the AArch64 fallbacks.
 ///
 /// `core` is the resolved wire selection; `echoed` is the raw argument echoed
@@ -371,14 +473,22 @@ async fn fallback_object(
 
     if let Some((address, bytes)) = spr_entry(name) {
         let expression = spr_read_expression(address, bytes);
-        return match client.evaluate(&expression).await {
+        // The SPR expression follows PowerView's core focus, not the `CO`
+        // tag, so an explicit core needs a temporary focus switch.
+        let previous = switch_core_focus(client, core).await?;
+        let result = client.evaluate(&expression).await;
+        restore_core_focus(client, previous).await;
+        return match result {
             Ok(value) => {
                 let mut object = Map::new();
                 if let Some(core) = echoed {
                     object.insert("core".to_owned(), Value::from(core));
                 }
                 object.insert("name".to_owned(), Value::String(name.to_owned()));
-                object.insert("note".to_owned(), Value::String(spr_note(&expression)));
+                object.insert(
+                    "note".to_owned(),
+                    Value::String(spr_note(&expression, core)),
+                );
                 object.insert("spr".to_owned(), Value::String(format!("0x{address:05X}")));
                 object.insert(
                     "unit".to_owned(),
@@ -597,13 +707,23 @@ pub fn write_register(context: ToolContext, arguments: Value) -> ToolFuture {
     })
 }
 
-/// The frozen `write_register` SPR fallback note.
-pub fn spr_write_note(expression: &str) -> String {
+/// The frozen `write_register` SPR fallback note, with one variant per core
+/// argument (mirroring [`spr_note`]).
+pub fn spr_write_note(expression: &str, core: Option<i16>) -> String {
+    let core_tail = match core {
+        None => {
+            "The SPR write follows PowerView's current core focus; pass `core` to write \
+                 a specific core."
+        }
+        Some(_) => {
+            "The SPR write follows PowerView's core focus, so the explicit `core` is \
+                    honored by temporarily switching the focus and restoring it afterwards."
+        }
+    };
     format!(
         "AArch64 system registers are not in the T32 register window (CPU/FPU/VPU only); \
          written via the SPR access class: {expression} (SPR address = MRS encoding \
-         op0<<16|op1<<12|CRn<<8|CRm<<4|op2). The SPR write follows PowerView's current core \
-         focus; `core` is echoed only."
+         op0<<16|op1<<12|CRn<<8|CRm<<4|op2). {core_tail}"
     )
 }
 
@@ -653,14 +773,16 @@ async fn write_fallback_object(
         };
         let (encoded, written) = encode_register_value(RegisterUnit::Spr, width, value)?;
         let expression = spr_write_expression(address, &encoded);
-        client
-            .execute_practice(&expression)
-            .await
-            .map_err(|inner| {
-                Error::RegisterNotFound(format!(
-                    "register '{name}' not found; SPR write '{expression}' also failed: {inner}"
-                ))
-            })?;
+        // The SPR write follows PowerView's core focus like the read, so an
+        // explicit core switches (and restores) the focus around the write.
+        let previous = switch_core_focus(client, core).await?;
+        let write_result = client.execute_practice(&expression).await;
+        restore_core_focus(client, previous).await;
+        write_result.map_err(|inner| {
+            Error::RegisterNotFound(format!(
+                "register '{name}' not found; SPR write '{expression}' also failed: {inner}"
+            ))
+        })?;
         let mut object = Map::new();
         if let Some(core) = echoed {
             object.insert("core".to_owned(), Value::from(core));
@@ -668,7 +790,7 @@ async fn write_fallback_object(
         object.insert("name".to_owned(), Value::String(name.to_owned()));
         object.insert(
             "note".to_owned(),
-            Value::String(spr_write_note(&expression)),
+            Value::String(spr_write_note(&expression, core)),
         );
         object.insert("spr".to_owned(), Value::String(format!("0x{address:05X}")));
         object.insert(

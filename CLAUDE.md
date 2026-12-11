@@ -47,6 +47,9 @@ Remote API 资料，未复制第三方实现代码；来源声明见 `NOTICE`，
 - **PRACTICE 宏读取经生成脚本**：R.2023.02 单行命令通道不替换宏引用（真机验证），`get_practice_macro` 用临时 CRLF 读脚本轮询消息行；宏名仅限字母/数字/`_`（注入防护）
 - **`run_practice_script` 自动 LF→CRLF**：T32 对 LF-only 脚本解析错乱（真机验证），工具检测裸 `\n` 后执行 `%TEMP%` 的 CRLF 副本；中止脚本报 `script aborted: …` 并发 `ENDDO` 清理残留 PRACTICE 栈帧
 - **`T32_GetMessage`（0x76）为当前行语义**（非 FIFO pop；真机验证），裸 `PRINT` 为官方清行手段
+- **跨核寄存器语义**（真机验证，双核 Cortex-A53）：窗口寄存器经 `CO` 标签按核读写（带 `ID` 标签反而回垃圾值 0，按名读不得携带）；SPR 访问类表达式 `d.l/d.q(spr:…)` 跟随 PowerView 焦点、`CO` 无效，显式 `core` 由 `switch_core_focus`/`restore_core_focus` 用 `CORE()`/`CORE <n>.` 切换并恢复；核号超范围回 FN2/status 91（`T32_ERR_READREGOBJ_MAXCORE`）→ 核范围建议；`get_context` 始终读焦点核（忽略 `core`）
+- **API 状态码 16 = `T32_ERR_STD_BUSERROR`**（真机验证）：读未映射地址回 code 16 空 detail 且连接健康，建议文案指明"勿重连、在映射区内读"，与 code 4（RESET）同为专用建议特例
+- **`break_` 有界重试 + 停机专属信封**（bug #11）：`Break` 被 "target running" 类拒绝（bug #8 真机观测的瞬态拒绝）时重试至多 3 次、间隔 100 ms（与 run_until 超时分支共用常量）；其他错误立即失败。持续拒绝（退化链路上核不响应停机）时 message 改写为 `halt was rejected while the target is running: …`，建议为断电重启/SYStem.Up——绝不命中"先调 break_"模式
 - 真机验证方法与结论（58/59 工具通过，`run_lua_script` 受无 Lua 的 T32 构建限制）见 `docs/live-verification-report.md`
 
 ## 技术栈与依赖

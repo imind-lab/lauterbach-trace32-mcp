@@ -583,3 +583,187 @@ code-4 的 suggestion（解释“核心处于 reset”并指向 `get_state`/`SYS
 59 工具在当前退化板卡可达范围内**逐个真机验证完毕**，软件侧无新缺陷；
 板卡 20 秒存活窗口由 harness 的分节重拉起机制吸收。板卡修复后无需改动
 即可用同一 harness 复验。
+
+## 12. 2026-12-11 bug #8：run_until 超时分支 Break 单次尝试
+
+### 12.1 现象与根因
+
+用户侧 agent 报告：`run_until` 超时后，工具自发的 `break_`（`Break`）
+被拒一次即放弃，目标被留在 running。核对 `src/tools/composite.rs` 超时
+分支：`client.execute("Break")` 为单次 `match`，`Err` 分支只附失败说明
+（`RUN_UNTIL_BREAK_FAILED_NOTE`）即返回成功结果——目标仍在运行，且结果
+不携带任何位置信息，调用方无从得知目标状态。
+
+### 12.2 修复（规范 + TDD）
+
+- tool-spec §run_until：超时分支 `break_` 改为**有界重试**（最多 3 次、
+  间隔 100 ms），任一次成功即 halt 并附位置字段，全部失败才附失败说明。
+- 测试先行（先红后绿）：`run_until_retries_the_follow_up_break_until_it_halts`
+  （前两次 Break 被拒、第三次成功 → 期望完整 timeout 结果 + 3 次尝试）；
+  `run_until_notes_a_failed_follow_up_break` 强化（恒失败 → 必须试满 3 次）。
+- 实现：`BREAK_ATTEMPTS=3` / `BREAK_RETRY_DELAY=100ms` 有界重试循环；
+  冻结文本（两条 note）不变。README 同步。
+
+### 12.3 验证
+
+回环 7/7 run_until 测试通过；`cargo test`（全量）+ clippy + fmt 三门槛
+全绿。部署后（SHA256 `51753EC9…`）对 `~\.local\bin` 二进制真机验证
+三条路径（2026-12-11 11:45）：
+
+```
+[1] 超时分支（修复路径）  run_until main, timeout=2
+    -> reached=false + RUN_UNTIL_TIMEOUT_NOTE + 完整位置
+       （yd_ntb_aer_list_init / 0x5f290 / 源码行）；最终 state=2 stopped
+       ——目标被正确 halt，未留在 running
+[2] 命中分支              run_until 0x5f4a8（当前 PC）
+    -> reached=true + pc/function/source_line
+[3] 已运行分支            go -> state=3 running -> run_until main, timeout=2
+    -> 内部 break_ + Go.direct 重试 -> 超时分支 -> 最终 state=2 stopped
+```
+
+重试子路径（Break 被拒）的触发条件无法按需复现，由回环测试覆盖
+（§12.2）；超时分支首次成功时行为与修复前一致（不多发请求）。
+
+## 13. 2026-12-11 bug #9/#10：跨核寄存器与未映射地址错误信封
+
+### 13.1 现象与真机定位（原始 RCL 探针）
+
+用户侧 agent 报告两个问题，先以裸 TCP RCL 探针（`target\raw_probe*.py`，
+按 protocol-spec §1/§2 手工编码帧与 0x74/0x25 请求）对真机定位：
+
+**(a) 跨核寄存器读 FN2/status 91**。裸线实验证明寄存器对象 `CO` 标签本身
+**有效**：`CO=1` 读 PC 返回 core1 的值（0x5f2a0 为 core0，0x5f2b0 为
+core1，与 `CORE 1.` 切焦点后一致）；带官方 `ID` 标签（0xFFFFFFFF 哨兵）
+反而返回垃圾值 0。用户报告的 FN2 实为 **core=2 超出核数**：本板双核
+（0/1），官方 `t32.h` 中 FN2 = `T32_ERR_READREGOBJ_MAXCORE`（0x1031，
+"exceeds maximum number of cores"）。对照项 `get_context(core=2)` 之所以
+"正确"，是因为 `get_context` 不接收 core 参数、始终返回**焦点核**上下文
+（当时焦点 core0，PC 0x5f2a0 即 core0），使调用方误以为 core 2 存在。
+真正跨核失效的是 **SPR 回退路径**：`d.l(spr:…)` 求值跟随 PowerView 焦点，
+`CO` 标签对该通道无效（SCTLR_EL1 core=1 实际读到焦点核的值，却回显
+请求核标签——真机复现）。
+
+**(b) 未映射地址读回误导性建议**。目标仅映射 0x0~0x1000000；≥0x1000000
+的读/搜索确定性回 `TRACE32 API error 16`（官方 `T32_ERR_STD_BUSERROR`）
+且无 detail，而通用 Api 默认建议是"连接可能失效，试试 ping/重连"——
+连接本身完全健康（裸线同会话可继续读 0x1000）。
+
+### 13.2 修复（规范 + TDD）
+
+- **FN2 核范围**：`Error::from_status` 将 `(Register, 91)` 映射为
+  `RegisterParameter`，默认 detail 指明核超范围
+  （`T32_ERR_READREGOBJ_MAXCORE/WRITEREGOBJ_MAXCORE, FN2 status 91`）；
+  suggestion.rs 新增 "exceeds the number of cores" 模式建议（核号
+  0..N-1、双核即 0/1、`evaluate_function("CORE()")` 查当前焦点），
+  取代误导性的"Halt target / check register name"。
+- **SPR 跨核**：`switch_core_focus`/`restore_core_focus`
+  （src/tools/register.rs）——显式 `core` 先 `CORE()` 查焦点，不同则
+  `CORE <n>.` 切换、执行表达式、**任何路径（含失败）都恢复原焦点**
+  （恢复失败按 backtrace 的 Frame.Down 先例丢弃）；焦点查询/解码失败
+  报 `RegisterError`，绝不静默读焦点核却贴请求核标签。读/写两条 SPR
+  回退路径同改。冻结 note 文本更新为两个变体（无 core："pass `core` to
+  read/write a specific core"；有 core："temporarily switching the focus
+  and restoring it afterwards"）。
+- **Api 16**：suggestion.rs 新增 `code: 16` 特例（与 code 4 同式）：
+  总线错误=未映射/保护/超出映射窗口，**连接没问题、不要重连**，先在
+  映射区内小范围读、参考 ELF/板级 map。
+- 测试先行：error_contract 2 条（FN2 映射/建议、code 16 建议）、
+  tools_register 3 条（note 双变体、`focus_from_value` 解码矩阵）、
+  e2e_tools 5 条（SPR 读跨核焦点切换/恢复顺序断言、无 core 零 CORE
+  流量、读失败仍恢复、SPR 写跨核、core=2 错误信封）。三门槛全绿。
+
+### 13.3 真机验证（部署 SHA256 `04BCED9E…`，2026-12-11 17:35–17:50）
+
+`chain_verify.py` 19/19 ALL CHECKS PASSED；随后专项探针：
+
+```
+[bug #9a] read_register PC core=1  -> {"core":1,"value":389792}（CO 标签路径，不变）
+          read_register PC core=2  -> RegisterError："the requested core id exceeds the
+                                      number of cores on this target (…MAXCORE, FN2
+                                      status 91)" + 核范围建议（不再提示 halt/寄存器名）
+          read_register X0 core=2  -> 同上（一致性）
+[bug #9b] focus before/after（CORE()）-> 0 / 0（SCTLR_EL1 c=1 读取前后焦点未漂移）
+          MPIDR_EL1 c=0 -> 0x80000000；c=1 -> 0x80000001（Aff0 差异）
+                            ——SPR 跨核读到请求核的值，决定性证据
+          MIDR_EL1 c=0/c=1 -> 0x410FD034（相同，同 SoC 正常）
+          SCTLR_EL1 c=2   -> 核范围错误（不进入 SPR 回退、不盲目 CORE 2.）
+          手动 CORE 1. 后无 core 读 SCTLR -> 焦点核值 + "pass `core`" note
+[bug #10] read_memory  0x1000   -> 正常（映射区内）
+          read_memory  0x2000000 -> ApiError 16 + 总线错误建议
+                                     （不含 ping/重连，指明未映射与映射区提示）
+          search_memory 0x1000..0x2000     -> found=true（正常）
+          search_memory 0x2000000..0x2001000 -> ApiError 16 + 同上建议
+```
+
+修复后注意：用户侧 MCP 服务器进程（15:40 启动）持有旧二进制导致部署被
+占用，已终止（客户端按需重启拉起新进程；T32 与板卡不受影响）。
+
+## 14. 2026-12-11 bug #11：break_ 在特定 running/卡死态停机失败且建议自相矛盾
+
+### 14.1 现象与定位
+
+用户报告：故障只在特定状态出现——上一会话遗留目标 running + 对已运行
+目标再 `go` 后，`break_` 6/6 失败（每次约 3 s），直到掉电重启才恢复；
+错误建议与停机动作自相矛盾。
+
+三次真机复现尝试（正常态 go-on-running、遗留 running + 60 s 等待、全新
+拉起 + go + 60 s 退化窗口等待）均无法在健康板卡上复现该卡死态——正常态
+下 `go` 对已运行目标被 T32 以 FN1 "target running" 拒绝（建议"先调
+break_"，对 go 而言正确），`break_` 6/6 均 0.05 s 成功。但代码审查确认
+两个确定性缺陷，与用户症状完全吻合：
+
+1. **`break_` 单发无重试**（src/tools/execution.rs）：bug #8 已真机观测
+   `Break` 会被 "target running" 类错误**瞬态拒绝**（run_until 超时分支
+   为此加了有界重试），普通 `break_` 仍是单发 `execute("Break")`。
+2. **建议自相矛盾是必然的**：`Break` 被拒（Command 族 FN1 携带
+   "target running" 文本，或 status 2/6 类错误）→ 命中 suggestion.rs 的
+   `target running` 模式 → "The target is already running. Call 'break_'
+   first"——**停机失败却建议调用 break_**。卡死态下 T32 每次约 3 s 拒绝
+   停机（核不响应调试停机请求），6/6 每次都拿到这条自相矛盾的建议。
+
+### 14.2 修复（规范 + TDD）
+
+- tool-spec：§break_ 新增停机有界重试语义（同 run_until 超时分支参数：
+  最多 3 次、间隔 100 ms，仅对 "target running" 类拒绝重试，其他错误立即
+  失败）；消息模式新增第 11 条 `halt was rejected`（**先于**第 8 条
+  `target running` 检查）；§稳定文本新增停机失败专属 message 前缀与建议。
+- 实现：`BREAK_ATTEMPTS`/`BREAK_RETRY_DELAY` 提为共享常量；`break_` 循环
+  重试，瞬态拒绝类才续试；耗尽后若仍属该类，message 改写为
+  `halt was rejected while the target is running: {原始错误}`（保留 T32
+  detail），命中新建议：核不响应停机请求 → 稍候重试 break_ + 查 get_state
+  → 持续失败则断电重启/重新 SYStem.Up，**勿重连**（连接本身健康）。
+- 测试先行（红→绿）：e2e 3 条（瞬态拒绝 ×2 后成功=恰 3 次 Break、持续
+  拒绝=停机专属信封 + 恰 3 次尝试、非拒绝类错误立即失败不重试）+
+  error_contract 1 条（新建议含 power-cycle/SYStem.Up、不含 "break_' first"
+  与 ping）。三门槛全绿。
+
+### 14.3 真机验证（部署 SHA256 `16DDF221…`，2026-12-11 19:50）
+
+`chain_verify.py` 19/19 ALL CHECKS PASSED；专项验证（卡死态本身无法按需
+复现，由 e2e mock 覆盖三条失败路径，真机覆盖全部成功/回归路径）：
+
+```
+[1] go -> break_          -> 0.05 s halted + 位置（成功路径不变，单次 Break）
+[2] go on running         -> FN1 "target running" + "Call 'break_' first"
+                             （go 的建议保持正确，未受影响）
+    随后 break_           -> 0.05 s halted（正常态立即成功）
+[3] break_ on stopped ×3  -> 全部 0.05 s halted（幂等路径不变）
+[4] run_until 超时分支    -> 正常 halt + note（共享常量重构无回归）
+```
+
+### 14.4 结论
+
+bug #11 与 bug #8 是同一真机失效模式（Break 被 "target running" 拒绝）的
+两个入口：#8 修了 run_until 内部停机，#11 补上了用户直接调用的 `break_`。
+瞬态拒绝由有界重试吸收；持续性拒绝（用户场景，约 3 s/次直至掉电）时，
+错误信封从"自相矛盾的建议"改为可操作的恢复指引（重试/查状态/断电/重新
+拉起，勿重连）。`go` 的"先调 break_"建议语义正确，保持不变。
+
+### 13.4 结论
+
+bug #9 实为两件事：核号超范围（FN2）需要**可操作错误**而非"halt 提示"，
+SPR 跨核需要**焦点切换/恢复**（`CO` 标签对 SPR 通道无效是真机新结论，
+已入 tool-spec §read_register）；bug #10 为错误信封问题（code 16 官方
+语义是总线错误，连接健康）。`get_context` 忽略 core 参数属既定行为
+（返回焦点核），用户侧将 `get_context(core=2)` 的输出当作"core 2 存在"
+的证据是本次误报链的起点——已在核范围建议中给出 `CORE()` 查询指引。

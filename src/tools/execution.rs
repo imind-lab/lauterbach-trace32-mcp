@@ -16,7 +16,10 @@ use serde_json::{Map, Value};
 
 use crate::error::{Error, Result};
 use crate::rcl::RclClient;
-use crate::tools::{ToolContext, ToolDef, ToolFuture, ToolOutput, go_return_blocked_message};
+use crate::tools::composite;
+use crate::tools::{
+    ToolContext, ToolDef, ToolFuture, ToolOutput, go_return_blocked_message, target_running_message,
+};
 use crate::util::{hex_value, parse_int};
 
 /// Frozen explanatory note appended to a `go_return` fallback result.
@@ -198,11 +201,54 @@ pub fn go(context: ToolContext, _arguments: Value) -> ToolFuture {
 }
 
 /// Halt the target and report the halt location.
+///
+/// The `Break` command is sent with a bounded retry (bug #11, mirroring the
+/// `run_until` timeout branch): a "target running" rejection can be
+/// transient (live-observed in bug #8 — one rejection, then success), so it
+/// is retried [`BREAK_ATTEMPTS`] times with [`BREAK_RETRY_DELAY`] between
+/// attempts. Any other error surfaces immediately. When the rejection
+/// persists, the error is rewritten into the halt-specific envelope: the
+/// generic "target running" suggestion ("Call 'break_' first") contradicts
+/// the failing action itself, and the live failure mode (a session left the
+/// target running on a degraded debug link; every halt rejected for ~3 s
+/// until a power cycle) needs recovery guidance instead.
 pub fn break_(context: ToolContext, _arguments: Value) -> ToolFuture {
     Box::pin(async move {
         let mut slot = context.client.lock().await;
         let client = slot.as_mut().ok_or(Error::NotConnected)?;
-        let location = run_and_locate(client, "Break").await?;
+
+        let mut halted = false;
+        let mut last_error: Option<Error> = None;
+        for attempt in 0..composite::BREAK_ATTEMPTS {
+            if attempt > 0 {
+                tokio::time::sleep(composite::BREAK_RETRY_DELAY).await;
+            }
+            match client.execute("Break").await {
+                Ok(_) => {
+                    halted = true;
+                    break;
+                }
+                Err(error) => {
+                    let transient = target_running_message(&error.to_string());
+                    last_error = Some(error);
+                    if !transient {
+                        break;
+                    }
+                }
+            }
+        }
+
+        if !halted {
+            let error = last_error.expect("the retry loop ran at least once");
+            if target_running_message(&error.to_string()) {
+                return Err(Error::Command(format!(
+                    "halt was rejected while the target is running: {error}"
+                )));
+            }
+            return Err(error);
+        }
+
+        let location = read_location(client).await;
         Ok(location_output("break", "halted", location))
     })
 }
