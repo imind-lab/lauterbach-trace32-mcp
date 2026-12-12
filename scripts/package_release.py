@@ -43,6 +43,7 @@ import tempfile
 import zipfile
 from collections.abc import Callable
 from pathlib import Path
+from typing import NoReturn
 
 # Repository root: the directory that contains this script's parent.
 ROOT = Path(__file__).resolve().parent.parent
@@ -289,9 +290,48 @@ def self_test() -> None:
             "check_version with an unprefixed tag",
         )
 
+        # Frozen expectations written as literals: a change to TARGETS,
+        # REQUIRED_DOCS or binary_name() must fail the self-test instead of
+        # silently redefining what "correct" means.
+        expected_artifacts = {
+            "aarch64-apple-darwin": (
+                "lauterbach-trace32-mcp-v0.1.0-aarch64-apple-darwin.tar.gz",
+                {
+                    "lauterbach-trace32-mcp",
+                    "LICENSE",
+                    "NOTICE",
+                    "README.md",
+                    "CHANGELOG.md",
+                },
+            ),
+            "x86_64-unknown-linux-musl": (
+                "lauterbach-trace32-mcp-v0.1.0-x86_64-unknown-linux-musl.tar.gz",
+                {
+                    "lauterbach-trace32-mcp",
+                    "LICENSE",
+                    "NOTICE",
+                    "README.md",
+                    "CHANGELOG.md",
+                },
+            ),
+            "x86_64-pc-windows-gnu": (
+                "lauterbach-trace32-mcp-v0.1.0-x86_64-pc-windows-gnu.zip",
+                {
+                    "lauterbach-trace32-mcp.exe",
+                    "LICENSE",
+                    "NOTICE",
+                    "README.md",
+                    "CHANGELOG.md",
+                },
+            ),
+        }
+        _require(
+            set(TARGETS) == set(expected_artifacts),
+            f"TARGETS must stay the three frozen targets, got {sorted(TARGETS)}",
+        )
+
         binaries: dict[str, Path] = {}
-        expected_docs = set(REQUIRED_DOCS)
-        for target, fmt in TARGETS.items():
+        for target, (expected_name, expected_members) in expected_artifacts.items():
             binary = repo / "bin" / target / binary_name(target)
             binary.parent.mkdir(parents=True)
             binary.write_bytes(f"fake binary for {target}\n".encode("utf-8"))
@@ -301,7 +341,6 @@ def self_test() -> None:
             archive, checksum = package(
                 "0.1.0", target, binary, out_dir, repo_root=repo
             )
-            expected_name = f"{BIN_NAME}-v0.1.0-{target}.{fmt}"
             _require(
                 archive.name == expected_name,
                 f"{target}: archive name {archive.name!r} != {expected_name!r}",
@@ -311,19 +350,18 @@ def self_test() -> None:
                 f"{target}: checksum name {checksum.name!r}",
             )
 
-            if fmt == "zip":
+            if expected_name.endswith(".zip"):
                 with zipfile.ZipFile(archive) as bundle:
                     names = bundle.namelist()
             else:
                 with tarfile.open(archive) as bundle:
                     names = bundle.getnames()
-            expected_names = expected_docs | {binary_name(target)}
             _require(
-                len(names) == len(expected_names),
-                f"{target}: expected {len(expected_names)} members, got {names!r}",
+                len(names) == 5,
+                f"{target}: expected exactly five members, got {names!r}",
             )
             _require(
-                set(names) == expected_names,
+                set(names) == expected_members,
                 f"{target}: unexpected archive members {names!r}",
             )
             _require(
@@ -427,7 +465,7 @@ def self_test() -> None:
 class ReleaseArgumentParser(argparse.ArgumentParser):
     """Argparse parser whose usage errors exit 1 like the rest of the CLI."""
 
-    def error(self, message: str) -> None:
+    def error(self, message: str) -> NoReturn:
         self.print_usage(sys.stderr)
         raise SystemExit(f"{self.prog}: error: {message}")
 
