@@ -120,6 +120,11 @@ pub enum Error {
     #[error("tool '{0}' is disabled by the '{1}' execution policy")]
     Policy(String, String),
 
+    /// A skill script was refused by the `strict` execution policy because
+    /// its header does not declare `"strict": true`.
+    #[error("{0}")]
+    ScriptPolicy(String),
+
     /// A response did not match the outstanding request.
     #[error("TRACE32 messages out of sync, connection broken")]
     Desync,
@@ -150,6 +155,9 @@ impl Error {
             Error::Timeout(_) => "TimeoutError",
             Error::InvalidArgument(_) => "ValueError",
             Error::Policy(..) => "PolicyError",
+            // The skill-script gate is a policy decision too: the script is
+            // refused because of its declaration, not its arguments.
+            Error::ScriptPolicy(_) => "PolicyError",
             // A mismatched response is an API-level protocol fault; it shares
             // the generic API category rather than inventing a new one.
             Error::Desync => "ApiError",

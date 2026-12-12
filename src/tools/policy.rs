@@ -10,12 +10,12 @@
 //!
 //! The policy only affects tool availability: resources are unaffected, and
 //! the schema contract (`docs/baseline/contract.json`) stays frozen at the
-//! full 59-tool surface (filtering happens at `tools/list` and dispatch).
+//! full 60-tool surface (filtering happens at `tools/list` and dispatch).
 
 /// The three execution policy levels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExecutionPolicy {
-    /// The default: the full 59-tool surface, exactly the pre-policy
+    /// The default: the full 60-tool surface, exactly the pre-policy
     /// behavior.
     Unrestricted,
     /// Read-class tools only: no writes, no execution control, no PRACTICE
@@ -116,6 +116,7 @@ const PRACTICE_TOOLS: &[&str] = &[
     "evaluate_function",
     "evaluate_expression",
     "run_lua_script",
+    "run_skill_script",
 ];
 
 /// The frozen strict whitelist. Order is significant: it is part of the
@@ -136,6 +137,7 @@ pub const STRICT_WHITELIST: &[&str] = &[
     "address_translate",
     "list_per_files",
     "per_read_register",
+    "run_skill_script",
 ];
 
 /// The policy class of a tool. Unknown names default to

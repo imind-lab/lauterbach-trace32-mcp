@@ -18,6 +18,16 @@ pub fn for_error(err: &Error) -> String {
     let message = err.to_string();
     let lower = message.to_lowercase();
 
+    // A skill script refused by the 'strict' policy is a script-declaration
+    // or server-configuration issue: name the header gate and the two ways
+    // out instead of the generic "tool not in the allowed set" advice.
+    if let Error::ScriptPolicy(_) = err {
+        return "The 'strict' execution policy only runs skill scripts whose header declares \
+                \"strict\": true. Start the server with --execution-policy unrestricted or add \
+                the declaration to the script header."
+            .to_owned();
+    }
+
     // The policy gate is a server configuration issue, not an argument or
     // target state issue: name the running policy and how to widen it.
     if let Error::Policy(_, policy) = err {
@@ -202,6 +212,11 @@ fn default_for(err: &Error) -> &'static str {
         // for_error() handles the Policy gate before the pattern matcher;
         // this arm is only a safety net and keeps the match exhaustive.
         Error::Policy(..) => "This tool is not included in the configured execution policy.",
+        // for_error() handles the ScriptPolicy gate before the pattern
+        // matcher; this arm is only a safety net.
+        Error::ScriptPolicy(_) => {
+            "This skill script is not permitted by the configured execution policy."
+        }
         Error::Unsupported(_) => {
             "This operation is not implemented by the server or unsupported by the target."
         }

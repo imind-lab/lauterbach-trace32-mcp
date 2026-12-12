@@ -31,6 +31,7 @@ pub mod peripheral;
 pub mod policy;
 pub mod practice;
 pub mod register;
+pub mod skills;
 pub mod symbol;
 pub mod trace;
 pub mod translate;
@@ -79,7 +80,7 @@ static REGISTRY: OnceLock<Vec<ToolDef>> = OnceLock::new();
 pub fn registry() -> &'static [ToolDef] {
     REGISTRY
         .get_or_init(|| {
-            let mut tools = Vec::with_capacity(59);
+            let mut tools = Vec::with_capacity(60);
             tools.extend(connection::tools());
             tools.extend(execution::tools());
             tools.extend(memory::tools());
@@ -88,6 +89,7 @@ pub fn registry() -> &'static [ToolDef] {
             tools.extend(variable::tools());
             tools.extend(symbol::tools());
             tools.extend(practice::tools());
+            tools.extend(skills::tools());
             tools.extend(control::tools());
             tools.extend(composite::tools());
             tools.extend(docs::tools());

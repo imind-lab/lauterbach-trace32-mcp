@@ -1,6 +1,6 @@
 # TRACE32 MCP 服务器工具行为规范
 
-本文件定义 59 个 MCP 工具的外部行为契约：入参、成功结果 JSON 形状、错误语义、副作用、依赖条件与复合工具的降级规则。工具名、参数名、参数类型、默认值与枚举值以 `docs/baseline/contract.json` 为冻结基线；结果形状、固定文本与错误类别以本文件为准。
+本文件定义 60 个 MCP 工具的外部行为契约：入参、成功结果 JSON 形状、错误语义、副作用、依赖条件与复合工具的降级规则。工具名、参数名、参数类型、默认值与枚举值以 `docs/baseline/contract.json` 为冻结基线；结果形状、固定文本与错误类别以本文件为准。
 
 不在本文件范围内：MCP resources（`trace32://docs/<filename>`、`trace32://hints`）、server instructions、CLI/环境变量、线协议字节格式。这些由独立文档或实现规范覆盖。
 
@@ -65,7 +65,7 @@
 | `ApiError` | 通用 API 错误、协议失步 | `TRACE32 API error {code}: {msg}` / `TRACE32 messages out of sync, connection broken` | 固定文本 |
 | `TimeoutError` | 阻塞操作超时 | `TRACE32 operation timed out: {0}` | 固定文本 |
 | `ValueError` | 工具入参错误 | `Invalid arguments: {0}` | 固定文本 |
-| `PolicyError` | 执行策略禁止该工具（服务端门控，见 §执行策略） | `tool '{name}' is disabled by the '{policy}' execution policy` | 固定文本 |
+| `PolicyError` | 执行策略禁止该工具，或 strict 策略拒绝 skill 脚本（服务端门控，见 §执行策略） | `tool '{name}' is disabled by the '{policy}' execution policy` / `script '<skill>/<script>' is disabled by the 'strict' execution policy: declare "strict": true in its header` | 固定文本 |
 | `NotImplementedError` | 未实现协议变体 | `{0}` | 无（省略） |
 
 完整 `message`/`suggestion` 原文见 §稳定文本。
@@ -194,7 +194,7 @@ CLI `--execution-policy` / 环境变量 `T32_EXECUTION_POLICY`，**默认
 
 | 策略 | 允许的工具 | 用途 |
 |---|---|---|
-| `unrestricted`（默认） | 全部 59 个工具 | 与未配置策略时完全一致 |
+| `unrestricted`（默认） | 全部 60 个工具 | 与未配置策略时完全一致 |
 | `readonly` | 仅"读"类工具（见下） | 只读调查会话：禁止写目标/改执行/跑 PRACTICE |
 | `strict` | 仅被动白名单（见下） | 最高防护：只给状态与静态信息，不给目标内容读 |
 
@@ -204,15 +204,16 @@ CLI `--execution-policy` / 环境变量 `T32_EXECUTION_POLICY`，**默认
 |---|---|---|
 | `Control` | 改变目标执行 | `go` `break_` `step` `step_asm` `step_hll` `step_over` `go_up` `go_return` `reset_cpu` `run_until` |
 | `Write` | 写目标/调试器状态 | `write_memory` `write_memory_typed` `write_register` `write_variable` `set_breakpoint` `delete_breakpoint` `set_breakpoint_at_symbol` `set_practice_macro` `load_per_file` |
-| `Practice` | 执行任意 PRACTICE/代码 | `run_command` `run_practice_script` `stop_practice_script` `evaluate_function` `evaluate_expression` `run_lua_script` |
+| `Practice` | 执行任意 PRACTICE/代码 | `run_command` `run_practice_script` `stop_practice_script` `evaluate_function` `evaluate_expression` `run_lua_script` `run_skill_script` |
 | `Read` | 其余全部 | `connect` `disconnect` `ping` `get_state` `get_message` 及全部只读工具 |
 
-**strict 白名单**（冻结；必须是 Read 类的子集）：
+**strict 白名单**（冻结；除 `run_skill_script`（Practice，自带 strict
+头部门控）外均为 Read 类）：
 
 `connect` `disconnect` `ping` `get_state` `get_message` `get_system_info`
 `get_trace_state` `read_trace` `get_window_content` `get_practice_state`
 `list_trace32_docs` `search_trace32_docs` `address_translate`
-`list_per_files` `per_read_register`
+`list_per_files` `per_read_register` `run_skill_script`
 
 **行为**
 
@@ -220,13 +221,15 @@ CLI `--execution-policy` / 环境变量 `T32_EXECUTION_POLICY`，**默认
 - 直接调用不允许的工具 → 服务端返回结构化错误信封，`error` 类别
   `PolicyError`（`isError`），message 与 suggestion 见 §稳定文本；策略在
   运行期不可变更，须重启服务；
-- schema 契约（`docs/baseline/contract.json`）冻结**全量** 59 工具，与
+- schema 契约（`docs/baseline/contract.json`）冻结**全量** 60 工具，与
   策略无关（策略是运行时过滤，不改变声明面）；
 - server instructions 在非默认策略下追加一段策略说明（默认 `unrestricted`
   不追加，保持基线文本稳定）；
 - 策略只影响工具可用性，不影响资源（`trace32://docs` / `trace32://hints`）；
-- 预留：`strict` 与未来 skills 机制（P2-8）的 `"strict": true` 脚本许可
-  合并使用。
+- `strict` 与 skills 机制（P2-8）合并使用：`strict` 策略下
+  `run_skill_script` 只运行头部声明 `"strict": true` 的 skill 脚本，
+  其余 skill 脚本返回 `PolicyError` 且不发送任何 RCL 请求（见
+  §`run_skill_script`）。
 
 ## 结果字段总表
 
@@ -314,6 +317,7 @@ CLI `--execution-policy` / 环境变量 `T32_EXECUTION_POLICY`，**默认
 | `ping` | `Ping successful — debugger is reachable.` |
 | `run_command` | `Command executed: {command}` |
 | `run_practice_script` | `Script completed: {script_path}` |
+| `run_skill_script` | `Script completed: {skill_name}/{script_name}` |
 | `delete_breakpoint` | `Breakpoint at {address_text} deleted.` |
 
 `run_command` 提供 `device_prompt` 时，`{command}` 位置上渲染的是
@@ -613,6 +617,18 @@ tool '{name}' is disabled by the '{policy}' execution policy
 
 ```text
 The server runs with the '{policy}' execution policy. This tool is not in the policy's allowed set; start the server with --execution-policy unrestricted (or another policy that includes it) to enable it.
+```
+
+strict 策略拒绝 skill 脚本（`PolicyError`）的 message：
+
+```text
+script '<skill>/<script>' is disabled by the 'strict' execution policy: declare "strict": true in its header
+```
+
+其 suggestion：
+
+```text
+The 'strict' execution policy only runs skill scripts whose header declares "strict": true. Start the server with --execution-policy unrestricted or add the declaration to the script header.
 ```
 
 脚本头部校验（`script_args` 提供时）错误消息（均为 `ValueError`，`Invalid arguments: ` 前缀后接）：
@@ -1273,6 +1289,70 @@ AArch64 SPR 回退：
 **副作用**：在 T32 侧执行脚本，可能产生任意目标/文件/环境副作用；LF-only 脚本会在 `%TEMP%` 产生一个 CRLF 副本文件。
 
 **依赖**：活动连接；脚本路径对 T32 宿主机可见。
+
+**降级**：无。
+
+### `run_skill_script`
+
+**用途**：从已配置的 skills 根目录运行一个 PRACTICE CMM 脚本。skill 是
+一个名字合法（`[A-Za-z0-9_-]+`）且含 `SKILL.md` 的目录，脚本位于其
+`scripts/*.cmm`。`strict` 执行策略下只运行头部声明 `"strict": true` 的
+skill 脚本（见下方"strict 门控"）。
+
+**参数**
+
+| 参数 | 类型 | 必填 | 默认 | 允许值 / 说明 |
+|---|---|---|---|---|
+| `skill_name` | string | 是 | — | skill 名：非空，仅 ASCII 字母、数字、`_`、`-` |
+| `script_name` | string | 是 | — | 脚本名（不含 `.cmm` 扩展名）：非空，仅 ASCII 字母、数字、`_`、`-` |
+| `script_args` | object | 否 | 无 | 与 `run_practice_script` 相同：**仅在提供时**触发脚本头部声明式校验与传参 |
+| `timeout` | number/string | 否 | `300`（秒） | 与 `run_practice_script` 相同的转换规则（含默认上限、≤0 fire-and-forget、超大值有界） |
+
+**成功结果**
+
+纯文本：`Script completed: {skill_name}/{script_name}`。
+
+到达条件与中止检测与 `run_practice_script` 完全一致：等待模式（`timeout`
+> 0）要求 `DO` 的 RCL 响应成功且本脚本执行窗口内消息区无错误类型行；
+哨兵/排干/`ENDDO` 清栈、LF→CRLF 副本与 `script_args` 传参语义均复用
+同一个共享执行器。
+
+**执行**：校验 skill/脚本名 → 在配置根中发现 skill（同名取首个有效定义）
+→ 按名字解析脚本并做规范化包含性检查（见 `src/skills.rs`）→
+`script_path_for_t32`（LF 副本）→ `DO "<脚本路径>"`。脚本路径始终作为
+**一个带双引号的参数**发送（根目录含空格也安全）；路径含 `"`/ASCII 控制
+字符/非 UTF-8 时拒绝（`ValueError`）而不发送请求。
+
+**strict 门控**：服务器以 `strict` 执行策略运行时，本工具在白名单内，
+但执行前会读取解析后的脚本文件并解析头部：
+
+- 头部不存在、`"strict"` 不是 `true`，或文件不可读 → `PolicyError`，
+  且**不发送任何 RCL 请求**（连哨兵 `PRINT` 也不发送）；
+- 头部非法（JSON 解析/接口版本/未知键等）→ `ValueError`（沿用脚本头部
+  parse 消息），同样不发送任何请求；
+- `"strict": true` → 继续执行。
+
+非 `strict` 策略（`unrestricted`）不做该门控；`readonly` 策略在分派层
+即拒绝本工具（Practice 类）。
+
+**错误**
+
+- 未连接 → `RuntimeError`（先于一切参数校验）
+- `skill_name`/`script_name` 缺失/类型不符 → `ValueError`
+- 未配置任何 skills 根 → `ValueError`：`no skills are configured (pass --skills <dir> or set T32_SKILLS)`
+- skill 名非法 → `ValueError`：`skill name must contain only letters, digits, '_' and '-': "<value>"`
+- script 名非法 → `ValueError`：`script name must contain only letters, digits, '_' and '-': "<value>"`
+- 未知 skill → `ValueError`：`unknown skill '<name>' (configured skills: <a, b>)`（无发现时为 `(configured skills: none)`）
+- 未知脚本 → `ValueError`：`skill '<skill>' has no script '<script>' (available: <a, b>)`
+- 路径不可表示 → `ValueError`：`skill script path contains an unsupported character`
+- strict 拒绝 → `PolicyError`：`script '<skill>/<script>' is disabled by the 'strict' execution policy: declare "strict": true in its header`
+- 执行期：与 `run_practice_script` 相同（`PracticeError`（含 `script aborted: …`）/`TimeoutError`/`ApiConnectionError` 等）
+
+**副作用**：在 T32 侧执行脚本，可能产生任意目标/文件/环境副作用；LF-only
+脚本会在 `%TEMP%` 产生一个 CRLF 副本文件。
+
+**依赖**：活动连接；`--skills`/`T32_SKILLS` 配置了至少一个 skills 根；
+脚本路径对 T32 宿主机可见。
 
 **降级**：无。
 

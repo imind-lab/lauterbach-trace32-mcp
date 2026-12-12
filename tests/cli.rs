@@ -27,7 +27,7 @@ fn defaults_match_contract() {
         "~/.cache/lauterbach-trace32-mcp"
     );
     // The execution policy defaults to unrestricted so existing deployments
-    // keep the full 59-tool surface.
+    // keep the full 60-tool surface.
     assert_eq!(c.execution_policy, ExecutionPolicy::Unrestricted);
     assert_eq!(c.verbose, 0);
 }

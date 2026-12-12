@@ -3812,6 +3812,85 @@ async fn address_translate_mmu_failure_carries_the_api_error_envelope() {
 }
 
 #[tokio::test]
+async fn run_skill_script_runs_a_strict_skill_script_end_to_end() {
+    // Full stack for the 60th tool: real MCP dispatch under the `strict`
+    // policy (the tool is whitelisted), the handler-side header gate, and the
+    // shared practice runner over the mock RCL wire. The DO must carry the
+    // canonical skill script path as one quoted argument.
+    use std::fs;
+
+    let root = std::env::temp_dir().join(format!(
+        "lauterbach-trace32-mcp-e2e-skills-{}",
+        std::process::id()
+    ));
+    let skill = root.join("demo");
+    fs::create_dir_all(skill.join("scripts")).expect("create skill directory");
+    fs::write(skill.join("SKILL.md"), "# demo\n").expect("write SKILL.md");
+    let script = skill.join("scripts").join("echo.cmm");
+    fs::write(
+        &script,
+        "; {\"interface\": 1, \"strict\": true}\r\nPRINT \"ok\"\r\nENDDO\r\n",
+    )
+    .expect("write skill script");
+    let expected_do = format!(
+        "DO \"{}\"",
+        script.canonicalize().expect("canonical script").display()
+    );
+
+    let sentinel = std::cell::Cell::new(String::new());
+    let pumps = std::cell::Cell::new(0usize);
+    let (listener, port) = bind_mock().await;
+    let server = spawn_mock(listener, move |request| {
+        match (request.command, request.option) {
+            (0x72, 0x04) if request.text.starts_with("PRINT \"mcp-script-sentinel-") => {
+                let inner = request
+                    .text
+                    .strip_prefix("PRINT \"")
+                    .and_then(|rest| rest.strip_suffix('"'))
+                    .unwrap_or_default();
+                sentinel.set(inner.to_owned());
+                (0, Vec::new())
+            }
+            (0x72, 0x04) if request.text == expected_do => (0, Vec::new()),
+            (0x76, 0x00) => {
+                let pump = pumps.get();
+                pumps.set(pump + 1);
+                match pump {
+                    0 => (0, message_payload(64, &sentinel.take())),
+                    _ => (0, message_payload(0, "")),
+                }
+            }
+            _ => (90, b"unexpected request".to_vec()),
+        }
+    })
+    .await;
+
+    let mut config = e2e_config(port, scratch_dir(port));
+    config.execution_policy = lauterbach_trace32_mcp::tools::policy::ExecutionPolicy::Strict;
+    config.skills = vec![root.clone()];
+    let client = connect_server(config).await;
+    let _ = connect_via_tool(&client, port).await;
+
+    let result = call_raw(
+        &client,
+        "run_skill_script",
+        json!({"skill_name": "demo", "script_name": "echo"}),
+    )
+    .await;
+    assert_ne!(
+        result.is_error,
+        Some(true),
+        "call failed: {}",
+        text_of(&result)
+    );
+    assert_eq!(text_of(&result), "Script completed: demo/echo");
+
+    client.cancel().await.expect("cancel client");
+    server.await.unwrap();
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[tokio::test]
 async fn address_translate_rejects_unknown_translation() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     let requests = Arc::new(AtomicUsize::new(0));

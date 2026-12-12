@@ -162,7 +162,7 @@ impl ServerHandler for T32Server {
         _context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, McpError> {
         // The execution policy filters the advertised surface; the schema
-        // contract itself stays frozen at the full 59-tool set.
+        // contract itself stays frozen at the full 60-tool set.
         let policy = self.config.execution_policy;
         let tools: Vec<rmcp::model::Tool> = crate::schema::all()
             .into_iter()

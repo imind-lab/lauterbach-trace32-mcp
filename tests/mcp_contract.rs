@@ -95,8 +95,8 @@ async fn list_tools_returns_the_full_schema() {
     let result = client.list_tools(None).await.expect("list tools");
     assert_eq!(
         result.tools.len(),
-        59,
-        "server must expose exactly 59 tools"
+        60,
+        "server must expose exactly 60 tools"
     );
 
     let names: Vec<&str> = result.tools.iter().map(|tool| tool.name.as_ref()).collect();
@@ -235,7 +235,7 @@ async fn readonly_policy_filters_tools_list_and_dispatch() {
 
     let result = client.list_tools(None).await.expect("list tools");
     let names: Vec<&str> = result.tools.iter().map(|tool| tool.name.as_ref()).collect();
-    // 34 Read-class tools out of the full 59.
+    // 34 Read-class tools out of the full 60.
     assert_eq!(names.len(), 34, "names: {names:?}");
     for allowed in ["read_memory", "get_state", "connect"] {
         assert!(names.contains(&allowed), "missing read tool {allowed}");
@@ -288,7 +288,7 @@ async fn strict_policy_advertises_only_the_whitelist() {
 
     let result = client.list_tools(None).await.expect("list tools");
     let names: Vec<&str> = result.tools.iter().map(|tool| tool.name.as_ref()).collect();
-    assert_eq!(names.len(), 15, "names: {names:?}");
+    assert_eq!(names.len(), 16, "names: {names:?}");
     assert!(names.contains(&"get_state"));
     assert!(names.contains(&"get_trace_state"));
     // Read-class tools outside the whitelist are denied too.

@@ -1,5 +1,5 @@
 {
-  "tool_count": 59,
+  "tool_count": 60,
   "tools": [
     {
       "additional_properties": null,
@@ -1139,6 +1139,44 @@
       "arguments": [],
       "input_schema_type": "object",
       "name": "stop_practice_script"
+    },
+    {
+      "additional_properties": null,
+      "arguments": [
+        {
+          "name": "script_args",
+          "required": false,
+          "schema": {
+            "type": "object",
+            "description": "Script arguments passed as key=value pairs on the DO command line after validation against the script's JSON header; only consulted when provided."
+          }
+        },
+        {
+          "name": "script_name",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "skill_name",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "timeout",
+          "required": false,
+          "schema": {
+            "type": "number",
+            "default": 300,
+            "description": "Seconds to wait for the script to finish (default 300). Values <= 0 fire the script without waiting for completion, so stop_practice_script stays available to abort it."
+          }
+        }
+      ],
+      "input_schema_type": "object",
+      "name": "run_skill_script"
     }
   ]
 }

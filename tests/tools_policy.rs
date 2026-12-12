@@ -45,6 +45,7 @@ const PRACTICE_TOOLS: &[&str] = &[
     "evaluate_function",
     "evaluate_expression",
     "run_lua_script",
+    "run_skill_script",
 ];
 
 fn all_registry_names() -> Vec<String> {
@@ -88,7 +89,7 @@ fn policy_names_and_parsing() {
 #[test]
 fn every_registry_tool_is_classified_and_unrestricted_allows_all() {
     let names = all_registry_names();
-    assert_eq!(names.len(), 59);
+    assert_eq!(names.len(), 60);
 
     for name in &names {
         let class = class_of(name);
@@ -108,7 +109,7 @@ fn every_registry_tool_is_classified_and_unrestricted_allows_all() {
         );
     }
 
-    // The three non-Read tables cover exactly 25 tools, all distinct.
+    // The three non-Read tables cover exactly 26 tools, all distinct.
     let mut union: BTreeSet<&str> = BTreeSet::new();
     for name in CONTROL_TOOLS
         .iter()
@@ -117,7 +118,7 @@ fn every_registry_tool_is_classified_and_unrestricted_allows_all() {
     {
         assert!(union.insert(name), "duplicate classification entry {name}");
     }
-    assert_eq!(union.len(), 25);
+    assert_eq!(union.len(), 26);
 }
 
 #[test]
@@ -174,10 +175,13 @@ fn readonly_allows_exactly_the_read_class() {
         ExecutionPolicy::Readonly,
         "run_practice_script"
     ));
+    // The skill runner is Practice-class, so readonly denies it exactly like
+    // the other PRACTICE tools.
+    assert!(!tool_allowed(ExecutionPolicy::Readonly, "run_skill_script"));
 }
 
 #[test]
-fn strict_whitelist_is_frozen_and_a_read_subset() {
+fn strict_whitelist_is_frozen_and_only_the_skill_runner_is_not_read() {
     // The whitelist order is frozen by docs/tool-spec.md.
     assert_eq!(
         STRICT_WHITELIST,
@@ -197,11 +201,18 @@ fn strict_whitelist_is_frozen_and_a_read_subset() {
             "address_translate",
             "list_per_files",
             "per_read_register",
+            "run_skill_script",
         ]
     );
 
     for name in STRICT_WHITELIST {
-        assert_eq!(class_of(name), PolicyClass::Read, "{name} must be Read");
+        if *name == "run_skill_script" {
+            // The single Practice-class entry: its handler owns the strict
+            // header gate (the policy itself cannot inspect script files).
+            assert_eq!(class_of(name), PolicyClass::Practice, "{name}");
+        } else {
+            assert_eq!(class_of(name), PolicyClass::Read, "{name} must be Read");
+        }
         assert!(
             tool_allowed(ExecutionPolicy::Strict, name),
             "{name} must be allowed under strict"

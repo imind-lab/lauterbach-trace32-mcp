@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Opt-in full live verification: drive all 59 tools through the real MCP
+//! Opt-in full live verification: drive all 60 tools through the real MCP
 //! dispatch path against a live TRACE32 Remote API endpoint.
 //!
 //! This is the companion of `integration_t32.rs` for whole-tool flushing.
@@ -559,6 +559,30 @@ async fn all_tools_against_a_live_debugger() {
         )
         .await,
     );
+
+    // Skill scripts need a configured skills root; record the documented
+    // skip when the live config has none. With a root, run its first listed
+    // script so the tool's full path is exercised.
+    let skills = lauterbach_trace32_mcp::skills::SkillCatalog::new(config.skills.clone()).skills();
+    let first_script = skills.first().and_then(|skill| {
+        skill
+            .scripts
+            .first()
+            .map(|script| (skill.name.clone(), script.clone()))
+    });
+    match first_script {
+        Some((skill_name, script_name)) => {
+            verdicts.push(
+                run_tool(
+                    &client,
+                    "run_skill_script",
+                    json!({"skill_name": skill_name, "script_name": script_name}),
+                )
+                .await,
+            );
+        }
+        None => verdicts.push(Verdict::skip("run_skill_script", "no skills configured")),
+    }
 
     // State-dependent tools LAST: a hung T32_GetState wedges the live RCL
     // session, so these run only after every other tool has been exercised.

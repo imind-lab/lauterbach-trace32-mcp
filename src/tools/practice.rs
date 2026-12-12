@@ -21,6 +21,7 @@
 //! `get_practice_macro` generates a temporary CRLF script whose `DO` prints
 //! `mcp-macro=&<name>` and polls the message line for that prefix.
 
+use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
@@ -82,6 +83,15 @@ static MACRO_SCRIPT_COUNTER: AtomicU64 = AtomicU64::new(0);
 /// The sentinel line text for call number `id` (ids start at 1).
 pub fn script_sentinel(id: u64) -> String {
     format!("{SCRIPT_SENTINEL_PREFIX}{id}")
+}
+
+/// Allocate the next process-wide script id (ids start at 1).
+///
+/// The id names the sentinel line and the `%TEMP%` CRLF copy, so both the
+/// practice and skill script runners share this counter to keep every
+/// generated name unique across concurrent calls.
+pub(crate) fn next_script_id() -> u64 {
+    SCRIPT_SENTINEL_COUNTER.fetch_add(1, Ordering::Relaxed) + 1
 }
 
 /// Whether the buffer contains a bare `\n` (not preceded by `\r`).
@@ -422,7 +432,7 @@ pub fn evaluate_function(context: ToolContext, arguments: Value) -> ToolFuture {
 /// §脚本头部声明式校验). A readable script is parsed and the call validated;
 /// every failure becomes `ValueError` (`Invalid arguments: ...`) with the
 /// frozen messages from §稳定文本.
-fn script_arguments_suffix(script_path: &str, args: &Map<String, Value>) -> Result<String> {
+fn script_arguments_suffix(script_path: &Path, args: &Map<String, Value>) -> Result<String> {
     let Ok(bytes) = std::fs::read(script_path) else {
         return Ok(String::new());
     };
@@ -438,10 +448,9 @@ fn script_arguments_suffix(script_path: &str, args: &Map<String, Value>) -> Resu
 
 /// Run a PRACTICE CMM script as one raw `DO <script_path>` command.
 ///
-/// Waiting mode (`timeout` > 0) also detects script aborts: T32 answers an
-/// aborting script's `DO` with an RCL success and only writes error-typed
-/// lines into the message area, so a unique sentinel line is pushed before
-/// the `DO` and the area is drained afterwards (see [`ScriptMessageScan`]).
+/// Argument parsing and the LF-normalized `do_path` are prepared here; the
+/// shared execution (header validation, sentinel/drain, abort cleanup,
+/// success text) lives in [`run_script_file`].
 pub fn run_practice_script(context: ToolContext, arguments: Value) -> ToolFuture {
     Box::pin(async move {
         let mut slot = context.client.lock().await;
@@ -458,61 +467,118 @@ pub fn run_practice_script(context: ToolContext, arguments: Value) -> ToolFuture
             _ => None,
         };
 
-        let id = SCRIPT_SENTINEL_COUNTER.fetch_add(1, Ordering::Relaxed) + 1;
         // T32 aborts LF-only scripts (see [`script_path_for_t32`]); run a
         // CRLF copy when needed so scripts from Linux toolchains just work.
-        let do_path = script_path_for_t32(&script_path, id);
-        // Declarative header validation and argument passing (P0-2/P0-3 in
-        // `docs/official-t32mcp-review.md`; behavior frozen by
-        // `docs/tool-spec.md` §脚本头部声明式校验). Only `script_args`
-        // invocations reach the filesystem; without it the pre-header
-        // behavior is unchanged byte-for-byte.
-        let args_suffix = match script_args {
-            Some(script_args) => script_arguments_suffix(&script_path, script_args)?,
-            None => String::new(),
-        };
+        let do_path = script_path_for_t32(&script_path, next_script_id());
+        run_script_file(
+            client,
+            Path::new(&script_path),
+            &do_path,
+            &script_path,
+            script_args,
+            timeout,
+            false,
+        )
+        .await
+    })
+}
 
-        // Fire-and-forget does not wait for the DO response, so there is no
-        // completion to verify and no message window to attribute lines to.
-        // The success text stays as frozen by the tool contract.
-        if timeout == Some(Duration::ZERO) {
-            client
-                .execute_practice_with_timeout(&format!("DO {do_path}{args_suffix}"), timeout)
-                .await?;
-            return Ok(ToolOutput::Text(format!("Script completed: {script_path}")));
-        }
+/// Enforce the `strict` execution policy's skill-script header gate.
+///
+/// The resolved script file is read and parsed: a malformed header keeps the
+/// regular header parse error (`ValueError`), while a missing header, a
+/// `"strict"` value other than `true`, or an unreadable file is a
+/// `ScriptPolicy` rejection. The caller runs this before any RCL request, so
+/// a refused script never reaches T32.
+fn require_strict_header(script_path: &Path, report_name: &str) -> Result<()> {
+    let message = || {
+        Error::ScriptPolicy(format!(
+            "script '{report_name}' is disabled by the 'strict' execution policy: declare \
+             \"strict\": true in its header"
+        ))
+    };
+    let bytes = std::fs::read(script_path).map_err(|_| message())?;
+    match parse_header(&bytes) {
+        Err(error) => Err(Error::InvalidArgument(error)),
+        Ok(Some(header)) if header.strict => Ok(()),
+        Ok(_) => Err(message()),
+    }
+}
 
-        let sentinel = script_sentinel(id);
-        client
-            .execute_practice(&format!("PRINT \"{sentinel}\""))
-            .await?;
+/// Shared script runner for `run_practice_script` and `run_skill_script`.
+///
+/// `script_path` is the file whose header is validated; `do_path` is the
+/// exact path text placed after `DO` (quoted by the skill tool, raw for
+/// `run_practice_script`); `report_name` is the success-text subject. With
+/// `require_strict`, a header that does not declare `"strict": true` is
+/// refused before any request is sent.
+///
+/// Waiting mode (`timeout` > 0) also detects script aborts: T32 answers an
+/// aborting script's `DO` with an RCL success and only writes error-typed
+/// lines into the message area, so a unique sentinel line is pushed before
+/// the `DO` and the area is drained afterwards (see [`ScriptMessageScan`]).
+pub(crate) async fn run_script_file(
+    client: &mut RclClient,
+    script_path: &Path,
+    do_path: &str,
+    report_name: &str,
+    script_args: Option<&Map<String, Value>>,
+    timeout: Option<Duration>,
+    require_strict: bool,
+) -> Result<ToolOutput> {
+    if require_strict {
+        require_strict_header(script_path, report_name)?;
+    }
+    // Declarative header validation and argument passing (P0-2/P0-3 in
+    // `docs/official-t32mcp-review.md`; behavior frozen by
+    // `docs/tool-spec.md` §脚本头部声明式校验). Only `script_args`
+    // invocations reach the filesystem; without it the pre-header
+    // behavior is unchanged byte-for-byte.
+    let args_suffix = match script_args {
+        Some(script_args) => script_arguments_suffix(script_path, script_args)?,
+        None => String::new(),
+    };
+
+    // Fire-and-forget does not wait for the DO response, so there is no
+    // completion to verify and no message window to attribute lines to.
+    // The success text stays as frozen by the tool contract.
+    if timeout == Some(Duration::ZERO) {
         client
             .execute_practice_with_timeout(&format!("DO {do_path}{args_suffix}"), timeout)
             .await?;
+        return Ok(ToolOutput::Text(format!("Script completed: {report_name}")));
+    }
 
-        let mut scan = ScriptMessageScan::default();
-        for _ in 0..SCRIPT_MESSAGE_DRAIN_CAP {
-            let message = client.message().await?;
-            if message.text.is_empty() {
-                break;
-            }
-            scan_script_message(&mut scan, &sentinel, message.kind, &message.text);
+    let sentinel = script_sentinel(next_script_id());
+    client
+        .execute_practice(&format!("PRINT \"{sentinel}\""))
+        .await?;
+    client
+        .execute_practice_with_timeout(&format!("DO {do_path}{args_suffix}"), timeout)
+        .await?;
+
+    let mut scan = ScriptMessageScan::default();
+    for _ in 0..SCRIPT_MESSAGE_DRAIN_CAP {
+        let message = client.message().await?;
+        if message.text.is_empty() {
+            break;
         }
-        if !scan.errors.is_empty() {
-            // Live-verified on R.2023.02: an aborted script leaves its
-            // PRACTICE stack frame open (PRACTICE.SD() stays > 0;
-            // PMACRO.RESet does not close it), which floods every later
-            // command with "operand expected" error lines. A top-level
-            // ENDDO closes the leftover frame (SD 1 -> 0), so send it before
-            // reporting the abort.
-            let _ = client.execute_practice("ENDDO").await;
-            return Err(Error::Practice(format!(
-                "script aborted: {}",
-                scan.errors.join("; ")
-            )));
-        }
-        Ok(ToolOutput::Text(format!("Script completed: {script_path}")))
-    })
+        scan_script_message(&mut scan, &sentinel, message.kind, &message.text);
+    }
+    if !scan.errors.is_empty() {
+        // Live-verified on R.2023.02: an aborted script leaves its
+        // PRACTICE stack frame open (PRACTICE.SD() stays > 0;
+        // PMACRO.RESet does not close it), which floods every later
+        // command with "operand expected" error lines. A top-level
+        // ENDDO closes the leftover frame (SD 1 -> 0), so send it before
+        // reporting the abort.
+        let _ = client.execute_practice("ENDDO").await;
+        return Err(Error::Practice(format!(
+            "script aborted: {}",
+            scan.errors.join("; ")
+        )));
+    }
+    Ok(ToolOutput::Text(format!("Script completed: {report_name}")))
 }
 
 /// Read a global PRACTICE macro's decoded value.
