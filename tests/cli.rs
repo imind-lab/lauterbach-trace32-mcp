@@ -5,7 +5,7 @@
 use std::time::Duration;
 
 use clap::Parser;
-use lauterbach_trace32_mcp::config::{Config, Protocol};
+use lauterbach_trace32_mcp::config::{Cli, Config, Protocol};
 use lauterbach_trace32_mcp::tools::policy::ExecutionPolicy;
 
 fn parse(args: &[&str]) -> Config {
@@ -50,6 +50,45 @@ fn cli_overrides_and_repeat_verbose() {
     assert_eq!(c.protocol, Protocol::Udp);
     assert_eq!(c.timeout, Duration::from_secs(5));
     assert_eq!(c.verbose, 2);
+}
+
+#[test]
+fn skills_are_repeatable_and_override_the_environment() {
+    use std::path::PathBuf;
+    let config = Config::from_iter(["lauterbach-trace32-mcp", "--skills", "a", "--skills", "b"])
+        .expect("parse");
+    assert_eq!(config.skills, vec![PathBuf::from("a"), PathBuf::from("b")]);
+    let config = Config::resolve(
+        Cli::try_parse_from(["lauterbach-trace32-mcp", "--skills", "c"]).expect("parse"),
+        |name| (name == "T32_SKILLS").then(|| "a:b".to_owned()),
+    )
+    .expect("resolve");
+    assert_eq!(config.skills, vec![PathBuf::from("c")]);
+}
+
+#[test]
+fn skill_environment_is_split_and_empty_entries_are_dropped() {
+    use std::path::PathBuf;
+
+    let joined = std::env::join_paths([PathBuf::from("a"), PathBuf::from(""), PathBuf::from("b")])
+        .expect("join paths");
+    let joined = joined.to_string_lossy().into_owned();
+    let cli = Cli::try_parse_from(["lauterbach-trace32-mcp"]).expect("parse");
+    let config = Config::resolve(cli, |name| (name == "T32_SKILLS").then(|| joined.clone()))
+        .expect("resolve");
+    assert_eq!(config.skills, vec![PathBuf::from("a"), PathBuf::from("b")]);
+
+    let cli = Cli::try_parse_from(["lauterbach-trace32-mcp"]).expect("parse");
+    let config =
+        Config::resolve(cli, |name| (name == "T32_SKILLS").then(String::new)).expect("resolve");
+    assert!(
+        config.skills.is_empty(),
+        "an empty value configures no roots"
+    );
+
+    let cli = Cli::try_parse_from(["lauterbach-trace32-mcp"]).expect("parse");
+    let config = Config::resolve(cli, |_| None).expect("resolve");
+    assert!(config.skills.is_empty(), "the default is no roots");
 }
 
 #[test]

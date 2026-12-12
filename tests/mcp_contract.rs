@@ -58,6 +58,7 @@ fn test_config(t32_dir: PathBuf, hints: Option<PathBuf>) -> Config {
         t32_dir: t32_dir.clone(),
         hints,
         cache_dir: t32_dir.join("cache"),
+        skills: Vec::new(),
         verbose: 0,
     }
 }

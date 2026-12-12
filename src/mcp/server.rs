@@ -277,6 +277,7 @@ mod tests {
             t32_dir: PathBuf::from("~/t32"),
             hints: Some(PathBuf::from("~/t32-hints")),
             cache_dir: PathBuf::from("~/.cache/lauterbach-trace32-mcp"),
+            skills: Vec::new(),
             verbose: 0,
         }
     }

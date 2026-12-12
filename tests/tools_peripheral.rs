@@ -209,6 +209,7 @@ fn test_config(t32_dir: &Path) -> Config {
         t32_dir: t32_dir.to_path_buf(),
         hints: None,
         cache_dir: t32_dir.join("cache"),
+        skills: Vec::new(),
         verbose: 0,
     }
 }

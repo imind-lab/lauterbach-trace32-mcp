@@ -94,6 +94,7 @@ fn live_config() -> Config {
         t32_dir: default_t32_dir(),
         hints: None,
         cache_dir: std::env::temp_dir().join("t32-live-cache"),
+        skills: Vec::new(),
         verbose: 0,
     }
 }

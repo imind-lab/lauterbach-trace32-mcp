@@ -81,6 +81,10 @@ pub struct Cli {
     #[arg(long, value_name = "DIR")]
     pub cache_dir: Option<String>,
 
+    /// Skill directory searched for `SKILL.md` definitions (repeatable).
+    #[arg(long, value_name = "DIR")]
+    pub skills: Vec<PathBuf>,
+
     /// Increase logging detail (repeat for more: -vv).
     #[arg(short, long, action = ArgAction::Count)]
     pub verbose: u8,
@@ -97,6 +101,7 @@ pub struct Config {
     pub t32_dir: PathBuf,
     pub hints: Option<PathBuf>,
     pub cache_dir: PathBuf,
+    pub skills: Vec<PathBuf>,
     pub verbose: u8,
 }
 
@@ -222,6 +227,21 @@ impl Config {
                 .unwrap_or_else(|| "~/.cache/lauterbach-trace32-mcp".to_string()),
         );
 
+        // One or more `--skills` values replace the environment entirely;
+        // otherwise `T32_SKILLS` is a platform path list. Empty entries
+        // (from doubled separators or an empty value) configure no root.
+        // `~/` expansion happens in `T32Server::new`, like the other paths.
+        let skills = if !cli.skills.is_empty() {
+            cli.skills
+        } else {
+            match env("T32_SKILLS") {
+                Some(raw) => std::env::split_paths(&raw)
+                    .filter(|path| !path.as_os_str().is_empty())
+                    .collect(),
+                None => Vec::new(),
+            }
+        };
+
         Ok(Self {
             host,
             port,
@@ -231,6 +251,7 @@ impl Config {
             t32_dir,
             hints,
             cache_dir,
+            skills,
             verbose: cli.verbose,
         })
     }

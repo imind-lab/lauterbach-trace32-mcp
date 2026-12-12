@@ -11,6 +11,7 @@ pub mod mcp;
 pub mod model;
 pub mod rcl;
 pub mod schema;
+pub mod skills;
 pub mod tools;
 pub mod util;
 pub mod wire;
