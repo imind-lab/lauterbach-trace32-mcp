@@ -226,7 +226,16 @@
     },
     {
       "additional_properties": null,
-      "arguments": [],
+      "arguments": [
+        {
+          "name": "include_registers",
+          "required": false,
+          "schema": {
+            "default": false,
+            "type": "boolean"
+          }
+        }
+      ],
       "input_schema_type": "object",
       "name": "get_system_info"
     },

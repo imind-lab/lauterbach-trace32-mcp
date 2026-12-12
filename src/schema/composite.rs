@@ -46,8 +46,10 @@ pub fn tools() -> Vec<Tool> {
         ),
         tool(
             "get_system_info",
-            "Report the target CPU name, CPU family and big-endian flag from three PRACTICE queries, leaving unavailable fields null.",
-            json!({}),
+            "Report a structured system status: CPU name, CPU family and big-endian flag plus the configured instance, PowerView core focus, target state and state line; every unavailable field is null, and the full register snapshot is added only with include_registers.",
+            json!({
+                "include_registers": {"type": "boolean", "default": false}
+            }),
             &[],
         ),
         tool(
