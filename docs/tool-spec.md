@@ -40,7 +40,7 @@
 #### 成功/失败判定的特殊工具
 
 - `disconnect`：从不返回错误。
-- `get_context`、`get_source_location`、`evaluate_expression`、`get_system_info`、`backtrace`、`list_functions`、`list_global_variables`：除未连接/入参错误外不返回错误，子查询失败降级为 `null` 或空集合。
+- `get_context`、`get_source_location`、`evaluate_expression`、`get_system_info`、`backtrace`、`list_functions`、`list_global_variables`：除未连接/入参错误外不返回错误，子查询失败降级为 `null` 或空集合；`get_system_info` 例外：`strict` 策略下 `include_registers=true` 返回 `PolicyError`，见 §`get_system_info`。
 - `run_until`：超时**不是**错误；返回 `reached=false` 的成功结果。
 - `evaluate_expression`：表达式求值失败**不是**工具错误；成功结果中带 `error` 字段。
 - `load_per_file`：文件不存在**不是**工具错误；返回 `loaded=false` 的成功结果。
@@ -65,7 +65,7 @@
 | `ApiError` | 通用 API 错误、协议失步 | `TRACE32 API error {code}: {msg}` / `TRACE32 messages out of sync, connection broken` | 固定文本 |
 | `TimeoutError` | 阻塞操作超时 | `TRACE32 operation timed out: {0}` | 固定文本 |
 | `ValueError` | 工具入参错误 | `Invalid arguments: {0}` | 固定文本 |
-| `PolicyError` | 执行策略禁止该工具，或 strict 策略拒绝 skill 脚本（服务端门控，见 §执行策略） | `tool '{name}' is disabled by the '{policy}' execution policy` / `script '<skill>/<script>' is disabled by the 'strict' execution policy: declare "strict": true in its header` | 固定文本 |
+| `PolicyError` | 执行策略禁止该工具、strict 策略拒绝 skill 脚本，或 strict 策略按参数名拒绝 `get_system_info.include_registers`（服务端门控，见 §执行策略） | `tool '{name}' is disabled by the '{policy}' execution policy` / `tool 'get_system_info.include_registers' is disabled by the 'strict' execution policy` / `script '<skill>/<script>' is disabled by the 'strict' execution policy: declare "strict": true in its header` | 固定文本 |
 | `NotImplementedError` | 未实现协议变体 | `{0}` | 无（省略） |
 
 完整 `message`/`suggestion` 原文见 §稳定文本。
@@ -650,7 +650,7 @@ The breakpoint was not present before the delete; nothing was deleted. Use list_
 The breakpoint is still present after the delete command. Retry delete_breakpoint, or use run_command("Break.Delete <address>").
 ```
 
-执行策略（`PolicyError`；服务端门控，与工具入参无关）：
+执行策略（`PolicyError`；服务端门控；按工具名的拒绝与 `get_system_info.include_registers` 参数级拒绝）：
 
 ```text
 tool '{name}' is disabled by the '{policy}' execution policy

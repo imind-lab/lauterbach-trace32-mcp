@@ -108,8 +108,8 @@ const SKILLS_SECTION: &str = "Skills
   optional `script_args` and `timeout` arguments as `run_practice_script`.";
 
 /// The section appended under the `readonly` execution policy. Frozen text:
-/// `tests/mcp_contract.rs` and `docs/tool-spec.md` §执行策略 assert it
-/// byte-for-byte.
+/// `tests/mcp_contract.rs` asserts it byte-for-byte, and `docs/tool-spec.md`
+/// §执行策略 records the same frozen text.
 const READONLY_POLICY: &str = "\
 Execution policy
 - This server runs with the 'readonly' execution policy: tools/list returns
@@ -125,9 +125,9 @@ Execution policy
   T32_EXECUTION_POLICY).";
 
 /// The section appended under the `strict` execution policy. Frozen text:
-/// `tests/mcp_contract.rs` and `docs/tool-spec.md` §执行策略 assert it
-/// byte-for-byte, and the tool list must stay in sync with
-/// `STRICT_WHITELIST` in `src/tools/policy.rs`.
+/// `tests/mcp_contract.rs` asserts it byte-for-byte, `docs/tool-spec.md`
+/// §执行策略 records the same frozen text, and the tool list must stay in
+/// sync with `STRICT_WHITELIST` in `src/tools/policy.rs`.
 const STRICT_POLICY: &str = "\
 Execution policy
 - This server runs with the 'strict' execution policy: tools/list returns
