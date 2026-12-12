@@ -30,6 +30,7 @@ use crate::tools::breakpoint::list_breakpoints_value;
 use crate::tools::connection::state_name;
 use crate::tools::disasm;
 use crate::tools::execution::{read_location, symbol_location, value_u64};
+use crate::tools::policy::ExecutionPolicy;
 use crate::tools::practice::duration_from_seconds;
 use crate::tools::register::{all_registers_value, focus_from_value};
 use crate::tools::{
@@ -563,6 +564,15 @@ pub fn get_system_info(context: ToolContext, arguments: Value) -> ToolFuture {
 
         let args = Args::new(arguments);
         let include_registers = args.b("include_registers").unwrap_or(false);
+        // Parameter-level policy gate: the strict whitelist admits
+        // `get_system_info` for passive status only, so a register snapshot
+        // request is refused before any RCL request is sent.
+        if include_registers && context.config.execution_policy == ExecutionPolicy::Strict {
+            return Err(Error::Policy(
+                "get_system_info.include_registers".to_owned(),
+                "strict".to_owned(),
+            ));
+        }
         Ok(ToolOutput::Json(
             system_status_value(client, &context.config, "default", include_registers).await,
         ))

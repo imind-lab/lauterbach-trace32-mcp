@@ -27,6 +27,7 @@ use lauterbach_trace32_mcp::tools::composite::{
     run_until_timeout, search_address, string_result, symbol_count_expression, symbol_count_note,
     symbol_count_result,
 };
+use lauterbach_trace32_mcp::tools::policy::ExecutionPolicy;
 use lauterbach_trace32_mcp::tools::practice::MAX_TOOL_TIMEOUT;
 use lauterbach_trace32_mcp::tools::{self, ToolContext, ToolOutput};
 use lauterbach_trace32_mcp::wire::{Frame, FrameBody};
@@ -1818,6 +1819,140 @@ async fn get_system_info_include_registers_degrades_to_null_when_enumeration_fai
     assert_eq!(value["registers"], Value::Null);
     assert_eq!(value["cpu"], json!("Cortex-A53"));
     assert_eq!(value["state"], json!(2));
+
+    let mut client = disconnect(&context).await;
+    client.disconnect().await.unwrap();
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn strict_get_system_info_rejects_include_registers_without_rcl_requests() {
+    let (listener, port) = bind_tcp().await;
+    let requests = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&requests);
+    let server = run_server(listener, move |_request| {
+        seen.fetch_add(1, Ordering::SeqCst);
+        (90, b"unexpected request".to_vec())
+    })
+    .await;
+
+    let mut config = test_config();
+    config.execution_policy = ExecutionPolicy::Strict;
+    let context = ToolContext {
+        client: Arc::new(Mutex::new(Some(connect_client(port).await))),
+        config: Arc::new(config),
+        pdf_program: None,
+    };
+
+    let before = requests.load(Ordering::SeqCst);
+    let error = match call(
+        "get_system_info",
+        &context,
+        json!({"include_registers": true}),
+    )
+    .await
+    {
+        Err(error) => error,
+        Ok(_) => panic!("strict policy must reject include_registers"),
+    };
+    assert_eq!(error.category(), "PolicyError");
+    assert_eq!(
+        error.to_string(),
+        "tool 'get_system_info.include_registers' is disabled by the 'strict' execution policy"
+    );
+    assert_eq!(
+        requests.load(Ordering::SeqCst),
+        before,
+        "the policy gate must reject before any RCL request"
+    );
+
+    let mut client = disconnect(&context).await;
+    client.disconnect().await.unwrap();
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn strict_get_system_info_allows_missing_or_false_include_registers() {
+    let (listener, port) = bind_tcp().await;
+    let server = run_server(listener, |request| {
+        match (request.command, request.option) {
+            (0x74, 0x10) => (0, vec![2]),
+            (0x72, _) => match request.text.as_str() {
+                "CPU()" => (0, function_payload(0, "Cortex-A53")),
+                "CPUFAMILY()" => (0, function_payload(0, "ARM")),
+                "SYSTEM.BIGENDIAN()" => (0, function_payload(0x0001, "FALSE()")),
+                "CORE()" => (0, function_payload(0x0008, "0.")),
+                "STATE.TARGET()" => (0, function_payload(0, "stopped")),
+                _ => (90, function_payload(0, "unexpected request")),
+            },
+            _ => (90, b"unexpected request".to_vec()),
+        }
+    })
+    .await;
+
+    let mut config = test_config();
+    config.execution_policy = ExecutionPolicy::Strict;
+    let context = ToolContext {
+        client: Arc::new(Mutex::new(Some(connect_client(port).await))),
+        config: Arc::new(config),
+        pdf_program: None,
+    };
+
+    for arguments in [
+        json!({}),
+        json!({"include_registers": false}),
+        json!({"include_registers": "true"}),
+    ] {
+        let output = call("get_system_info", &context, arguments)
+            .await
+            .expect("strict without JSON true must succeed");
+        assert!(
+            json_output(output).get("registers").is_none(),
+            "registers must not be enumerated when include_registers is not JSON true"
+        );
+    }
+
+    let mut client = disconnect(&context).await;
+    client.disconnect().await.unwrap();
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn readonly_get_system_info_still_returns_registers() {
+    let (listener, port) = bind_tcp().await;
+    let server = run_server(listener, |request| {
+        match (request.command, request.option) {
+            (0x74, 0x10) => (0, vec![2]),
+            (0x72, _) => match request.text.as_str() {
+                "CPU()" => (0, function_payload(0, "Cortex-A53")),
+                "CPUFAMILY()" => (0, function_payload(0, "ARM")),
+                "SYSTEM.BIGENDIAN()" => (0, function_payload(0x0001, "FALSE()")),
+                "CORE()" => (0, function_payload(0x0008, "0.")),
+                "STATE.TARGET()" => (0, function_payload(0, "stopped")),
+                r#"Register.LIST("")"# => (0, function_payload(0x8000, "")),
+                _ => (90, function_payload(0, "unexpected request")),
+            },
+            _ => (90, b"unexpected request".to_vec()),
+        }
+    })
+    .await;
+
+    let mut config = test_config();
+    config.execution_policy = ExecutionPolicy::Readonly;
+    let context = ToolContext {
+        client: Arc::new(Mutex::new(Some(connect_client(port).await))),
+        config: Arc::new(config),
+        pdf_program: None,
+    };
+
+    let output = call(
+        "get_system_info",
+        &context,
+        json!({"include_registers": true}),
+    )
+    .await
+    .expect("readonly keeps register reads available");
+    assert_eq!(json_output(output)["registers"], json!([]));
 
     let mut client = disconnect(&context).await;
     client.disconnect().await.unwrap();

@@ -826,6 +826,50 @@ async fn readonly_policy_allows_read_tools_and_denies_writes_end_to_end() {
 }
 
 #[tokio::test]
+async fn strict_get_system_info_rejects_include_registers_end_to_end() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use lauterbach_trace32_mcp::tools::policy::ExecutionPolicy;
+
+    let requests = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&requests);
+    let (listener, port) = bind_mock().await;
+    let server = spawn_mock(listener, move |_request| {
+        seen.fetch_add(1, Ordering::SeqCst);
+        (90, b"unexpected request".to_vec())
+    })
+    .await;
+
+    let mut config = e2e_config(port, scratch_dir(port));
+    config.execution_policy = ExecutionPolicy::Strict;
+    let client = connect_server(config).await;
+    let _ = connect_via_tool(&client, port).await;
+
+    let before = requests.load(Ordering::SeqCst);
+    let value = call_err(
+        &client,
+        "get_system_info",
+        json!({"include_registers": true}),
+    )
+    .await;
+    assert_eq!(value["error"], json!("PolicyError"));
+    assert_eq!(
+        value["message"],
+        json!(
+            "tool 'get_system_info.include_registers' is disabled by the 'strict' execution policy"
+        )
+    );
+    assert_eq!(
+        requests.load(Ordering::SeqCst),
+        before,
+        "no RCL request may precede the policy gate"
+    );
+
+    client.cancel().await.expect("cancel client");
+    server.await.unwrap();
+}
+
+#[tokio::test]
 async fn get_and_set_practice_macro_round_trip() {
     // R.2023.02 live verification: the single-line command channel does not
     // substitute PRACTICE macro references, so `get_practice_macro` clears

@@ -230,7 +230,9 @@ CLI `--execution-policy` / 环境变量 `T32_EXECUTION_POLICY`，**默认
 - `strict` 与 skills 机制（P2-8）合并使用：`strict` 策略下
   `run_skill_script` 只运行头部声明 `"strict": true` 的 skill 脚本，
   其余 skill 脚本返回 `PolicyError` 且不发送任何 RCL 请求（见
-  §`run_skill_script`）。
+  §`run_skill_script`）；
+- `strict` 下 `get_system_info.include_registers` 被参数级拒绝（JSON
+  `true` → `PolicyError`，且不发送任何 RCL 请求）。
 
 ### server instructions 的策略段（冻结）
 
@@ -2095,7 +2097,7 @@ PowerView 核焦点、目标状态与状态行，以及可选的寄存器快照�
 
 | 参数 | 类型 | 必填 | 默认 | 允许值 / 说明 |
 |---|---|---|---|---|
-| `include_registers` | boolean | 否 | `false` | 仅 JSON bool 生效；其他类型按 `false` |
+| `include_registers` | boolean | 否 | `false` | 仅 JSON bool 生效；其他类型按 `false`；`strict` 策略下 JSON `true` 返回 `PolicyError`，不读取任何寄存器 |
 
 **成功结果**
 
@@ -2123,7 +2125,10 @@ PowerView 核焦点、目标状态与状态行，以及可选的寄存器快照�
 
 **错误**
 
-- 仅未连接 → `RuntimeError`。
+- 未连接 → `RuntimeError`。
+- `strict` + `include_registers=true` → `PolicyError`，message
+  `tool 'get_system_info.include_registers' is disabled by the 'strict' execution policy`，
+  且不发送任何 RCL 请求。
 
 **副作用**：无（`include_registers=true` 时读取全部寄存器）。
 
