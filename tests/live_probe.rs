@@ -1845,3 +1845,76 @@ async fn live_list_view_probe() {
     }
     println!("list view probe done");
 }
+
+/// Observational probe: record how real TRACE32 answers `run_command` with
+/// the `device_prompt` prefixes the whitelist allows. The prefix semantics
+/// differ per device, so this probe never fails on acceptance — it only
+/// prints the complete result of each call for the verification report.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires a live TRACE32 session; run with T32_INTEGRATION=1 --ignored"]
+async fn live_device_prompt_probe() {
+    use lauterbach_trace32_mcp::config::{Config, Protocol};
+    use lauterbach_trace32_mcp::rcl::RclClient;
+    use lauterbach_trace32_mcp::tools::{ToolContext, ToolOutput, registry};
+    use serde_json::json;
+
+    if std::env::var("T32_INTEGRATION").as_deref() != Ok("1") {
+        eprintln!("skipped: set T32_INTEGRATION=1 and pass --ignored to run");
+        return;
+    }
+    let host = std::env::var("T32_HOST").unwrap_or_else(|_| "localhost".to_owned());
+    let port: u16 = std::env::var("T32_PORT")
+        .unwrap_or_else(|_| "20000".to_owned())
+        .parse()
+        .unwrap();
+
+    let client = RclClient::connect(&host, port, Protocol::Tcp, Duration::from_secs(60))
+        .await
+        .expect("connect");
+    let context = ToolContext {
+        client: std::sync::Arc::new(tokio::sync::Mutex::new(Some(client))),
+        config: std::sync::Arc::new(Config {
+            host: host.clone(),
+            port,
+            protocol: Protocol::Tcp,
+            timeout: Duration::from_secs(60),
+            execution_policy: lauterbach_trace32_mcp::tools::policy::ExecutionPolicy::Unrestricted,
+            t32_dir: std::path::PathBuf::from("C:\\T32"),
+            hints: None,
+            cache_dir: std::path::PathBuf::from(".t32-cache"),
+            verbose: 0,
+        }),
+        pdf_program: None,
+    };
+
+    async fn call(context: &ToolContext, name: &str, args: serde_json::Value) -> String {
+        let definition = registry()
+            .iter()
+            .find(|def| def.name == name)
+            .expect("tool registered");
+        match (definition.handler)(context_with(context), args).await {
+            Ok(ToolOutput::Text(text)) => format!("Ok(text) {text:?}"),
+            Ok(ToolOutput::Json(value)) => format!("Ok(json) {value}"),
+            Err(error) => format!("Err {error}"),
+        }
+    }
+
+    for prompt in ["B::", "::"] {
+        println!("[device_prompt {prompt:?}] run_command PRINT \"device-prompt-probe\"");
+        println!(
+            "  -> {}",
+            call(
+                &context,
+                "run_command",
+                json!({"command": "PRINT \"device-prompt-probe\"", "device_prompt": prompt})
+            )
+            .await
+        );
+    }
+
+    let mut slot = context.client.lock().await;
+    if let Some(client) = slot.as_mut() {
+        let _ = client.disconnect().await;
+    }
+    println!("device prompt probe done");
+}

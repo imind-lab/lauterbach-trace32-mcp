@@ -338,7 +338,13 @@ Execute a PRACTICE command exactly as supplied:
 run_command("SYStem.Up")
 run_command("Data.dump 0x20000000")
 run_command("Register.Set PC 0x0")
+run_command("Symbol.SYmbol", device_prompt="B::")
 ```
+
+`device_prompt` prepends an optional device prompt prefix (such as `B::` or
+`::`) to the wire text. Only ASCII letters, digits, and `::` pairs are
+accepted, up to 10 characters; anything else is rejected before a request is
+sent.
 
 #### `evaluate_function`
 

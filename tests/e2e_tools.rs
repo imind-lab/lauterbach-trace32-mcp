@@ -450,6 +450,59 @@ async fn run_command_echoes_the_command_text() {
 }
 
 #[tokio::test]
+async fn run_command_device_prompt_end_to_end() {
+    let (client, server, _connected) = setup(|request| match (request.command, request.option) {
+        (0x72, 0x04) if request.text == "B::Symbol.SYmbol" => (0, Vec::new()),
+        _ => (90, b"unexpected request".to_vec()),
+    })
+    .await;
+
+    let text = text_of(
+        &call_raw(
+            &client,
+            "run_command",
+            json!({"command": "Symbol.SYmbol", "device_prompt": "B::"}),
+        )
+        .await,
+    );
+    assert_eq!(text, "Command executed: B::Symbol.SYmbol");
+
+    client.cancel().await.expect("cancel client");
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn run_command_rejects_an_invalid_device_prompt_end_to_end() {
+    // The whitelist check runs before any RCL request: the mock answers
+    // every command frame with an error, so a leaked request would surface
+    // as a CommandError instead of the frozen ValueError envelope.
+    let (client, server, _connected) = setup(|_request| (90, b"unexpected request".to_vec())).await;
+
+    let payload = call_err(
+        &client,
+        "run_command",
+        json!({"command": "Symbol.SYmbol", "device_prompt": "B::;"}),
+    )
+    .await;
+    assert_eq!(payload["error"], json!("ValueError"));
+    assert_eq!(
+        payload["message"],
+        json!(
+            "Invalid arguments: device_prompt may contain only ASCII letters, digits, and '::' pairs (max 10 characters)"
+        )
+    );
+    assert!(
+        payload["suggestion"]
+            .as_str()
+            .is_some_and(|text| !text.is_empty()),
+        "the error must carry a suggestion: {payload}"
+    );
+
+    client.cancel().await.expect("cancel client");
+    server.await.unwrap();
+}
+
+#[tokio::test]
 async fn evaluate_function_decodes_the_boolean_result() {
     let (client, server, _connected) = setup(|request| match (request.command, request.option) {
         (0x72, 0x05) if request.text == "BOOLEAN(TRUE())" => {

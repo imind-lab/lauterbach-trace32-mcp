@@ -767,3 +767,11 @@ SPR 跨核需要**焦点切换/恢复**（`CO` 标签对 SPR 通道无效是真�
 语义是总线错误，连接健康）。`get_context` 忽略 core 参数属既定行为
 （返回焦点核），用户侧将 `get_context(core=2)` 的输出当作"core 2 存在"
 的证据是本次误报链的起点——已在核范围建议中给出 `CORE()` 查询指引。
+
+## 15. 2026-12-12 P1-7 `run_command` device_prompt 探针（未执行）
+
+`tests/live_probe.rs` 新增 `live_device_prompt_probe`（`#[ignore]`，需
+`T32_INTEGRATION=1 --ignored`）：依次以 `B::`、`::` 前缀执行
+`PRINT "device-prompt-probe"`，用 `println!` 记录每次调用的完整 Ok/Err
+文本，不因 T32 是否接受前缀而失败。本次实现环境无 TRACE32 会话，探针
+**未执行**；前缀在真机上的接受度与消息区表现留待下次联调采集。

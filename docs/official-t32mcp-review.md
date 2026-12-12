@@ -110,6 +110,7 @@
 - [x] P0-1 执行策略（`--execution-policy`）
 - [x] P0-2 `run_practice_script` 脚本头部参数校验
 - [x] P0-3 脚本接口版本号（随 P0-2 一并落地）
+- [x] P1-7 run_command device_prompt 受限校验
 - [ ] P1/P2/P3 待排期（见上）
 
 > 合规：参考其公开实现仅作行为依据；后续实现按 CLAUDE.md 规范先行 +
