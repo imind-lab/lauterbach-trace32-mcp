@@ -15,7 +15,8 @@ MCP Resources（`trace32://docs`、`trace32://skills[/<name>]`、`trace32://hint
 
 1. `docs/tool-spec.md` —— 工具入参、成功结果 JSON、错误语义、固定文本、降级规则；
 2. `docs/protocol-spec.md` —— RCL 线协议字节布局、握手、请求/响应、对象编码；
-3. Lauterbach 官方资料（`api_remote_c.pdf`、`app_remote_control.pdf`、`help.t32`、
+3. `docs/message-channel-audit.md` —— 脚本消息通道（`T32_GetMessage`）审计：官方类型表、中止位判定与 FIFO 风险逐项结论；
+4. Lauterbach 官方资料（`api_remote_c.pdf`、`app_remote_control.pdf`、`help.t32`、
    官方 C API 源码，仅作行为参考）与真实 TRACE32 联调结果。
 
 规范有歧义时，先对照官方资料或真实 T32 行为确认，不得凭猜测实现；无法对齐的
@@ -108,7 +109,7 @@ MCP Resources（`trace32://docs`、`trace32://skills[/<name>]`、`trace32://hint
 | MCP 表面 | `tests/mcp_contract.rs`、`tests/resources_contract.rs` |
 | 工具 handler | `tests/tools_*.rs`（纯辅助 + 回环/空连接路径） |
 | 进程冒烟 | `tests/smoke.rs`、`tests/smoke_stdio.rs` |
-| 真机联调 | `tests/integration_t32.rs`（连接冒烟）、`tests/live_t32.rs`（60 工具全量 harness）、`tests/live_probe.rs`（硬件行为探针）——均 `#[ignore]`，需 `T32_INTEGRATION=1`；结果记录于 `docs/live-verification-report.md` |
+| 真机联调 | `tests/integration_t32.rs`（连接冒烟）、`tests/live_t32.rs`（60 工具全量 harness）、`tests/live_probe.rs`（硬件行为探针）——均 `#[ignore]`，需 `T32_INTEGRATION=1`；结果记录于 `docs/live-verification-report.md`（脚本消息通道审计见 `docs/message-channel-audit.md`，其探针记录位为该报告 §18，待执行） |
 
 约束：
 

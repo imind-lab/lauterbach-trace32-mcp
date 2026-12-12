@@ -902,7 +902,7 @@ op0<<16 | op1<<12 | CRn<<8 | CRm<<4 | op2
 ```
 
 - `text`（string）：消息行文本。
-- `type`（integer）：T32 消息类型码（精确数值域见 §待确认项）。
+- `type`（integer）：T32 消息类型码（原始 u16）：官方取值 `0` OK、`1` General Information、`2` Error、`8` Status Information、`16` Error Information、`32` Temporary Display、`64` Temporary Information，位可组合；未知位原样返回（见 `docs/message-channel-audit.md`）。
 - `note`（string，可选）：当 `text` 小写包含 `breakpoint configuration invalid` 时出现，原文见 §稳定文本。
 
 **错误**
@@ -1284,7 +1284,7 @@ AArch64 SPR 回退：
 **脚本中止检测（等待模式）**：T32 对 `DO` 的 RCL 响应在脚本中止时**仍为成功**——执行期错误只写入消息区（`api_remote_c.pdf` `T32_Cmd`："Errors caused while executing the command are not reported … use the call `T32_GetMessage()` and check the message type"）。因此等待模式在 `DO` 前先 `PRINT` 一条本次调用唯一的哨兵行（`mcp-script-sentinel-<n>`，进程内递增计数器），`DO` 返回后有界地读取 `T32_GetMessage`（`0x76`，上限 `SCRIPT_MESSAGE_DRAIN_CAP = 512` 次读，读到空行即止）：
 
 - 哨兵行之前读到的行属于更早的活动，全部忽略（防止陈旧错误行误报）；
-- 哨兵行之后、消息类型位掩码含错误位（`2` = Error、`16` = Error Information，二者按位检测）的非空行视为脚本错误，按首次出现顺序去重合并；
+- 哨兵行之后、消息类型位掩码含错误位（`2` = Error、`16` = Error Information，二者按位检测；来源 `api_remote_c.pdf` `T32_GetMessage`——官方七项类型位可组合，故组合位 `18`（`2|16`）、`26`（`2|8|16`）等同样命中，`8`/`32`/`64` 与不含错误位的未知位不算中止；见 `docs/message-channel-audit.md`）的非空行视为脚本错误，按首次出现顺序去重合并；
 - 检测到错误行 → `PracticeError`，消息为 `script aborted: <错误行；错误行…>`（行文本去除首尾空白）；报告错误前发送一条顶层 `ENDDO`（见下方"中止清栈"）；
 - 读数达到上限仍未见到哨兵行 → 无法归因，按成功返回（文档化限制）；
 - 消息区同一行会被 T32 重复返回多次（每个打开的 AREA 窗口一份），去重依赖文本比较而非读数。
@@ -2881,11 +2881,10 @@ PowerView 核焦点、目标状态与状态行，以及可选的寄存器快照�
 
 以下行为无法在本轮允许读取的范围内完全确认；实现时应以真实 TRACE32 行为或评审结论补齐，不得凭猜测固化：
 
-1. `get_message.type` 的精确数值类型/取值域（JSON 已确认为数字；可能为 u16 消息类型码）。
-2. `step`、`step_asm`、`step_hll` 的 T32 操作族（决定 FN1–FN4 映射的具体错误类别）；`run_practice_script`、`get_practice_macro`、`set_practice_macro` 的操作族同理。
-3. 断点 Display 中 `action` 段在取值 0–4 以外的渲染（实测 0–4 均为 `NONE`）。
-4. `PerFile.title` 的来源与提取规则（实测恒为空字符串）。
-5. `search_trace32_docs` 摘录窗口的精确字符边界、去重规则与“每文档最多 5 条”的实现细节（实测最多 5 条、换行以 ` | ` 连接）。
-6. `write_memory` 传入空 `data` 时对 T32 发起 0 字节写入的结果。
-7. `get_practice_macro` 返回 `name` 的规范化规则（是否去除前导 `&`、是否保留大小写）。
-8. PDF 扩展名匹配是否大小写敏感（当前仅验证 `.pdf` 小写）。
+1. `step`、`step_asm`、`step_hll` 的 T32 操作族（决定 FN1–FN4 映射的具体错误类别）；`run_practice_script`、`get_practice_macro`、`set_practice_macro` 的操作族同理。
+2. 断点 Display 中 `action` 段在取值 0–4 以外的渲染（实测 0–4 均为 `NONE`）。
+3. `PerFile.title` 的来源与提取规则（实测恒为空字符串）。
+4. `search_trace32_docs` 摘录窗口的精确字符边界、去重规则与“每文档最多 5 条”的实现细节（实测最多 5 条、换行以 ` | ` 连接）。
+5. `write_memory` 传入空 `data` 时对 T32 发起 0 字节写入的结果。
+6. `get_practice_macro` 返回 `name` 的规范化规则（是否去除前导 `&`、是否保留大小写）。
+7. PDF 扩展名匹配是否大小写敏感（当前仅验证 `.pdf` 小写）。
