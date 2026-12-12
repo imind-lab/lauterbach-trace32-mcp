@@ -83,6 +83,7 @@ fn test_config(t32_dir: &Path) -> Config {
         port: 1,
         protocol: Protocol::Tcp,
         timeout: Duration::from_millis(50),
+        execution_policy: lauterbach_trace32_mcp::tools::policy::ExecutionPolicy::Unrestricted,
         t32_dir: t32_dir.to_path_buf(),
         hints: None,
         cache_dir: t32_dir.join("cache"),

@@ -90,6 +90,7 @@ fn live_config() -> Config {
         // Generous per-RCL-exchange deadline: a real debugger can be slow to
         // answer, but 20s still bounds one hung call.
         timeout: Duration::from_secs_f64(timeout_secs),
+        execution_policy: lauterbach_trace32_mcp::tools::policy::ExecutionPolicy::Unrestricted,
         t32_dir: default_t32_dir(),
         hints: None,
         cache_dir: std::env::temp_dir().join("t32-live-cache"),

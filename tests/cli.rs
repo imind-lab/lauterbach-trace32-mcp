@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use clap::Parser;
 use lauterbach_trace32_mcp::config::{Config, Protocol};
+use lauterbach_trace32_mcp::tools::policy::ExecutionPolicy;
 
 fn parse(args: &[&str]) -> Config {
     Config::from_iter(std::iter::once("lauterbach-trace32-mcp").chain(args.iter().copied()))
@@ -25,6 +26,9 @@ fn defaults_match_contract() {
         c.cache_dir.to_string_lossy(),
         "~/.cache/lauterbach-trace32-mcp"
     );
+    // The execution policy defaults to unrestricted so existing deployments
+    // keep the full 59-tool surface.
+    assert_eq!(c.execution_policy, ExecutionPolicy::Unrestricted);
     assert_eq!(c.verbose, 0);
 }
 

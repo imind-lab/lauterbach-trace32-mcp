@@ -54,6 +54,7 @@ fn test_config(t32_dir: PathBuf, hints: Option<PathBuf>) -> Config {
         port: 1,
         protocol: Protocol::Tcp,
         timeout: Duration::from_millis(50),
+        execution_policy: lauterbach_trace32_mcp::tools::policy::ExecutionPolicy::Unrestricted,
         t32_dir: t32_dir.clone(),
         hints,
         cache_dir: t32_dir.join("cache"),
@@ -174,16 +175,148 @@ async fn initialize_advertises_guidance_for_using_the_server() {
 #[test]
 fn instructions_append_configured_hints_verbatim() {
     use lauterbach_trace32_mcp::mcp::instructions;
+    use lauterbach_trace32_mcp::tools::policy::ExecutionPolicy;
 
-    let base = instructions(None);
+    let base = instructions(None, ExecutionPolicy::Unrestricted);
     assert!(!base.is_empty());
 
-    let with_hints = instructions(Some("Project hint: break at main."));
+    let with_hints = instructions(
+        Some("Project hint: break at main."),
+        ExecutionPolicy::Unrestricted,
+    );
     assert_eq!(
         with_hints,
         format!("{base}\n\nProject hint: break at main.")
     );
 
     // Empty hints are ignored rather than producing a dangling separator.
-    assert_eq!(instructions(Some("")), base);
+    assert_eq!(instructions(Some(""), ExecutionPolicy::Unrestricted), base);
+}
+
+#[test]
+fn instructions_name_a_non_default_execution_policy() {
+    use lauterbach_trace32_mcp::mcp::instructions;
+    use lauterbach_trace32_mcp::tools::policy::ExecutionPolicy;
+
+    // The default policy keeps the baseline text byte-for-byte stable.
+    let base = instructions(None, ExecutionPolicy::Unrestricted);
+    assert!(!base.contains("Execution policy"));
+
+    for policy in [ExecutionPolicy::Readonly, ExecutionPolicy::Strict] {
+        let text = instructions(None, policy);
+        assert!(
+            text.contains(&format!(
+                "runs with the '{}' execution policy",
+                policy.name()
+            )),
+            "policy section missing for {}: {text}",
+            policy.name()
+        );
+        assert!(text.contains("PolicyError"));
+        assert!(text.contains("--execution-policy"));
+        // The baseline guidance is still present after the policy section.
+        assert!(text.contains("TRACE32"));
+    }
+
+    // Hints still come last, verbatim.
+    let with_hints = instructions(Some("hint text"), ExecutionPolicy::Strict);
+    assert!(with_hints.ends_with("\n\nhint text"));
+}
+
+#[tokio::test]
+async fn readonly_policy_filters_tools_list_and_dispatch() {
+    use lauterbach_trace32_mcp::tools::policy::ExecutionPolicy;
+
+    let dir = TempDir::new("policy-readonly");
+    let mut config = test_config(dir.path().to_path_buf(), None);
+    config.execution_policy = ExecutionPolicy::Readonly;
+    let client = connect(config).await;
+
+    let result = client.list_tools(None).await.expect("list tools");
+    let names: Vec<&str> = result.tools.iter().map(|tool| tool.name.as_ref()).collect();
+    // 34 Read-class tools out of the full 59.
+    assert_eq!(names.len(), 34, "names: {names:?}");
+    for allowed in ["read_memory", "get_state", "connect"] {
+        assert!(names.contains(&allowed), "missing read tool {allowed}");
+    }
+    for denied in [
+        "go",
+        "write_memory",
+        "set_breakpoint",
+        "run_practice_script",
+    ] {
+        assert!(!names.contains(&denied), "denied tool listed: {denied}");
+    }
+
+    // Dispatch is gated before the handler runs: the target is not
+    // connected, yet the rejection is a PolicyError, not a RuntimeError.
+    let request = CallToolRequestParams::new("go");
+    let result = client.call_tool(request).await.expect("call tool");
+    assert_eq!(result.is_error, Some(true));
+    let payload: Value = serde_json::from_str(text_of(&result)).expect("error payload");
+    assert_eq!(
+        payload.get("error").and_then(Value::as_str),
+        Some("PolicyError"),
+        "payload: {payload}"
+    );
+    assert_eq!(
+        payload.get("message").and_then(Value::as_str),
+        Some("tool 'go' is disabled by the 'readonly' execution policy"),
+        "payload: {payload}"
+    );
+    let suggestion = payload
+        .get("suggestion")
+        .and_then(Value::as_str)
+        .expect("policy suggestion");
+    assert!(
+        suggestion.contains("--execution-policy unrestricted"),
+        "{suggestion}"
+    );
+
+    client.cancel().await.expect("cancel client");
+}
+
+#[tokio::test]
+async fn strict_policy_advertises_only_the_whitelist() {
+    use lauterbach_trace32_mcp::tools::policy::ExecutionPolicy;
+
+    let dir = TempDir::new("policy-strict");
+    let mut config = test_config(dir.path().to_path_buf(), None);
+    config.execution_policy = ExecutionPolicy::Strict;
+    let client = connect(config).await;
+
+    let result = client.list_tools(None).await.expect("list tools");
+    let names: Vec<&str> = result.tools.iter().map(|tool| tool.name.as_ref()).collect();
+    assert_eq!(names.len(), 15, "names: {names:?}");
+    assert!(names.contains(&"get_state"));
+    assert!(names.contains(&"get_trace_state"));
+    // Read-class tools outside the whitelist are denied too.
+    assert!(!names.contains(&"read_memory"));
+    assert!(!names.contains(&"get_context"));
+
+    // A whitelisted tool reaches its handler (NotConnected without a
+    // session); a non-whitelisted one is stopped at the gate.
+    let allowed = client
+        .call_tool(CallToolRequestParams::new("get_state"))
+        .await
+        .expect("call tool");
+    let payload: Value = serde_json::from_str(text_of(&allowed)).expect("error payload");
+    assert_eq!(
+        payload.get("error").and_then(Value::as_str),
+        Some("RuntimeError"),
+        "payload: {payload}"
+    );
+
+    let denied = client
+        .call_tool(CallToolRequestParams::new("read_memory"))
+        .await
+        .expect("call tool");
+    let payload: Value = serde_json::from_str(text_of(&denied)).expect("error payload");
+    assert_eq!(
+        payload.get("error").and_then(Value::as_str),
+        Some("PolicyError"),
+        "payload: {payload}"
+    );
+
+    client.cancel().await.expect("cancel client");
 }

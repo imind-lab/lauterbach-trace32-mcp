@@ -55,6 +55,7 @@ relies on the MIT or Apache-2.0 option; the LGPL-2.1-or-later option of
 | `equivalent` | 1.0.3 | Apache-2.0 OR MIT |
 | `errno` | 0.3.15 | MIT OR Apache-2.0 |
 | `find-msvc-tools` | 0.1.17 | MIT OR Apache-2.0 |
+| `foldhash` | 0.2.0 | Zlib |
 | `futures` | 0.3.34 | MIT OR Apache-2.0 |
 | `futures-channel` | 0.3.34 | MIT OR Apache-2.0 |
 | `futures-core` | 0.3.34 | MIT OR Apache-2.0 |
@@ -102,6 +103,7 @@ relies on the MIT or Apache-2.0 option; the LGPL-2.1-or-later option of
 | `redox_syscall` | 0.5.18 | MIT |
 | `ref-cast` | 1.0.27 | MIT OR Apache-2.0 |
 | `ref-cast-impl` | 1.0.27 | MIT OR Apache-2.0 |
+| `regex` | 1.13.2 | MIT OR Apache-2.0 |
 | `regex-automata` | 0.4.19 | MIT OR Apache-2.0 |
 | `regex-syntax` | 0.8.12 | MIT OR Apache-2.0 |
 | `rmcp` | 3.12.1 | Apache-2.0 |
@@ -314,6 +316,10 @@ instead.
 
 - Copyright (c) 2014 Alex Crichton
 
+### `foldhash` 0.2.0
+
+- Copyright (c) 2024 Orson Peters
+
 ### `futures` 0.3.34
 
 - Copyright (c) 2016 Alex Crichton
@@ -516,6 +522,10 @@ instead.
 ### `ref-cast-impl` 1.0.27
 
 - Authors from crate metadata (no copyright line in license files): `David Tolnay <dtolnay@gmail.com>`.
+
+### `regex` 1.13.2
+
+- Copyright (c) 2014 The Rust Project Developers
 
 ### `regex-automata` 0.4.19
 

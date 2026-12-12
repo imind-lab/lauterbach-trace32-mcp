@@ -65,6 +65,7 @@
 | `ApiError` | 通用 API 错误、协议失步 | `TRACE32 API error {code}: {msg}` / `TRACE32 messages out of sync, connection broken` | 固定文本 |
 | `TimeoutError` | 阻塞操作超时 | `TRACE32 operation timed out: {0}` | 固定文本 |
 | `ValueError` | 工具入参错误 | `Invalid arguments: {0}` | 固定文本 |
+| `PolicyError` | 执行策略禁止该工具（服务端门控，见 §执行策略） | `tool '{name}' is disabled by the '{policy}' execution policy` | 固定文本 |
 | `NotImplementedError` | 未实现协议变体 | `{0}` | 无（省略） |
 
 完整 `message`/`suggestion` 原文见 §稳定文本。
@@ -182,6 +183,50 @@
 - `size`：`u64`；`0` 合法。
 - `length`：`u64` 后转 `usize`。
 - `read_memory_typed`/`write_memory_typed` 的类型/字节序在 handler 内再次校验，非法值返回 `ValueError`（即使 schema 已限定）。
+
+## 执行策略
+
+借鉴官方 `t32mcp` 的执行策略安全模型（见 `docs/official-t32mcp-review.md` P0-1）；
+CLI `--execution-policy` / 环境变量 `T32_EXECUTION_POLICY`，**默认
+`unrestricted`**（向后兼容：既有部署行为不变）。
+
+**策略定义**
+
+| 策略 | 允许的工具 | 用途 |
+|---|---|---|
+| `unrestricted`（默认） | 全部 59 个工具 | 与未配置策略时完全一致 |
+| `readonly` | 仅"读"类工具（见下） | 只读调查会话：禁止写目标/改执行/跑 PRACTICE |
+| `strict` | 仅被动白名单（见下） | 最高防护：只给状态与静态信息，不给目标内容读 |
+
+**工具分类**（实现集中在 `src/tools/policy.rs`，其余工具默认 Read 类）：
+
+| 类 | 判别标准 | 成员 |
+|---|---|---|
+| `Control` | 改变目标执行 | `go` `break_` `step` `step_asm` `step_hll` `step_over` `go_up` `go_return` `reset_cpu` `run_until` |
+| `Write` | 写目标/调试器状态 | `write_memory` `write_memory_typed` `write_register` `write_variable` `set_breakpoint` `delete_breakpoint` `set_breakpoint_at_symbol` `set_practice_macro` `load_per_file` |
+| `Practice` | 执行任意 PRACTICE/代码 | `run_command` `run_practice_script` `stop_practice_script` `evaluate_function` `evaluate_expression` `run_lua_script` |
+| `Read` | 其余全部 | `connect` `disconnect` `ping` `get_state` `get_message` 及全部只读工具 |
+
+**strict 白名单**（冻结；必须是 Read 类的子集）：
+
+`connect` `disconnect` `ping` `get_state` `get_message` `get_system_info`
+`get_trace_state` `read_trace` `get_window_content` `get_practice_state`
+`list_trace32_docs` `search_trace32_docs` `address_translate`
+`list_per_files` `per_read_register`
+
+**行为**
+
+- `tools/list` 仅返回当前策略允许的工具；
+- 直接调用不允许的工具 → 服务端返回结构化错误信封，`error` 类别
+  `PolicyError`（`isError`），message 与 suggestion 见 §稳定文本；策略在
+  运行期不可变更，须重启服务；
+- schema 契约（`docs/baseline/contract.json`）冻结**全量** 59 工具，与
+  策略无关（策略是运行时过滤，不改变声明面）；
+- server instructions 在非默认策略下追加一段策略说明（默认 `unrestricted`
+  不追加，保持基线文本稳定）；
+- 策略只影响工具可用性，不影响资源（`trace32://docs` / `trace32://hints`）；
+- 预留：`strict` 与未来 skills 机制（P2-8）的 `"strict": true` 脚本许可
+  合并使用。
 
 ## 结果字段总表
 
@@ -551,6 +596,39 @@ The breakpoint was not present before the delete; nothing was deleted. Use list_
 ```text
 The breakpoint is still present after the delete command. Retry delete_breakpoint, or use run_command("Break.Delete <address>").
 ```
+
+执行策略（`PolicyError`；服务端门控，与工具入参无关）：
+
+```text
+tool '{name}' is disabled by the '{policy}' execution policy
+```
+
+其 suggestion：
+
+```text
+The server runs with the '{policy}' execution policy. This tool is not in the policy's allowed set; start the server with --execution-policy unrestricted (or another policy that includes it) to enable it.
+```
+
+脚本头部校验（`script_args` 提供时）错误消息（均为 `ValueError`，`Invalid arguments: ` 前缀后接）：
+
+```text
+script header is not valid JSON: {e}
+script header interface {i} exceeds the supported interface v1; upgrade the server or remove script_args
+script header interface {i} is not supported; expected 1 (SCRIPT_INTERFACE_VERSION)
+unknown script header key: {key}
+script header argument {name} must declare exactly one of type, pattern, or enum
+script header argument {name} declares an unknown type {type}
+script header argument {name} declares a pattern that is not a string
+script header argument {name} declares an enum that is not a string array
+unknown script argument: {name}
+missing required script argument: {name}
+script argument {name} does not match its declared pattern
+script argument {name} is not one of the declared enum values
+script argument {name} has type {type} but the value is not a string
+script argument key or value contains whitespace: pass arguments without spaces or use set_practice_macro instead
+```
+
+`script_args` 传参行（校验通过后追加到 `DO` 命令的 `key=value` 行）与脚本头部示例见 `run_practice_script` 参数说明。
 
 #### 固定格式
 
@@ -1123,6 +1201,7 @@ AArch64 SPR 回退：
 | 参数 | 类型 | 必填 | 默认 | 允许值 / 说明 |
 |---|---|---|---|---|
 | `script_path` | string | 是 | — | CMM 路径，可含脚本参数 |
+| `script_args` | object | 否 | 无 | 脚本入参（键值均为 string）；**仅在提供时**触发脚本头部声明式校验与传参（见下文）；缺失则该调用与既有行为完全一致 |
 | `timeout` | number/string | 否 | `300`（秒） | 任意数值；JSON 数字或数字字符串（trimmed）生效；**其余值（缺失/非数字）→ 默认 300 秒上限**（`run_practice_script` 持有共享连接，无界默认会让永不结束的脚本阻塞全部工具与 `stop_practice_script` 中止路径）；≤0/NaN → 0 超时（fire-and-forget：命令仍会发送，但不等待完成）；显式超大值 → 最长可表示时长（此时连接占用同样具有界） |
 
 **成功结果**
@@ -1140,6 +1219,32 @@ AArch64 SPR 回退：
 - 消息区同一行会被 T32 重复返回多次（每个打开的 AREA 窗口一份），去重依赖文本比较而非读数。
 
 **LF 行尾兼容**：T32（R.2023.02 真机验证）对 **LF-only** 脚本文件解析错乱（例如 `GLOBAL &g1=4711` 报 "illegal macro name"，宏赋值失效、脚本文本错位执行——实测一块来自 Linux 环境的 LF 板级脚本因此从未加载 ELF）。工具在 `DO` 前读取脚本文件字节：检测到裸 `\n`（前一字节非 `\r`）时，把全部行尾归一为 CRLF 写入临时副本 `%TEMP%\t32-mcp-script-<n>.cmm` 并 `DO` 该副本；否则直接 `DO` 原路径。文件不可读或副本写入失败 → 回退 `DO` 原路径（由 T32 报告其自身错误，保持既有行为）。成功文本仍报**原始** `script_path`。等待与 fire-and-forget 两种模式同样处理。
+
+**脚本头部声明式校验（`script_args` 提供时）**：借鉴官方 t32mcp 的 PRACTICE 脚本头部契约（见 `docs/official-t32mcp-review.md` P0-2）。工具首先读取 `script_path` 引用的本地文件（**server 与脚本同机部署时**；读取失败 → 校验与传参整体跳过，行为与未提供 `script_args` 一致）：
+
+1. 解析文件**起始注释块**（`;` 或 `//` 前缀行，含空行）中的首个完整 JSON 对象——脚本头部。头部声明：
+   - `interface`（可选）：脚本接口版本；`> 1`（`SCRIPT_INTERFACE_VERSION`）→ 拒绝；`0` 或其他 ≠ 1 → 拒绝；
+   - `strict`（可选，布尔）：预留（P2-8 skills 严格策略）；本版只解析不强制；
+   - `arguments`（可选，对象）：每个参数名 → `{type|pattern|enum}`（**三选一**，多填或未知键 → 拒绝）+ `optional`（布尔，默认 false）；
+   - **未知键 → 拒绝**。
+2. 头部不存在 → 不校验、不传参（与官方非 strict 的警告语义对齐为"跳过"，成功文本不变）。
+3. 头部存在但 JSON 非法 → `ValueError`（消息固定文本见 §稳定文本）。
+4. 校验（无论 `strict` 策略与否——防注入）：
+   - 头部未声明 `arguments` → 只接受空对象；
+   - 未知参数 → 拒绝；必填缺失 → 拒绝；
+   - 值类型：预定义类型按下表正则全匹配：
+
+   | 类型 | 正则 |
+   |---|---|
+   | `address` | `^[A-Za-z0-9_:.+\-\[\]]+$` |
+   | `symbol` | `^[A-Za-z0-9_]+$` |
+   | `wildcard` | `^[A-Za-z0-9_:.*?\[\]]+$` |
+   | `string` | `^[^"&\x00-\x1f]+$` |
+   | `number` | `^[0-9]+\.?$`（PRACTICE 十进制数带尾点） |
+
+   - `pattern` → 全匹配（正则锚定 `^`/`$`）；`enum` → 值必须在列表中；
+   - **键与值均不得含空白字符**（传参行按空格分词的硬边界；含空白 → 拒绝，建议改用 `set_practice_macro`）。
+5. 校验通过 → 传参：`DO` 命令追加一行 `key=value key=value ...`（键值按声明顺序）；脚本侧以 `ENTRY %LINE` 接收整行（与官方一致）。传参行语义（`DO` 参数行 + `ENTRY %LINE`）列入真机复核待办。
 
 **中止清栈**：真机验证（R.2023.02）中止的脚本会留下未闭合的 PRACTICE 栈帧（`PRACTICE.SD()` 保持 >0，且 `PMACRO.RESet` 无法清除），污染后续所有命令（错误行洪流、宏表不可清）；**顶层单行 `ENDDO` 可关闭该残留帧（SD 1→0）**。因此等待模式检测到脚本中止后，先尽力发送 `ENDDO`（结果忽略）再返回错误。
 

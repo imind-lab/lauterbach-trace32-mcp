@@ -239,6 +239,7 @@ fn e2e_config(port: u16, t32_dir: PathBuf) -> Config {
         port,
         protocol: Protocol::Tcp,
         timeout: Duration::from_secs(2),
+        execution_policy: lauterbach_trace32_mcp::tools::policy::ExecutionPolicy::Unrestricted,
         t32_dir: t32_dir.clone(),
         hints: None,
         cache_dir: t32_dir,

@@ -24,9 +24,10 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use crate::error::{Error, Result};
+use crate::model::script_header::{parse_header, render_args_line, validate_call};
 use crate::model::{normalize_register_name, spr_entry};
 use crate::rcl::RclClient;
 use crate::tools::args::Args;
@@ -376,6 +377,29 @@ pub fn evaluate_function(context: ToolContext, arguments: Value) -> ToolFuture {
     })
 }
 
+/// Validate `script_args` against the script's header and render the DO
+/// argument suffix.
+///
+/// A script the server cannot read is not parsed or validated: the server
+/// and the script may not share a filesystem, so the call proceeds as if
+/// `script_args` were absent (behavior frozen by `docs/tool-spec.md`
+/// §脚本头部声明式校验). A readable script is parsed and the call validated;
+/// every failure becomes `ValueError` (`Invalid arguments: ...`) with the
+/// frozen messages from §稳定文本.
+fn script_arguments_suffix(script_path: &str, args: &Map<String, Value>) -> Result<String> {
+    let Ok(bytes) = std::fs::read(script_path) else {
+        return Ok(String::new());
+    };
+    let header = parse_header(&bytes).map_err(Error::InvalidArgument)?;
+    let pairs = validate_call(header.as_ref(), args).map_err(Error::InvalidArgument)?;
+    let line = render_args_line(&pairs);
+    if line.is_empty() {
+        Ok(String::new())
+    } else {
+        Ok(format!(" {line}"))
+    }
+}
+
 /// Run a PRACTICE CMM script as one raw `DO <script_path>` command.
 ///
 /// Waiting mode (`timeout` > 0) also detects script aborts: T32 answers an
@@ -390,18 +414,34 @@ pub fn run_practice_script(context: ToolContext, arguments: Value) -> ToolFuture
         let args = Args::new(arguments);
         let script_path = args.required_s("run_practice_script", "script_path")?;
         let timeout = practice_script_timeout(args.value("timeout"));
+        // `script_args` is only consulted when it is a JSON object; any
+        // other shape counts as absent (the handler does not schema-validate,
+        // matching the shared accessor convention).
+        let script_args = match args.value("script_args") {
+            Some(Value::Object(map)) => Some(map),
+            _ => None,
+        };
 
         let id = SCRIPT_SENTINEL_COUNTER.fetch_add(1, Ordering::Relaxed) + 1;
         // T32 aborts LF-only scripts (see [`script_path_for_t32`]); run a
         // CRLF copy when needed so scripts from Linux toolchains just work.
         let do_path = script_path_for_t32(&script_path, id);
+        // Declarative header validation and argument passing (P0-2/P0-3 in
+        // `docs/official-t32mcp-review.md`; behavior frozen by
+        // `docs/tool-spec.md` §脚本头部声明式校验). Only `script_args`
+        // invocations reach the filesystem; without it the pre-header
+        // behavior is unchanged byte-for-byte.
+        let args_suffix = match script_args {
+            Some(script_args) => script_arguments_suffix(&script_path, script_args)?,
+            None => String::new(),
+        };
 
         // Fire-and-forget does not wait for the DO response, so there is no
         // completion to verify and no message window to attribute lines to.
         // The success text stays as frozen by the tool contract.
         if timeout == Some(Duration::ZERO) {
             client
-                .execute_practice_with_timeout(&format!("DO {do_path}"), timeout)
+                .execute_practice_with_timeout(&format!("DO {do_path}{args_suffix}"), timeout)
                 .await?;
             return Ok(ToolOutput::Text(format!("Script completed: {script_path}")));
         }
@@ -411,7 +451,7 @@ pub fn run_practice_script(context: ToolContext, arguments: Value) -> ToolFuture
             .execute_practice(&format!("PRINT \"{sentinel}\""))
             .await?;
         client
-            .execute_practice_with_timeout(&format!("DO {do_path}"), timeout)
+            .execute_practice_with_timeout(&format!("DO {do_path}{args_suffix}"), timeout)
             .await?;
 
         let mut scan = ScriptMessageScan::default();

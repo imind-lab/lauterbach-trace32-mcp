@@ -90,6 +90,7 @@ src/
     practice.rs    #   T32_ExecuteFunction 结果类型码解码
     tracerecord.rs #   trace 记录位组解码（mask → 命名字段）
     aarch64.rs     #   SPR 表 / FP→X29 别名 / Register(NAME) 解析
+    script_header.rs # PRACTICE 脚本头部解析、声明式参数校验与 DO 参数行渲染
   error/
     mod.rs         #   Error 层级、错误类别名、Remote API 状态码映射
     suggestion.rs  #   按消息模式与错误类别生成可操作建议
@@ -101,6 +102,7 @@ src/
   tools/           # 工具 handler 与分派注册表，按类别分文件
     args.rs        #   Args 类型化取值
     mod.rs         #   ToolContext / ToolOutput / registry()
+    policy.rs      #   执行策略分类与门控（unrestricted/readonly/strict）
     control.rs     #   reset_cpu / stop_practice_script / get_practice_state
     trace.rs       #   get_trace_state / read_trace
     window.rs      #   get_window_content
@@ -123,6 +125,7 @@ tests/
   model_objects.rs          # 断点/符号/变量/宏对象字节向量
   model_practice.rs         # evaluate_function 结果类型码
   model_register.rs         # 寄存器对象编解码与 AArch64 回退
+  model_script_header.rs    # 脚本头部解析/校验/渲染契约（接口版本与参数声明）
   util_hex.rs               # hex/ASCII/dump/parse_int/expand_tilde
   util_typed.rs             # 类型化内存读写
   util_pdf.rs               # PDF 缓存（注入假 pdftotext）
@@ -144,6 +147,7 @@ tests/
   tools_window.rs           # get_window_content（回环 + 布局）
   tools_lua.rs              # run_lua_script（回环 + 约束）
   tools_translate.rs        # address_translate（回环 + 三方向）
+  tools_policy.rs           # 执行策略分类表/严格白名单/门控纯函数契约
   tools_docs.rs             # 文档工具（回环，验证不发 RCL 请求）
   tools_peripheral.rs       # PER 工具（回环，验证列表不发 RCL 请求）
   e2e_tools.rs              # 59 工具全栈端到端（进程内 rmcp + 回环 mock T32）
@@ -162,6 +166,7 @@ tests/
 | `--port`/`-p` | `T32_PORT` | `20000` | Remote API 端口 |
 | `--protocol` | `T32_PROTOCOL` | `TCP` | `TCP` 或 `UDP` |
 | `--timeout` | `T32_TIMEOUT` | `60.0` | 连接超时（秒，最小 0.1） |
+| `--execution-policy` | `T32_EXECUTION_POLICY` | `unrestricted` | `unrestricted`（全量 59 工具）/ `readonly`（仅读类）/ `strict`（被动白名单）；tools/list 过滤 + dispatch 门控，拒绝返回 `PolicyError`（见 §执行策略） |
 | `--t32-dir` | `T32SYS` | `~/t32` | TRACE32 安装目录（含 `pdf/`、`*.per`） |
 | `--hints` | `T32_HINTS` | 无 | 提示文件或目录（目录读取其中的 `AGENTS.md`） |
 | `--cache-dir` | `T32_CACHE_DIR` | `~/.cache/lauterbach-trace32-mcp` | PDF 文本缓存目录 |

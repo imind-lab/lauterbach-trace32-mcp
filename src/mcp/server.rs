@@ -62,7 +62,8 @@ impl T32Server {
 
         let hints_path = config.hints.clone();
         let startup_hints = Hints::load(hints_path.as_deref());
-        let instructions = instructions(startup_hints.text());
+        let policy = config.execution_policy;
+        let instructions = instructions(startup_hints.text(), policy);
 
         Self {
             config: Arc::new(config),
@@ -160,7 +161,14 @@ impl ServerHandler for T32Server {
         _request: Option<PaginatedRequestParams>,
         _context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, McpError> {
-        Ok(ListToolsResult::with_all_items(crate::schema::all()))
+        // The execution policy filters the advertised surface; the schema
+        // contract itself stays frozen at the full 59-tool set.
+        let policy = self.config.execution_policy;
+        let tools: Vec<rmcp::model::Tool> = crate::schema::all()
+            .into_iter()
+            .filter(|tool| tools::policy::tool_allowed(policy, tool.name.as_ref()))
+            .collect();
+        Ok(ListToolsResult::with_all_items(tools))
     }
 
     async fn call_tool(
@@ -176,6 +184,14 @@ impl ServerHandler for T32Server {
             let error = Error::InvalidArgument(format!("unknown tool: '{name}'"));
             return Ok(error_result(&error).into());
         };
+
+        if !tools::policy::tool_allowed(self.config.execution_policy, definition.name) {
+            let error = Error::Policy(
+                definition.name.to_owned(),
+                self.config.execution_policy.name().to_owned(),
+            );
+            return Ok(error_result(&error).into());
+        }
 
         let context = ToolContext {
             client: Arc::clone(&self.client),
@@ -257,6 +273,7 @@ mod tests {
             port: 20000,
             protocol: Protocol::Tcp,
             timeout: Duration::from_secs(1),
+            execution_policy: crate::tools::policy::ExecutionPolicy::Unrestricted,
             t32_dir: PathBuf::from("~/t32"),
             hints: Some(PathBuf::from("~/t32-hints")),
             cache_dir: PathBuf::from("~/.cache/lauterbach-trace32-mcp"),

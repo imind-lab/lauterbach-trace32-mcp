@@ -4,8 +4,12 @@
 //!
 //! The text is written for a model that has not inspected any tool schema yet:
 //! it explains the connection model, target states, address syntax, when to
-//! prefer the composite tools, and how tool errors are reported. User-supplied
+//! prefer the composite tools, and how tool errors are reported. A
+//! non-default execution policy prepends a short policy section (the default
+//! `unrestricted` keeps the baseline text byte-for-byte stable). User-supplied
 //! hints are appended verbatim so project-specific guidance is never rewritten.
+
+use crate::tools::policy::ExecutionPolicy;
 
 /// Baseline guidance independent of the configured hints.
 const BASE: &str = "\
@@ -69,13 +73,32 @@ Symbols
   symbols are wanted; `/Nocode` avoids writing the ELF code to target memory.
   Leave it out when the code itself should be loaded as well.";
 
-/// Build the full server instructions, appending non-empty user hints after a
-/// blank line.
-pub fn instructions(hints: Option<&str>) -> String {
+/// Build the full server instructions: the policy section for non-default
+/// policies, the baseline guidance, then non-empty user hints after a blank
+/// line.
+pub fn instructions(hints: Option<&str>, policy: ExecutionPolicy) -> String {
     let mut text = BASE.to_owned();
+    if policy != ExecutionPolicy::Unrestricted {
+        text.push_str("\n\n");
+        text.push_str(&policy_section(policy));
+    }
     if let Some(hints) = hints.filter(|hints| !hints.is_empty()) {
         text.push_str("\n\n");
         text.push_str(hints);
     }
     text
+}
+
+/// The short section describing a non-default execution policy.
+///
+/// The policy name and error category match `docs/tool-spec.md` §执行策略;
+/// the prose is this server's own.
+fn policy_section(policy: ExecutionPolicy) -> String {
+    format!(
+        "Execution policy\n\
+         - This server runs with the '{name}' execution policy: tools/list only returns the \
+         allowed tools, and calling any other tool fails with a PolicyError result. The policy \
+         is fixed at server startup (--execution-policy / T32_EXECUTION_POLICY).",
+        name = policy.name()
+    )
 }

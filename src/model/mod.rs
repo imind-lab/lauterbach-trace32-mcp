@@ -19,6 +19,7 @@ pub mod address;
 pub mod breakpoint;
 pub mod practice;
 pub mod register;
+pub mod script_header;
 pub mod symbol;
 pub mod tracerecord;
 pub mod variable;

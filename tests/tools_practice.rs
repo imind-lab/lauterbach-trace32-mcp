@@ -321,6 +321,7 @@ fn test_config() -> Config {
         port: 20000,
         protocol: Protocol::Tcp,
         timeout: Duration::from_secs(60),
+        execution_policy: lauterbach_trace32_mcp::tools::policy::ExecutionPolicy::Unrestricted,
         t32_dir: "~/t32".into(),
         hints: None,
         cache_dir: "~/.cache/lauterbach-trace32-mcp".into(),
@@ -1122,6 +1123,181 @@ async fn run_practice_script_converts_lf_scripts_to_a_crlf_copy() {
     client.disconnect().await.unwrap();
     server.await.unwrap();
     let _ = std::fs::remove_file(&original);
+}
+
+#[tokio::test]
+async fn run_practice_script_validates_header_arguments_and_passes_them() {
+    // P0-2/P0-3: a readable script header declares the argument contract;
+    // validated values are appended to the DO line in declaration order.
+    let script =
+        std::env::temp_dir().join(format!("t32-mcp-header-script-{}.cmm", std::process::id()));
+    let header_script = concat!(
+        "; {\"interface\": 1, \"strict\": true, \"arguments\": {",
+        " \"addr\": {\"type\": \"address\"}, \"n\": {\"type\": \"number\", \"optional\": true}}}",
+        "\r\nPRINT \"x\"\r\nENDDO\r\n"
+    );
+    // CRLF so no LF-normalized copy is created and the DO names this path.
+    std::fs::write(&script, header_script).expect("write script");
+
+    let script_for_server = script.clone();
+    let (listener, port) = bind_tcp().await;
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        tcp_handshake(&mut stream).await;
+
+        let (_, body) = read_tcp_frame(&mut stream).await;
+        let sentinel = printed_sentinel(&body);
+        stream
+            .write_all(&response_frame(1, 0, &function_payload(0, "")))
+            .await
+            .unwrap();
+
+        let (_, body) = read_tcp_frame(&mut stream).await;
+        // Declaration order (addr, n), not the argument object's key order.
+        assert_eq!(
+            request_text(&body),
+            format!("DO {} addr=D:0x10 n=7.", script_for_server.display())
+        );
+        stream.write_all(&response_frame(2, 0, &[])).await.unwrap();
+
+        for (id, kind, text) in [(3u8, 64u32, sentinel.as_str()), (4, 0, "")] {
+            let (_, body) = read_tcp_frame(&mut stream).await;
+            assert_eq!(body, [2, 0x76, 0x00, id]);
+            stream
+                .write_all(&response_frame(id, 0, &message_payload(kind, text)))
+                .await
+                .unwrap();
+        }
+        stream.shutdown().await.ok();
+    });
+
+    let context = ToolContext {
+        client: Arc::new(Mutex::new(Some(connect_client(port).await))),
+        config: Arc::new(test_config()),
+        pdf_program: None,
+    };
+    let output = call(
+        "run_practice_script",
+        &context,
+        json!({
+            "script_path": script.display().to_string(),
+            "timeout": 5,
+            "script_args": {"n": "7.", "addr": "D:0x10"},
+        }),
+    )
+    .await
+    .expect("validated script args must pass");
+    assert_eq!(
+        text_output(output),
+        format!("Script completed: {}", script.display())
+    );
+
+    let mut client = disconnect(&context).await;
+    client.disconnect().await.unwrap();
+    server.await.unwrap();
+    let _ = std::fs::remove_file(&script);
+}
+
+#[tokio::test]
+async fn run_practice_script_rejects_invalid_header_arguments_before_do() {
+    let script =
+        std::env::temp_dir().join(format!("t32-mcp-header-reject-{}.cmm", std::process::id()));
+    let header_script = concat!(
+        "; {\"interface\": 1, \"arguments\": {",
+        " \"addr\": {\"type\": \"address\"}}}",
+        "\r\nPRINT \"x\"\r\nENDDO\r\n"
+    );
+    std::fs::write(&script, header_script).expect("write script");
+
+    let (listener, port) = bind_tcp().await;
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        tcp_handshake(&mut stream).await;
+        // No RCL request is expected: validation fails before the DO.
+        stream.shutdown().await.ok();
+    });
+
+    let context = ToolContext {
+        client: Arc::new(Mutex::new(Some(connect_client(port).await))),
+        config: Arc::new(test_config()),
+        pdf_program: None,
+    };
+    match call(
+        "run_practice_script",
+        &context,
+        json!({
+            "script_path": script.display().to_string(),
+            "script_args": {"bogus": "x"},
+        }),
+    )
+    .await
+    {
+        Err(Error::InvalidArgument(message)) => {
+            assert_eq!(message, "unknown script argument: bogus");
+        }
+        Err(other) => panic!("expected InvalidArgument, got {other:?}"),
+        Ok(_) => panic!("invalid script arguments must be rejected"),
+    }
+
+    let mut client = disconnect(&context).await;
+    client.disconnect().await.unwrap();
+    server.await.unwrap();
+    let _ = std::fs::remove_file(&script);
+}
+
+#[tokio::test]
+async fn run_practice_script_skips_validation_when_the_script_is_unreadable() {
+    // script_args on a path the server cannot read: the server and the
+    // script may not share a filesystem, so no header parsing and no
+    // argument passing happen (behavior equals "script_args absent").
+    let (listener, port) = bind_tcp().await;
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        tcp_handshake(&mut stream).await;
+
+        let (_, body) = read_tcp_frame(&mut stream).await;
+        let sentinel = printed_sentinel(&body);
+        stream
+            .write_all(&response_frame(1, 0, &function_payload(0, "")))
+            .await
+            .unwrap();
+
+        let (_, body) = read_tcp_frame(&mut stream).await;
+        assert_eq!(request_text(&body), "DO no-such-script.cmm");
+        stream.write_all(&response_frame(2, 0, &[])).await.unwrap();
+
+        for (id, kind, text) in [(3u8, 64u32, sentinel.as_str()), (4, 0, "")] {
+            let (_, body) = read_tcp_frame(&mut stream).await;
+            assert_eq!(body, [2, 0x76, 0x00, id]);
+            stream
+                .write_all(&response_frame(id, 0, &message_payload(kind, text)))
+                .await
+                .unwrap();
+        }
+        stream.shutdown().await.ok();
+    });
+
+    let context = ToolContext {
+        client: Arc::new(Mutex::new(Some(connect_client(port).await))),
+        config: Arc::new(test_config()),
+        pdf_program: None,
+    };
+    let output = call(
+        "run_practice_script",
+        &context,
+        json!({
+            "script_path": "no-such-script.cmm",
+            "timeout": 5,
+            "script_args": {"addr": "D:0x10"},
+        }),
+    )
+    .await
+    .expect("unreadable scripts must proceed without validation");
+    assert_eq!(text_output(output), "Script completed: no-such-script.cmm");
+
+    let mut client = disconnect(&context).await;
+    client.disconnect().await.unwrap();
+    server.await.unwrap();
 }
 
 #[tokio::test]

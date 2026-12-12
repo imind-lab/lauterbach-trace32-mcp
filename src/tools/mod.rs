@@ -28,6 +28,7 @@ pub mod execution;
 pub mod lua;
 pub mod memory;
 pub mod peripheral;
+pub mod policy;
 pub mod practice;
 pub mod register;
 pub mod symbol;

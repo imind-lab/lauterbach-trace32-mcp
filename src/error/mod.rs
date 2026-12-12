@@ -115,6 +115,11 @@ pub enum Error {
     #[error("Invalid arguments: {0}")]
     InvalidArgument(String),
 
+    /// The execution policy forbids this tool (server-side gate, unrelated
+    /// to the tool's arguments).
+    #[error("tool '{0}' is disabled by the '{1}' execution policy")]
+    Policy(String, String),
+
     /// A response did not match the outstanding request.
     #[error("TRACE32 messages out of sync, connection broken")]
     Desync,
@@ -144,6 +149,7 @@ impl Error {
             Error::Api { .. } => "ApiError",
             Error::Timeout(_) => "TimeoutError",
             Error::InvalidArgument(_) => "ValueError",
+            Error::Policy(..) => "PolicyError",
             // A mismatched response is an API-level protocol fault; it shares
             // the generic API category rather than inventing a new one.
             Error::Desync => "ApiError",

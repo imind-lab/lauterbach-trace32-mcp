@@ -8,6 +8,8 @@ use std::time::Duration;
 
 use clap::{ArgAction, Parser};
 
+use crate::tools::policy::ExecutionPolicy;
+
 /// Transport used for the TRACE32 Remote API.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Protocol {
@@ -63,6 +65,10 @@ pub struct Cli {
     #[arg(long, value_name = "SECONDS")]
     pub timeout: Option<f64>,
 
+    /// Tool availability policy (unrestricted, readonly, strict).
+    #[arg(long, value_name = "POLICY")]
+    pub execution_policy: Option<String>,
+
     /// TRACE32 installation directory (contains pdf/ and *.per files).
     #[arg(long, value_name = "DIR")]
     pub t32_dir: Option<String>,
@@ -87,6 +93,7 @@ pub struct Config {
     pub port: u16,
     pub protocol: Protocol,
     pub timeout: Duration,
+    pub execution_policy: ExecutionPolicy,
     pub t32_dir: PathBuf,
     pub hints: Option<PathBuf>,
     pub cache_dir: PathBuf,
@@ -187,6 +194,20 @@ impl Config {
             Duration::from_secs_f64(DEFAULT_TIMEOUT_SECS)
         };
 
+        let execution_policy = match cli.execution_policy {
+            Some(raw) => ExecutionPolicy::parse(&raw).map_err(|_| ConfigError::Env {
+                name: "--execution-policy",
+                value: raw,
+            })?,
+            None => match env("T32_EXECUTION_POLICY") {
+                Some(raw) => ExecutionPolicy::parse(&raw).map_err(|_| ConfigError::Env {
+                    name: "T32_EXECUTION_POLICY",
+                    value: raw,
+                })?,
+                None => ExecutionPolicy::Unrestricted,
+            },
+        };
+
         let t32_dir = PathBuf::from(
             cli.t32_dir
                 .or_else(|| env("T32SYS"))
@@ -206,6 +227,7 @@ impl Config {
             port,
             protocol,
             timeout,
+            execution_policy,
             t32_dir,
             hints,
             cache_dir,

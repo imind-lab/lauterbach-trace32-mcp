@@ -16,7 +16,10 @@ publish = false
 rmcp = { version = "3.12", features = ["transport-io"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-util", "net", "time", "sync"] }
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+# preserve_order keeps JSON object key order in `serde_json::Map`; the
+# PRACTICE script header's `arguments` declaration order is semantic (it
+# fixes the order of the DO argument line), so it must not be re-sorted.
+serde_json = { version = "1", features = ["preserve_order"] }
 # CLI parsing; environment variables are resolved explicitly in config.rs.
 clap = { version = "4", features = ["derive"] }
 thiserror = "2"
@@ -30,6 +33,9 @@ capstone = { version = "0.14", default-features = false, features = ["arch_arm64
 # base64 for the run_lua_script input/output envelope; rmcp pulls its own
 # 0.23.x as a transitive dev dependency, so 0.22 here is the production use.
 base64 = "0.22"
+# PRACTICE script header validation: user-declared `pattern` arguments and
+# the five frozen argument-type classes are regular expressions.
+regex = "1"
 
 [dev-dependencies]
 # `test-util` enables `tokio::time::pause` for the deadline tests.

@@ -568,6 +568,14 @@
       "additional_properties": null,
       "arguments": [
         {
+          "name": "script_args",
+          "required": false,
+          "schema": {
+            "type": "object",
+            "description": "Script arguments passed as key=value pairs on the DO command line after validation against the script's JSON header; only consulted when provided."
+          }
+        },
+        {
           "name": "script_path",
           "required": true,
           "schema": {

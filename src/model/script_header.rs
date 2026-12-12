@@ -1,0 +1,477 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! PRACTICE script header parsing, argument validation, and argument-line
+//! rendering.
+//!
+//! The header contract — a JSON object in the script's leading comment block
+//! declaring `interface`, `strict`, and an `arguments` map whose entries
+//! carry exactly one of `type`/`pattern`/`enum` plus an optional `optional`
+//! flag — is borrowed as a *behavior basis* from the official t32mcp
+//! repository (see `docs/official-t32mcp-review.md` P0-2/P0-3); the
+//! implementation is original. Every error string below is frozen in
+//! `docs/tool-spec.md` §稳定文本.
+//!
+//! The parser is a pure function over the script bytes (no filesystem
+//! access); `run_practice_script` decides when a header applies and passes
+//! the `script_args` object in.
+
+use std::sync::OnceLock;
+
+use regex::Regex;
+use serde_json::{Map, Value};
+
+/// The script interface version this server implements. `parse_header`
+/// accepts exactly this value (see `docs/tool-spec.md` §脚本头部声明式校验).
+pub const SCRIPT_INTERFACE_VERSION: u64 = 1;
+
+/// A parsed script header.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ScriptHeader {
+    /// The declared `interface` value (always equal to
+    /// [`SCRIPT_INTERFACE_VERSION`] when present; absent means "unspecified").
+    pub interface: Option<f64>,
+    /// The `strict` flag. Parsed for the future skills mechanism
+    /// (P2-8 in `docs/official-t32mcp-review.md`); this version only
+    /// validates calls, it does not enforce a strict-only gate.
+    pub strict: bool,
+    /// The declared `arguments` map, in declaration order. `None` means the
+    /// header declares no arguments (only an empty object is accepted).
+    pub arguments: Option<Vec<ScriptArgument>>,
+}
+
+/// One declared script argument.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ScriptArgument {
+    pub name: String,
+    /// Whether the caller may omit this argument.
+    pub optional: bool,
+    /// The declared value constraint.
+    pub kind: ArgumentKind,
+}
+
+/// The value constraint of a declared argument: exactly one of the three
+/// forms must be present (frozen by `docs/tool-spec.md`).
+#[derive(Debug, Clone, PartialEq)]
+pub enum ArgumentKind {
+    /// One of the five predefined types.
+    Type(ArgumentType),
+    /// A user-supplied regular expression, matched against the full value.
+    Pattern(String),
+    /// A closed list of allowed values.
+    Enum(Vec<String>),
+}
+
+/// The five predefined argument types with their frozen character classes
+/// (`docs/tool-spec.md` §脚本头部声明式校验).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArgumentType {
+    Address,
+    Symbol,
+    Wildcard,
+    String,
+    Number,
+}
+
+impl ArgumentType {
+    /// The frozen type name used in headers and error messages.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Address => "address",
+            Self::Symbol => "symbol",
+            Self::Wildcard => "wildcard",
+            Self::String => "string",
+            Self::Number => "number",
+        }
+    }
+
+    /// Parse a declared type name; names are exact (case-sensitive) and
+    /// unknown names yield `None` (reported as "declares an unknown type").
+    pub fn parse(name: &str) -> Option<Self> {
+        match name {
+            "address" => Some(Self::Address),
+            "symbol" => Some(Self::Symbol),
+            "wildcard" => Some(Self::Wildcard),
+            "string" => Some(Self::String),
+            "number" => Some(Self::Number),
+            _ => None,
+        }
+    }
+
+    /// Whether `value` matches the type's frozen character class (anchored
+    /// full match).
+    pub fn matches(&self, value: &str) -> bool {
+        type_regex()[self.index()].is_match(value)
+    }
+
+    fn index(&self) -> usize {
+        match self {
+            Self::Address => 0,
+            Self::Symbol => 1,
+            Self::Wildcard => 2,
+            Self::String => 3,
+            Self::Number => 4,
+        }
+    }
+}
+
+/// Anchored regular expressions for the five predefined types. The classes
+/// are frozen by `docs/tool-spec.md`; `$` anchoring matches the whole value
+/// (the regex anchors are equivalent to `\A`/`\z` for these classes, none of
+/// which can match an embedded newline via `.`).
+static TYPE_REGEX: OnceLock<[Regex; 5]> = OnceLock::new();
+
+fn type_regex() -> &'static [Regex; 5] {
+    TYPE_REGEX.get_or_init(|| {
+        let classes = [
+            r"^[A-Za-z0-9_:.+\-\[\]]+$", // address
+            r"^[A-Za-z0-9_]+$",          // symbol
+            r"^[A-Za-z0-9_:.*?\[\]]+$",  // wildcard
+            r#"^[^"&\x00-\x1f]+$"#,      // string
+            r"^[0-9]+\.?$",              // number (PRACTICE decimals carry a trailing dot)
+        ];
+        classes.map(|class| Regex::new(class).expect("frozen type classes must compile"))
+    })
+}
+
+/// Parse the script header out of a script's leading comment block, if any.
+///
+/// The leading comment block is the run of lines at the start of the file
+/// that are blank or start with `;` or `//` (after leading whitespace). The
+/// first complete JSON object inside it is the header:
+///
+/// * no `{` in the block, or a block that is not a JSON value at all →
+///   `Ok(None)` (no header; callers skip validation and argument passing);
+/// * a malformed or non-object JSON value → `Err` with the frozen message.
+///
+/// A prose prefix before the first `{` is tolerated ("meta: {...}"), so
+/// scripts may decorate their header block with human-readable lines.
+pub fn parse_header(bytes: &[u8]) -> Result<Option<ScriptHeader>, String> {
+    let text = std::str::from_utf8(bytes)
+        .map_err(|error| format!("script header is not valid JSON: {error}"))?;
+
+    let mut block = String::new();
+    for line in text.split('\n') {
+        let line = line.strip_suffix('\r').unwrap_or(line);
+        let trimmed = line.trim_start();
+        if trimmed.is_empty() {
+            block.push('\n');
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix(';') {
+            block.push_str(rest);
+            block.push('\n');
+        } else if let Some(rest) = trimmed.strip_prefix("//") {
+            block.push_str(rest);
+            block.push('\n');
+        } else {
+            break;
+        }
+    }
+
+    // A JSON value may start with `{` (object) or `[`/`"` (non-object
+    // headers, which are rejected); a block with no JSON opener at all is
+    // plain prose and means "no header".
+    let candidate = match block.find('{').or_else(|| block.find('[')) {
+        Some(start) => &block[start..],
+        None => match trimmed_nonempty(&block) {
+            // A block that parses as a JSON value but has no brace is a
+            // non-object header (for example `[1, 2]`); reject it. A block
+            // that does not parse is prose.
+            Some(candidate) => candidate,
+            None => return Ok(None),
+        },
+    };
+
+    let value: Value = serde_json::from_str(candidate)
+        .map_err(|error| format!("script header is not valid JSON: {error}"))?;
+    if !value.is_object() {
+        return Err("script header is not valid JSON: expected a JSON object".to_owned());
+    }
+    Ok(Some(header_from_value(value)?))
+}
+
+/// Trim a comment block and keep it only when it is in fact a single JSON
+/// value, so a pure-JSON block without braces still gets validated.
+fn trimmed_nonempty(block: &str) -> Option<&str> {
+    let trimmed = block.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    serde_json::from_str::<Value>(trimmed).ok().map(|_| trimmed)
+}
+
+/// Convert a validated `Value::Object` into the typed header.
+fn header_from_value(value: Value) -> Result<ScriptHeader, String> {
+    let mut header = ScriptHeader {
+        interface: None,
+        strict: false,
+        arguments: None,
+    };
+    for (key, value) in value.as_object().expect("caller checked is_object") {
+        match key.as_str() {
+            "interface" => {
+                let Some(number) = value.as_f64() else {
+                    return Err("script header interface must be a number".to_owned());
+                };
+                if number != SCRIPT_INTERFACE_VERSION as f64 {
+                    return if number > SCRIPT_INTERFACE_VERSION as f64 {
+                        Err(format!(
+                            "script header interface {number} exceeds the supported interface \
+                             v{SCRIPT_INTERFACE_VERSION}; upgrade the server or remove script_args"
+                        ))
+                    } else {
+                        Err(format!(
+                            "script header interface {number} is not supported; expected \
+                             {SCRIPT_INTERFACE_VERSION} (SCRIPT_INTERFACE_VERSION)"
+                        ))
+                    };
+                }
+                header.interface = Some(number);
+            }
+            "strict" => match value {
+                Value::Bool(flag) => header.strict = *flag,
+                _ => return Err("script header strict must be a boolean".to_owned()),
+            },
+            "arguments" => {
+                let Value::Object(arguments) = value else {
+                    return Err("script header arguments must be an object".to_owned());
+                };
+                header.arguments = Some(arguments_from_map(arguments)?);
+            }
+            other => return Err(format!("unknown script header key: {other}")),
+        }
+    }
+    Ok(header)
+}
+
+/// Convert the header's `arguments` object into ordered declarations.
+fn arguments_from_map(arguments: &Map<String, Value>) -> Result<Vec<ScriptArgument>, String> {
+    let mut out = Vec::with_capacity(arguments.len());
+    for (name, spec) in arguments {
+        let Value::Object(spec) = spec else {
+            return Err(format!("script header argument {name} must be an object"));
+        };
+
+        let mut declared_kinds = 0;
+        for key in spec.keys() {
+            match key.as_str() {
+                "type" | "pattern" | "enum" => declared_kinds += 1,
+                "optional" => {}
+                _ => {
+                    return Err(format!(
+                        "script header argument {name} must declare exactly one of type, \
+                         pattern, or enum"
+                    ));
+                }
+            }
+        }
+        if declared_kinds != 1 {
+            return Err(format!(
+                "script header argument {name} must declare exactly one of type, pattern, or enum"
+            ));
+        }
+
+        let kind = if let Some(type_name) = spec.get("type") {
+            let Value::String(type_name) = type_name else {
+                return Err(format!(
+                    "script header argument {name} declares a non-string type"
+                ));
+            };
+            let Some(argument_type) = ArgumentType::parse(type_name) else {
+                return Err(format!(
+                    "script header argument {name} declares an unknown type {type_name}"
+                ));
+            };
+            ArgumentKind::Type(argument_type)
+        } else if let Some(pattern) = spec.get("pattern") {
+            let Value::String(pattern) = pattern else {
+                return Err(format!(
+                    "script header argument {name} declares a pattern that is not a string"
+                ));
+            };
+            // Validate the regex eagerly so a malformed header fails at
+            // parse time ("invalid pattern") rather than at call time.
+            if let Err(error) = Regex::new(pattern) {
+                return Err(format!(
+                    "script header argument {name} declares an invalid pattern: {error}"
+                ));
+            }
+            ArgumentKind::Pattern(pattern.clone())
+        } else if let Some(enum_values) = spec.get("enum") {
+            let Value::Array(enum_values) = enum_values else {
+                return Err(format!(
+                    "script header argument {name} declares an enum that is not a string array"
+                ));
+            };
+            let mut values = Vec::with_capacity(enum_values.len());
+            for value in enum_values {
+                let Value::String(value) = value else {
+                    return Err(format!(
+                        "script header argument {name} declares an enum that is not a string array"
+                    ));
+                };
+                values.push(value.clone());
+            }
+            ArgumentKind::Enum(values)
+        } else {
+            unreachable!("exactly one kind was enforced above")
+        };
+
+        let optional = match spec.get("optional") {
+            None => false,
+            Some(Value::Bool(flag)) => *flag,
+            Some(_) => {
+                return Err(format!(
+                    "script header argument {name} optional must be a boolean"
+                ));
+            }
+        };
+
+        out.push(ScriptArgument {
+            name: name.clone(),
+            optional,
+            kind,
+        });
+    }
+    Ok(out)
+}
+
+/// Validate one `script_args` object against the parsed header and return
+/// the argument pairs in the header's declaration order.
+///
+/// * no header → validation and argument passing are skipped (an empty pair
+///   list), matching the "script_args absent" behavior;
+/// * header without `arguments` → only an empty object is accepted;
+/// * unknown, missing-required, wrong-typed, whitespace-containing, or
+///   kind-mismatched arguments are rejected with the frozen messages.
+pub fn validate_call(
+    header: Option<&ScriptHeader>,
+    args: &Map<String, Value>,
+) -> Result<Vec<(String, String)>, String> {
+    let Some(header) = header else {
+        return Ok(Vec::new());
+    };
+    let Some(declared) = &header.arguments else {
+        for key in args.keys() {
+            if contains_whitespace(key) {
+                return Err(WHITESPACE_MESSAGE.to_owned());
+            }
+        }
+        if let Some(key) = args.keys().next() {
+            return Err(format!("unknown script argument: {key}"));
+        }
+        return Ok(Vec::new());
+    };
+
+    // Whitespace in a key wins over the unknown-argument check: the call
+    // would be ambiguous on the space-separated DO line either way.
+    for key in args.keys() {
+        if contains_whitespace(key) {
+            return Err(WHITESPACE_MESSAGE.to_owned());
+        }
+    }
+    for key in args.keys() {
+        if !declared.iter().any(|argument| &argument.name == key) {
+            return Err(format!("unknown script argument: {key}"));
+        }
+    }
+
+    let mut pairs = Vec::with_capacity(declared.len());
+    for argument in declared {
+        match args.get(&argument.name) {
+            None => {
+                if !argument.optional {
+                    return Err(format!(
+                        "missing required script argument: {}",
+                        argument.name
+                    ));
+                }
+            }
+            Some(Value::String(value)) => {
+                // Whitespace wins over the kind check: values are passed on
+                // a space-separated line, so a kind-valid value with a space
+                // would silently split into two arguments.
+                if contains_whitespace(&argument.name) || contains_whitespace(value) {
+                    return Err(WHITESPACE_MESSAGE.to_owned());
+                }
+                check_kind(&argument.kind, value, &argument.name)?;
+                pairs.push((argument.name.clone(), value.clone()));
+            }
+            Some(other) => {
+                return Err(format!(
+                    "script argument {} has type {} but the value is not a string",
+                    argument.name,
+                    json_type_name(other)
+                ));
+            }
+        }
+    }
+    Ok(pairs)
+}
+
+/// Check a string value against its declared kind.
+fn check_kind(kind: &ArgumentKind, value: &str, name: &str) -> Result<(), String> {
+    match kind {
+        ArgumentKind::Type(argument_type) => {
+            if !argument_type.matches(value) {
+                return Err(format!(
+                    "script argument {name} does not match its declared type {}",
+                    argument_type.name()
+                ));
+            }
+        }
+        ArgumentKind::Pattern(pattern) => {
+            // The pattern was validated at parse time; wrapping it in a
+            // non-capturing group with hard anchors makes the full-value
+            // match independent of whether the author anchored it.
+            let anchored = format!(r"\A(?:{pattern})\z");
+            let regex =
+                Regex::new(&anchored).expect("pattern was validated when the header was parsed");
+            if !regex.is_match(value) {
+                return Err(format!(
+                    "script argument {name} does not match its declared pattern"
+                ));
+            }
+        }
+        ArgumentKind::Enum(values) => {
+            if !values.iter().any(|allowed| allowed == value) {
+                return Err(format!(
+                    "script argument {name} is not one of the declared enum values"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Render the validated pairs as one DO argument line (`key=value ...`,
+/// space-separated, declaration order). An empty list renders as `""`.
+pub fn render_args_line(pairs: &[(String, String)]) -> String {
+    pairs
+        .iter()
+        .map(|(key, value)| format!("{key}={value}"))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Whether a value contains any whitespace character; the DO argument line
+/// splits on whitespace, so no key or value may carry any.
+fn contains_whitespace(text: &str) -> bool {
+    text.chars().any(char::is_whitespace)
+}
+
+/// JSON type name reported for non-string argument values ("has type {..} but
+/// the value is not a string").
+fn json_type_name(value: &Value) -> &'static str {
+    match value {
+        Value::Null => "null",
+        Value::Bool(_) => "boolean",
+        Value::Number(_) => "number",
+        Value::String(_) => "string",
+        Value::Array(_) => "array",
+        Value::Object(_) => "object",
+    }
+}
+
+const WHITESPACE_MESSAGE: &str = "script argument key or value contains whitespace: pass arguments without spaces or use \
+     set_practice_macro instead";

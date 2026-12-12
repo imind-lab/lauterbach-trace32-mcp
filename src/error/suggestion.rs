@@ -18,6 +18,16 @@ pub fn for_error(err: &Error) -> String {
     let message = err.to_string();
     let lower = message.to_lowercase();
 
+    // The policy gate is a server configuration issue, not an argument or
+    // target state issue: name the running policy and how to widen it.
+    if let Error::Policy(_, policy) = err {
+        return format!(
+            "The server runs with the '{policy}' execution policy. This tool is not in the \
+             policy's allowed set; start the server with --execution-policy unrestricted (or \
+             another policy that includes it) to enable it."
+        );
+    }
+
     if lower.contains("symbol not found") {
         return "Symbol not found. Load debug symbols first with run_command(\"Data.LOAD.ELF \
                 <path/to/file.elf> /nocode\")."
@@ -189,6 +199,9 @@ fn default_for(err: &Error) -> &'static str {
             "The operation did not finish in time; check whether the target is halted."
         }
         Error::InvalidArgument(_) => "Check the tool's input schema and retry.",
+        // for_error() handles the Policy gate before the pattern matcher;
+        // this arm is only a safety net and keeps the match exhaustive.
+        Error::Policy(..) => "This tool is not included in the configured execution policy.",
         Error::Unsupported(_) => {
             "This operation is not implemented by the server or unsupported by the target."
         }

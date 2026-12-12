@@ -345,6 +345,7 @@ fn test_config() -> Config {
         port: 20000,
         protocol: Protocol::Tcp,
         timeout: Duration::from_secs(60),
+        execution_policy: lauterbach_trace32_mcp::tools::policy::ExecutionPolicy::Unrestricted,
         t32_dir: "~/t32".into(),
         hints: None,
         cache_dir: "~/.cache/lauterbach-trace32-mcp".into(),
