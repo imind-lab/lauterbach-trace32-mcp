@@ -796,3 +796,36 @@ SPR 跨核需要**焦点切换/恢复**（`CO` 标签对 SPR 通道无效是真�
 策略经 `run_skill_script` 执行，并打印 `trace32://skills` 清单与工具完整
 Ok/Err 结果。本次实现环境无 TRACE32 会话，探针**未执行**；严格门控、引号
 `DO` 参数与脚本完成/中止语义的实机表现留待下次联调采集。
+
+## 18. 2026-12-13 P2-9 消息通道类型位探针（未执行）
+
+`tests/live_probe.rs` 的既有 `live_message_semantics`（`#[ignore]`，需
+`T32_INTEGRATION=1 --ignored`）在 [1]–[5] 之后扩展了 [6]–[9] 四个场景：
+
+| 场景 | 操作 | 预期观测（按官方文档与既有证据，**不是**本次执行结果） |
+|---|---|---|
+| [6] | `PRINT "MCP-TEMP-333"` 后 drain | 类型 `64`（Temporary Information） |
+| [7] | 裸 `PRINT` 清行后连续读取三次 | 空文本或 `type 0` |
+| [8] | `DO` 含非法命令 `FOOBAR.BOGUS.SYNTAX` 的 CRLF 临时脚本后 drain | 类型 `2`（Error）或 `16`（Error Information） |
+| [9] | 紧接 [8] 连续读取同一消息行三次 | 文本/类型重复（“当前行”语义证据） |
+
+[8] 的脚本写入 `std::env::temp_dir()` 下的唯一文件名，内容为 CRLF
+（`FOOBAR.BOGUS.SYNTAX\r\n`），函数退出时由 `Drop` 守卫删除；[6]/[8] 的
+drain 与 [9] 的重复读取都只打印，不做断言。
+
+对照官方类型表（`api_remote_c.pdf` `T32_GetMessage`）：[6] 的 `64` 与 [8]
+的 `2`/`16` 均落在官方位值内，预期不构成对 `2 | 16` 中止掩码的反例。以上
+“预期观测”只是按官方文档与既有 §4.3、§7.2 证据推得的期望，**不是**观测结果。
+
+本次实现环境无 TRACE32 会话（对 `localhost:20000` 的单个 TCP 连接尝试失败），
+探针**未执行**。执行命令：
+
+```bash
+T32_INTEGRATION=1 cargo test --test live_probe live_message_semantics -- --ignored --nocapture
+```
+
+执行后应将 [1]–[9] 的输出粘贴到本节并标注与官方表的异同；若观测与官方类型表
+或 `2 | 16` 掩码矛盾，按 SDD ledger 的裁定流程记录，不改动
+`MESSAGE_ERROR_TYPE_BITS` 或任何运行时行为。编译证据：`cargo test --test
+live_probe --no-run` 通过；`#[ignore]` 保证常规 `cargo test` 不触碰硬件。
+C1 审计文档（`docs/message-channel-audit.md` §6）对本节的引用保持为“待执行”。

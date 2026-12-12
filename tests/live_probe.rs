@@ -708,6 +708,62 @@ async fn live_message_semantics() {
     println!("[5] drain again immediately (does it stay empty?)");
     drain(&mut client, "recheck", 25).await;
 
+    println!("[6] PRINT \"MCP-TEMP-333\", then drain (expect type 64 temporary information)");
+    match client.execute("PRINT \"MCP-TEMP-333\"").await {
+        Ok(text) => println!("    -> Ok {text:?}"),
+        Err(error) => println!("    -> Err {error}"),
+    }
+    drain(&mut client, "temp", 15).await;
+
+    println!("[7] bare PRINT clears the line, then read three times");
+    match client.execute("PRINT").await {
+        Ok(text) => println!("    -> Ok {text:?}"),
+        Err(error) => println!("    -> Err {error}"),
+    }
+    for i in 1..=3 {
+        match client.message().await {
+            Ok(msg) => println!("   clear{i}: type={} text={:?}", msg.kind, msg.text),
+            Err(error) => println!("   clear{i}: Err {error}"),
+        }
+    }
+
+    // A CRLF script whose only command is invalid. The guard removes the
+    // unique temp file on every exit path, including an early panic.
+    println!("[8] DO a CRLF script containing an illegal command, then drain");
+    struct TempScript(std::path::PathBuf);
+    impl Drop for TempScript {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+    let unique = std::time::SystemTime::now()
+        .duration_since(std::time::SystemTime::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let bad_crlf = std::env::temp_dir().join(format!(
+        "t32-mcp-probe-c3-{}-{unique}.cmm",
+        std::process::id()
+    ));
+    let _guard = TempScript(bad_crlf.clone());
+    std::fs::write(&bad_crlf, "FOOBAR.BOGUS.SYNTAX\r\n").expect("write crlf cmm");
+    let do_bad_crlf = format!("DO {}", bad_crlf.display());
+    match client
+        .execute_practice_with_timeout(&do_bad_crlf, Some(Duration::from_secs(30)))
+        .await
+    {
+        Ok(text) => println!("    -> Ok {text:?}"),
+        Err(error) => println!("    -> Err {error}"),
+    }
+    drain(&mut client, "afterCrlfErr", 25).await;
+
+    println!("[9] read the same line three times in a row (current-line semantics)");
+    for i in 1..=3 {
+        match client.message().await {
+            Ok(msg) => println!("   repeat{i}: type={} text={:?}", msg.kind, msg.text),
+            Err(error) => println!("   repeat{i}: Err {error}"),
+        }
+    }
+
     let _ = client.disconnect().await;
     println!("message semantics probe done");
 }
