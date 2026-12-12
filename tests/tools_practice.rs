@@ -481,6 +481,8 @@ fn valid_device_prompt_accepts_only_the_frozen_whitelist() {
     }
     for bad in [
         "",
+        ":",
+        "B:::",
         "A:B",
         "B::: ",
         "B::.",
