@@ -115,8 +115,9 @@ pub enum Error {
     #[error("Invalid arguments: {0}")]
     InvalidArgument(String),
 
-    /// The execution policy forbids this tool (server-side gate, unrelated
-    /// to the tool's arguments).
+    /// The execution policy forbids a tool by name, or one tool argument
+    /// through the parameter-level gate (`get_system_info.include_registers`
+    /// under `strict`); `0` is the tool/parameter name, `1` the policy name.
     #[error("tool '{0}' is disabled by the '{1}' execution policy")]
     Policy(String, String),
 
