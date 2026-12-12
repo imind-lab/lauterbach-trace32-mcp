@@ -223,13 +223,54 @@ CLI `--execution-policy` / 环境变量 `T32_EXECUTION_POLICY`，**默认
   运行期不可变更，须重启服务；
 - schema 契约（`docs/baseline/contract.json`）冻结**全量** 60 工具，与
   策略无关（策略是运行时过滤，不改变声明面）；
-- server instructions 在非默认策略下追加一段策略说明（默认 `unrestricted`
-  不追加，保持基线文本稳定）；
+- server instructions 按固定顺序拼接：BASE → policy 段（仅非默认策略）→
+  Skills 段（配置了 skill 根时）→ hints，段间一个空行；默认 `unrestricted`
+  不追加 policy 段，基线文本逐字节稳定（冻结文本见下）；
 - 策略只影响工具可用性，不影响资源（`trace32://docs` / `trace32://hints`）；
 - `strict` 与 skills 机制（P2-8）合并使用：`strict` 策略下
   `run_skill_script` 只运行头部声明 `"strict": true` 的 skill 脚本，
   其余 skill 脚本返回 `PolicyError` 且不发送任何 RCL 请求（见
   §`run_skill_script`）。
+
+### server instructions 的策略段（冻结）
+
+`readonly` 策略追加的文本（逐字节冻结；实现常量 `READONLY_POLICY` 与
+`tests/mcp_contract.rs` 中的独立副本逐字节一致）：
+
+```text
+Execution policy
+- This server runs with the 'readonly' execution policy: tools/list returns
+  only read-only tools. Control, write, and PRACTICE tools are unavailable,
+  and calling one fails with a PolicyError result. Do not attempt `go`,
+  stepping, resets, memory or register writes, breakpoint changes, or
+  PRACTICE/script execution.
+- Inspect the target with the read-only tools that remain available, such as
+  `get_state`, `get_system_info`, `get_context`, `read_memory`, `backtrace`,
+  and `disassemble`. If a task needs to change the target, explain that the
+  server must be restarted with a less restrictive --execution-policy.
+- The policy is fixed at server startup (--execution-policy /
+  T32_EXECUTION_POLICY).
+```
+
+`strict` 策略追加的文本（逐字节冻结；工具清单须与 `STRICT_WHITELIST`
+一致，`tests/mcp_contract.rs` 逐 token 交叉校验）：
+
+```text
+Execution policy
+- This server runs with the 'strict' execution policy: tools/list returns
+  only the passive whitelist, and calling any other tool fails with a
+  PolicyError result. The available tools are connect, disconnect, ping,
+  get_state, get_message, get_system_info, get_trace_state, read_trace,
+  get_window_content, get_practice_state, list_trace32_docs,
+  search_trace32_docs, address_translate, list_per_files, per_read_register,
+  and run_skill_script.
+- `get_system_info` rejects `include_registers` under this policy: there is no
+  register snapshot tool.
+- `run_skill_script` only runs skill scripts whose header declares
+  `"strict": true`; any other skill script call fails with a PolicyError.
+- The policy is fixed at server startup (--execution-policy /
+  T32_EXECUTION_POLICY).
+```
 
 ## 结果字段总表
 

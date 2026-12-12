@@ -73,9 +73,11 @@ Symbols
   symbols are wanted; `/Nocode` avoids writing the ELF code to target memory.
   Leave it out when the code itself should be loaded as well.";
 
-/// Build the full server instructions: the baseline guidance, the policy
-/// section for non-default policies, the Skills section when at least one
-/// skill root is configured, then non-empty user hints after a blank line.
+/// Build the full server instructions in a fixed order, with one blank line
+/// between sections: the baseline guidance (BASE), the policy section for
+/// non-default policies, the Skills section when at least one skill root is
+/// configured, then non-empty user hints. `unrestricted` appends no policy
+/// section, so the default text stays byte-for-byte stable.
 pub fn instructions(
     hints: Option<&str>,
     policy: ExecutionPolicy,
@@ -84,7 +86,7 @@ pub fn instructions(
     let mut text = BASE.to_owned();
     if policy != ExecutionPolicy::Unrestricted {
         text.push_str("\n\n");
-        text.push_str(&policy_section(policy));
+        text.push_str(policy_section(policy));
     }
     if skills_configured {
         text.push_str("\n\n");
@@ -105,16 +107,51 @@ const SKILLS_SECTION: &str = "Skills
   with `run_skill_script` (skill_name, script_name); it accepts the same
   optional `script_args` and `timeout` arguments as `run_practice_script`.";
 
-/// The short section describing a non-default execution policy.
+/// The section appended under the `readonly` execution policy. Frozen text:
+/// `tests/mcp_contract.rs` and `docs/tool-spec.md` §执行策略 assert it
+/// byte-for-byte.
+const READONLY_POLICY: &str = "\
+Execution policy
+- This server runs with the 'readonly' execution policy: tools/list returns
+  only read-only tools. Control, write, and PRACTICE tools are unavailable,
+  and calling one fails with a PolicyError result. Do not attempt `go`,
+  stepping, resets, memory or register writes, breakpoint changes, or
+  PRACTICE/script execution.
+- Inspect the target with the read-only tools that remain available, such as
+  `get_state`, `get_system_info`, `get_context`, `read_memory`, `backtrace`,
+  and `disassemble`. If a task needs to change the target, explain that the
+  server must be restarted with a less restrictive --execution-policy.
+- The policy is fixed at server startup (--execution-policy /
+  T32_EXECUTION_POLICY).";
+
+/// The section appended under the `strict` execution policy. Frozen text:
+/// `tests/mcp_contract.rs` and `docs/tool-spec.md` §执行策略 assert it
+/// byte-for-byte, and the tool list must stay in sync with
+/// `STRICT_WHITELIST` in `src/tools/policy.rs`.
+const STRICT_POLICY: &str = "\
+Execution policy
+- This server runs with the 'strict' execution policy: tools/list returns
+  only the passive whitelist, and calling any other tool fails with a
+  PolicyError result. The available tools are connect, disconnect, ping,
+  get_state, get_message, get_system_info, get_trace_state, read_trace,
+  get_window_content, get_practice_state, list_trace32_docs,
+  search_trace32_docs, address_translate, list_per_files, per_read_register,
+  and run_skill_script.
+- `get_system_info` rejects `include_registers` under this policy: there is no
+  register snapshot tool.
+- `run_skill_script` only runs skill scripts whose header declares
+  `\"strict\": true`; any other skill script call fails with a PolicyError.
+- The policy is fixed at server startup (--execution-policy /
+  T32_EXECUTION_POLICY).";
+
+/// The policy section for a non-default execution policy.
 ///
-/// The policy name and error category match `docs/tool-spec.md` §执行策略;
-/// the prose is this server's own.
-fn policy_section(policy: ExecutionPolicy) -> String {
-    format!(
-        "Execution policy\n\
-         - This server runs with the '{name}' execution policy: tools/list only returns the \
-         allowed tools, and calling any other tool fails with a PolicyError result. The policy \
-         is fixed at server startup (--execution-policy / T32_EXECUTION_POLICY).",
-        name = policy.name()
-    )
+/// The caller only invokes this for `readonly` or `strict`; `unrestricted`
+/// yields an empty string so the default text stays byte-stable.
+fn policy_section(policy: ExecutionPolicy) -> &'static str {
+    match policy {
+        ExecutionPolicy::Readonly => READONLY_POLICY,
+        ExecutionPolicy::Strict => STRICT_POLICY,
+        ExecutionPolicy::Unrestricted => "",
+    }
 }

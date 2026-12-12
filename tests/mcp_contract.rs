@@ -205,6 +205,39 @@ const SKILLS_SECTION: &str = "Skills
   with `run_skill_script` (skill_name, script_name); it accepts the same
   optional `script_args` and `timeout` arguments as `run_practice_script`.";
 
+/// The `readonly` policy section frozen by the task brief. Tests copy the
+/// text independently instead of reusing the private implementation constant.
+const READONLY_POLICY: &str = "\
+Execution policy
+- This server runs with the 'readonly' execution policy: tools/list returns
+  only read-only tools. Control, write, and PRACTICE tools are unavailable,
+  and calling one fails with a PolicyError result. Do not attempt `go`,
+  stepping, resets, memory or register writes, breakpoint changes, or
+  PRACTICE/script execution.
+- Inspect the target with the read-only tools that remain available, such as
+  `get_state`, `get_system_info`, `get_context`, `read_memory`, `backtrace`,
+  and `disassemble`. If a task needs to change the target, explain that the
+  server must be restarted with a less restrictive --execution-policy.
+- The policy is fixed at server startup (--execution-policy /
+  T32_EXECUTION_POLICY).";
+
+/// The `strict` policy section frozen by the task brief.
+const STRICT_POLICY: &str = "\
+Execution policy
+- This server runs with the 'strict' execution policy: tools/list returns
+  only the passive whitelist, and calling any other tool fails with a
+  PolicyError result. The available tools are connect, disconnect, ping,
+  get_state, get_message, get_system_info, get_trace_state, read_trace,
+  get_window_content, get_practice_state, list_trace32_docs,
+  search_trace32_docs, address_translate, list_per_files, per_read_register,
+  and run_skill_script.
+- `get_system_info` rejects `include_registers` under this policy: there is no
+  register snapshot tool.
+- `run_skill_script` only runs skill scripts whose header declares
+  `\"strict\": true`; any other skill script call fails with a PolicyError.
+- The policy is fixed at server startup (--execution-policy /
+  T32_EXECUTION_POLICY).";
+
 #[test]
 fn instructions_append_the_skills_section_only_when_configured() {
     use lauterbach_trace32_mcp::mcp::instructions;
@@ -263,6 +296,68 @@ fn instructions_name_a_non_default_execution_policy() {
     // Hints still come last, verbatim.
     let with_hints = instructions(Some("hint text"), ExecutionPolicy::Strict, false);
     assert!(with_hints.ends_with("\n\nhint text"));
+}
+
+#[test]
+fn readonly_instructions_append_the_frozen_policy_section() {
+    use lauterbach_trace32_mcp::mcp::instructions;
+    use lauterbach_trace32_mcp::tools::policy::ExecutionPolicy;
+
+    let base = instructions(None, ExecutionPolicy::Unrestricted, false);
+    assert_eq!(
+        instructions(None, ExecutionPolicy::Readonly, false),
+        format!("{base}\n\n{READONLY_POLICY}")
+    );
+}
+
+#[test]
+fn strict_instructions_append_the_frozen_policy_section() {
+    use lauterbach_trace32_mcp::mcp::instructions;
+    use lauterbach_trace32_mcp::tools::policy::ExecutionPolicy;
+
+    let base = instructions(None, ExecutionPolicy::Unrestricted, false);
+    assert_eq!(
+        instructions(None, ExecutionPolicy::Strict, false),
+        format!("{base}\n\n{STRICT_POLICY}")
+    );
+}
+
+#[test]
+fn policy_sections_precede_skills_and_hints() {
+    use lauterbach_trace32_mcp::mcp::instructions;
+    use lauterbach_trace32_mcp::tools::policy::ExecutionPolicy;
+
+    let base = instructions(None, ExecutionPolicy::Unrestricted, false);
+    assert_eq!(
+        instructions(None, ExecutionPolicy::Strict, true),
+        format!("{base}\n\n{STRICT_POLICY}\n\n{SKILLS_SECTION}")
+    );
+    assert!(
+        instructions(Some("hint"), ExecutionPolicy::Readonly, false)
+            .ends_with(&format!("\n\n{READONLY_POLICY}\n\nhint"))
+    );
+    assert!(
+        instructions(None, ExecutionPolicy::Unrestricted, false)
+            .find("Execution policy")
+            .is_none()
+    );
+}
+
+#[test]
+fn strict_section_names_every_whitelisted_tool() {
+    use lauterbach_trace32_mcp::tools::policy::{ExecutionPolicy, STRICT_WHITELIST, tool_allowed};
+
+    let tokens: Vec<&str> = STRICT_POLICY
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .collect();
+    for name in STRICT_WHITELIST {
+        assert!(
+            tokens.contains(name),
+            "strict instructions must list '{name}'"
+        );
+        assert!(tool_allowed(ExecutionPolicy::Strict, name));
+    }
+    assert!(!tokens.contains(&"read_memory"));
 }
 
 #[tokio::test]
