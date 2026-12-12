@@ -342,9 +342,9 @@ run_command("Symbol.SYmbol", device_prompt="B::")
 ```
 
 `device_prompt` prepends an optional device prompt prefix (such as `B::` or
-`::`) to the wire text. Only ASCII letters, digits, and `::` pairs are
-accepted, up to 10 characters; anything else is rejected before a request is
-sent.
+`::`) to the wire text. Only non-empty strings of ASCII letters, digits, and
+`::` pairs are accepted, up to 10 characters; anything else is rejected before
+a request is sent.
 
 #### `evaluate_function`
 

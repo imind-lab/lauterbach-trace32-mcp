@@ -1116,7 +1116,7 @@ running"类拒绝（瞬态拒绝，bug #8 真机观测）时**有界重试**—�
 | 参数 | 类型 | 必填 | 默认 | 允许值 / 说明 |
 |---|---|---|---|---|
 | `command` | string | 是 | — | 任意 PRACTICE 命令文本 |
-| `device_prompt` | string | 否 | — | 设备提示前缀，例如 `B::`（调试器）或 `::`（T32 OS 层）；仅 ASCII 字母/数字与成对的 `::`，最长 10 字节 |
+| `device_prompt` | string | 否 | — | 设备提示前缀，例如 `B::`（调试器）或 `::`（T32 OS 层）；非空，仅 ASCII 字母/数字与成对的 `::`，最长 10 字节 |
 
 **成功结果**
 
@@ -1128,7 +1128,7 @@ running"类拒绝（瞬态拒绝，bug #8 真机观测）时**有界重试**—�
 
 - 未连接 → `RuntimeError`
 - `command` 缺失/类型不符 → `ValueError`
-- `device_prompt` 含白名单外字符或超过 10 字节 → `ValueError`
+- `device_prompt` 为空、含白名单外字符或超过 10 字节 → `ValueError`
   （`Invalid arguments: device_prompt may contain only ASCII letters, digits, and '::' pairs (max 10 characters)`），
   且不会发出任何线上请求
 - 命令文本过大（编码后超过 Remote API 单帧上限 `0x40f8`，约 16 KB）→ `ValueError`，连接保持可用

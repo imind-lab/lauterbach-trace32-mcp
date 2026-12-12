@@ -17,7 +17,7 @@ pub fn tools() -> Vec<Tool> {
                 "command": {"type": "string"},
                 "device_prompt": {
                     "type": "string",
-                    "description": "Optional device prompt prefix prepended to the command, for example \"B::\" or \"::\"; ASCII letters, digits, and '::' pairs only, at most 10 characters."
+                    "description": "Optional device prompt prefix prepended to the command, for example \"B::\" or \"::\"; a non-empty string of ASCII letters, digits, and '::' pairs, at most 10 characters."
                 }
             }),
             &["command"],
