@@ -313,6 +313,9 @@ CLI `--execution-policy` / 环境变量 `T32_EXECUTION_POLICY`，**默认
 | `run_practice_script` | `Script completed: {script_path}` |
 | `delete_breakpoint` | `Breakpoint at {address_text} deleted.` |
 
+`run_command` 提供 `device_prompt` 时，`{command}` 位置上渲染的是
+`{device_prompt}{command}`（实际执行文本）。
+
 #### 状态与动作枚举
 
 | 名称 | 取值 |
@@ -1113,15 +1116,21 @@ running"类拒绝（瞬态拒绝，bug #8 真机观测）时**有界重试**—�
 | 参数 | 类型 | 必填 | 默认 | 允许值 / 说明 |
 |---|---|---|---|---|
 | `command` | string | 是 | — | 任意 PRACTICE 命令文本 |
+| `device_prompt` | string | 否 | — | 设备提示前缀，例如 `B::`（调试器）或 `::`（T32 OS 层）；仅 ASCII 字母/数字与成对的 `::`，最长 10 字节 |
 
 **成功结果**
 
-纯文本：`Command executed: {command}`（`{command}` 为入参原样）。
+纯文本：`Command executed: {executed}`。未提供 `device_prompt` 时
+`{executed}` 等于入参 `command`；提供时为 `{device_prompt}{command}`
+（无分隔空格），即实际发送给 TRACE32 的文本。
 
 **错误**
 
 - 未连接 → `RuntimeError`
 - `command` 缺失/类型不符 → `ValueError`
+- `device_prompt` 含白名单外字符或超过 10 字节 → `ValueError`
+  （`Invalid arguments: device_prompt may contain only ASCII letters, digits, and '::' pairs (max 10 characters)`），
+  且不会发出任何线上请求
 - 命令文本过大（编码后超过 Remote API 单帧上限 `0x40f8`，约 16 KB）→ `ValueError`，连接保持可用
 - T32 命令失败（族 Command）：FN1 → `CommandError`；状态 2/3/113/255 → `FunctionError`；其他按映射
 - 传输失败 → `ApiConnectionError` / `TimeoutError`

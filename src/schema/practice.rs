@@ -14,7 +14,11 @@ pub fn tools() -> Vec<Tool> {
             "run_command",
             "Execute an arbitrary PRACTICE command on the connected debugger and echo it in the success message; the command may change target or debugger state.",
             json!({
-                "command": {"type": "string"}
+                "command": {"type": "string"},
+                "device_prompt": {
+                    "type": "string",
+                    "description": "Optional device prompt prefix prepended to the command, for example \"B::\" or \"::\"; ASCII letters, digits, and '::' pairs only, at most 10 characters."
+                }
             }),
             &["command"],
         ),

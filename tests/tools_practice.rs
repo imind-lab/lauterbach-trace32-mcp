@@ -473,6 +473,110 @@ async fn run_command_executes_the_raw_text_and_echoes_it() {
     server.await.unwrap();
 }
 
+#[test]
+fn valid_device_prompt_accepts_only_the_frozen_whitelist() {
+    use lauterbach_trace32_mcp::tools::practice::valid_device_prompt;
+    for ok in ["B::", "::", "A1::", "B", "B::A::", "::::", "0123456789"] {
+        assert!(valid_device_prompt(ok), "{ok:?} must be valid");
+    }
+    for bad in [
+        "",
+        "A:B",
+        "B::: ",
+        "B::.",
+        "B::;",
+        "B::Data.LOAD",
+        "B::\n",
+        "01234567890",
+        "é::",
+        "B::\u{0}",
+    ] {
+        assert!(!valid_device_prompt(bad), "{bad:?} must be rejected");
+    }
+}
+
+#[tokio::test]
+async fn run_command_prepends_a_valid_device_prompt() {
+    let (listener, port) = bind_tcp().await;
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        tcp_handshake(&mut stream).await;
+
+        // The prefix is concatenated without a separator: the bytes on the
+        // wire are exactly prompt + command.
+        let (_, body) = read_tcp_frame(&mut stream).await;
+        assert_eq!(body, text_request_body(1, 0x04, "B::Data.LOAD.ELF app.elf"));
+        stream.write_all(&response_frame(1, 0, &[])).await.unwrap();
+        stream.shutdown().await.ok();
+    });
+
+    let context = ToolContext {
+        client: Arc::new(Mutex::new(Some(connect_client(port).await))),
+        config: Arc::new(test_config()),
+        pdf_program: None,
+    };
+    let output = call(
+        "run_command",
+        &context,
+        json!({"command": "Data.LOAD.ELF app.elf", "device_prompt": "B::"}),
+    )
+    .await
+    .expect("run_command must succeed");
+    assert_eq!(
+        text_output(output),
+        "Command executed: B::Data.LOAD.ELF app.elf"
+    );
+
+    let mut client = disconnect(&context).await;
+    client.disconnect().await.unwrap();
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn run_command_rejects_an_invalid_device_prompt_before_any_request() {
+    let (listener, port) = bind_tcp().await;
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        tcp_handshake(&mut stream).await;
+
+        // The rejection happens before any RCL request: no frame may reach
+        // the debugger within the wait window.
+        if let Ok((message_type, _)) =
+            tokio::time::timeout(Duration::from_millis(250), read_tcp_frame(&mut stream)).await
+        {
+            panic!("an invalid device_prompt must not send any request (type {message_type:#06x})");
+        }
+        stream.shutdown().await.ok();
+    });
+
+    let context = ToolContext {
+        client: Arc::new(Mutex::new(Some(connect_client(port).await))),
+        config: Arc::new(test_config()),
+        pdf_program: None,
+    };
+    match call(
+        "run_command",
+        &context,
+        json!({"command": "Data.LOAD.ELF app.elf", "device_prompt": "B::;"}),
+    )
+    .await
+    {
+        Err(Error::InvalidArgument(message)) => {
+            assert_eq!(
+                message,
+                "device_prompt may contain only ASCII letters, digits, and '::' pairs (max 10 characters)"
+            );
+        }
+        Err(other) => panic!("expected InvalidArgument, got {other:?}"),
+        Ok(_) => panic!("an invalid device_prompt must be rejected"),
+    }
+
+    // Keep the connection open until the mock's wait window has elapsed.
+    server.await.unwrap();
+    let mut client = disconnect(&context).await;
+    client.disconnect().await.unwrap();
+}
+
 /// Extract the sentinel text from a `PRINT "<sentinel>"` request body.
 ///
 /// The body layout is `[len][72][04][id][BufferSize:u32]PRINT "<text>"\0[pad]`,

@@ -351,6 +351,29 @@ async fn evaluate_function_value(client: &mut RclClient, function: &str) -> Resu
     }
 }
 
+/// True when `prompt` is a valid device-prompt prefix: 1..=10 ASCII bytes,
+/// each byte an ASCII alphanumeric or part of a `::` pair.
+pub fn valid_device_prompt(prompt: &str) -> bool {
+    let bytes = prompt.as_bytes();
+    if bytes.is_empty() || bytes.len() > 10 {
+        return false;
+    }
+    let mut index = 0;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' => index += 1,
+            b':' => {
+                if bytes.get(index + 1) != Some(&b':') {
+                    return false;
+                }
+                index += 2;
+            }
+            _ => return false,
+        }
+    }
+    true
+}
+
 /// Execute an arbitrary PRACTICE command and echo it.
 pub fn run_command(context: ToolContext, arguments: Value) -> ToolFuture {
     Box::pin(async move {
@@ -359,8 +382,21 @@ pub fn run_command(context: ToolContext, arguments: Value) -> ToolFuture {
 
         let args = Args::new(arguments);
         let command = args.required_s("run_command", "command")?;
-        client.execute(&command).await?;
-        Ok(ToolOutput::Text(format!("Command executed: {command}")))
+        let device_prompt = args.s("device_prompt");
+        if let Some(prompt) = &device_prompt
+            && !valid_device_prompt(prompt)
+        {
+            return Err(Error::InvalidArgument(
+                "device_prompt may contain only ASCII letters, digits, and '::' pairs (max 10 characters)"
+                    .to_owned(),
+            ));
+        }
+        let executed = match &device_prompt {
+            Some(prompt) => format!("{prompt}{command}"),
+            None => command,
+        };
+        client.execute(&executed).await?;
+        Ok(ToolOutput::Text(format!("Command executed: {executed}")))
     })
 }
 

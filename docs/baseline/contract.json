@@ -559,6 +559,14 @@
           "schema": {
             "type": "string"
           }
+        },
+        {
+          "name": "device_prompt",
+          "required": false,
+          "schema": {
+            "type": "string",
+            "description": "Optional device prompt prefix prepended to the command, for example \"B::\" or \"::\"; ASCII letters, digits, and '::' pairs only, at most 10 characters."
+          }
         }
       ],
       "input_schema_type": "object",
