@@ -55,10 +55,27 @@ pub const DEFAULT_SCRIPT_TIMEOUT: Duration = Duration::from_secs(300);
 /// a verdict counts as success (documented in `docs/tool-spec.md`).
 pub const SCRIPT_MESSAGE_DRAIN_CAP: usize = 512;
 
-/// Message-type bits that mark an error line (`api_remote_c.pdf`
-/// `T32_GetMessage`: 2 = Error, 16 = Error Information; types are a
-/// combinable bitmask).
+/// Message-type bits that mark an error line: `2` (Error) | `16` (Error
+/// Information).
+///
+/// The official `T32_GetMessage` types (`api_remote_c.pdf`, R.2023.02) are a
+/// combinable `uint16_t` bitmask: `0` OK (the message text must be ignored),
+/// `1` General Information, `2` Error, `8` Status Information, `16` Error
+/// Information, `32` Temporary Display, `64` Temporary Information. There is
+/// no separate Warning bit, and only `2` and `16` abort a script; unknown
+/// bits alone are not aborts either. The audit table lives in
+/// `docs/message-channel-audit.md` §2.
 pub const MESSAGE_ERROR_TYPE_BITS: u16 = 2 | 16;
+
+/// Whether an official `T32_GetMessage` type is an error: bit `2` (Error) or
+/// bit `16` (Error Information) set.
+///
+/// The types are a combinable bitmask, so combinations that include either
+/// error bit (`18`, `26`, `2 | 64`, ...) abort; `0`/`1`/`8`/`32`/`64` and
+/// unknown bits alone do not (see `docs/message-channel-audit.md` §2).
+pub fn is_error_typed(kind: u16) -> bool {
+    kind & MESSAGE_ERROR_TYPE_BITS != 0
+}
 
 /// Prefix of the per-call sentinel line pushed before every waited `DO`.
 const SCRIPT_SENTINEL_PREFIX: &str = "mcp-script-sentinel-";
@@ -164,7 +181,7 @@ pub fn scan_script_message(scan: &mut ScriptMessageScan, sentinel: &str, kind: u
         }
         return;
     }
-    if kind & MESSAGE_ERROR_TYPE_BITS == 0 {
+    if !is_error_typed(kind) {
         return;
     }
     let trimmed = text.trim();
@@ -623,7 +640,7 @@ pub fn get_practice_macro(context: ToolContext, arguments: Value) -> ToolFuture 
         let deadline = std::time::Instant::now() + MACRO_POLL_WINDOW;
         let result = loop {
             let message = client.message().await?;
-            if message.kind & MESSAGE_ERROR_TYPE_BITS != 0 {
+            if is_error_typed(message.kind) {
                 break Err(Error::Practice(format!(
                     "macro read failed: {}",
                     message.text.trim()

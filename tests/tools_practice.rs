@@ -20,7 +20,7 @@ use lauterbach_trace32_mcp::config::{Config, Protocol};
 use lauterbach_trace32_mcp::error::{ApiFamily, Error};
 use lauterbach_trace32_mcp::rcl::RclClient;
 use lauterbach_trace32_mcp::tools::practice::{
-    MAX_TOOL_TIMEOUT, ScriptMessageScan, alias_note, escape_quotes, has_bare_lf,
+    MAX_TOOL_TIMEOUT, ScriptMessageScan, alias_note, escape_quotes, has_bare_lf, is_error_typed,
     is_unsubstituted_macro_line, is_valid_macro_name, macro_line_value, macro_reader_script,
     practice_script_timeout, register_name, scan_script_message, spr_fallback_note, to_crlf,
 };
@@ -860,6 +860,32 @@ fn scan_script_message_skips_empty_error_lines() {
     scan_script_message(&mut scan, "s", 64, "s");
     scan_script_message(&mut scan, "s", 2, "   ");
     assert!(scan.errors.is_empty());
+}
+
+#[test]
+fn is_error_typed_matches_the_official_bitmask() {
+    for kind in [0u16, 1, 8, 32, 64, 1 | 8 | 32 | 64, 0x80, 0x8000] {
+        assert!(!is_error_typed(kind), "kind {kind} is not an abort");
+    }
+    for kind in [2u16, 16, 18, 26, 2 | 64, 2 | 32 | 64, 0x82] {
+        assert!(is_error_typed(kind), "kind {kind} must abort");
+    }
+}
+
+#[test]
+fn scan_script_message_uses_the_full_official_error_bitmask() {
+    let mut scan = ScriptMessageScan::default();
+    scan_script_message(&mut scan, "s", 64, "s");
+    scan_script_message(&mut scan, "s", 8, "status info");
+    scan_script_message(&mut scan, "s", 32, "temporary display");
+    scan_script_message(&mut scan, "s", 64, "temporary information");
+    assert!(scan.errors.is_empty(), "non-error bits must not abort");
+    scan_script_message(&mut scan, "s", 18, "combined error");
+    scan_script_message(&mut scan, "s", 26, "combined error 2");
+    assert_eq!(
+        scan.errors,
+        vec!["combined error".to_owned(), "combined error 2".to_owned()]
+    );
 }
 
 // ---------------------------------------------------------------------------
