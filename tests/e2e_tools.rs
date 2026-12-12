@@ -578,6 +578,185 @@ async fn run_practice_script_reports_script_abort_as_an_error() {
 }
 
 #[tokio::test]
+async fn run_practice_script_validates_header_arguments_end_to_end() {
+    // P0-2/P0-3 end to end: a real script header is parsed by the server,
+    // the call is validated, and the values ride the DO line in declaration
+    // order — all through the MCP client and the mock RCL server.
+    let script =
+        std::env::temp_dir().join(format!("t32-mcp-e2e-header-{}.cmm", std::process::id()));
+    std::fs::write(
+        &script,
+        concat!(
+            "; {\"interface\": 1, \"strict\": true, \"arguments\": {",
+            " \"addr\": {\"type\": \"address\"}, \"n\": {\"type\": \"number\", \"optional\": true}}}",
+            "\r\nPRINT \"x\"\r\nENDDO\r\n"
+        ),
+    )
+    .expect("write script");
+    let expected_do = format!("DO {} addr=D:0x10 n=7.", script.display());
+
+    let sentinel = std::cell::Cell::new(String::new());
+    let pumps = std::cell::Cell::new(0usize);
+    let (client, server, _connected) =
+        setup(move |request| match (request.command, request.option) {
+            (0x72, 0x04) if request.text.starts_with("PRINT \"mcp-script-sentinel-") => {
+                let inner = request
+                    .text
+                    .strip_prefix("PRINT \"")
+                    .and_then(|rest| rest.strip_suffix('"'))
+                    .unwrap_or_default();
+                sentinel.set(inner.to_owned());
+                (0, Vec::new())
+            }
+            (0x72, 0x04) if request.text == expected_do => (0, Vec::new()),
+            (0x76, 0x00) => {
+                let pump = pumps.get();
+                pumps.set(pump + 1);
+                match pump {
+                    0 => (0, message_payload(64, &sentinel.take())),
+                    _ => (0, message_payload(0, "")),
+                }
+            }
+            _ => (90, b"unexpected request".to_vec()),
+        })
+        .await;
+
+    let result = call_raw(
+        &client,
+        "run_practice_script",
+        json!({
+            "script_path": script.display().to_string(),
+            "timeout": 5,
+            "script_args": {"n": "7.", "addr": "D:0x10"},
+        }),
+    )
+    .await;
+    assert_ne!(
+        result.is_error,
+        Some(true),
+        "call failed: {}",
+        text_of(&result)
+    );
+    assert_eq!(
+        text_of(&result),
+        format!("Script completed: {}", script.display())
+    );
+
+    client.cancel().await.expect("cancel client");
+    server.await.unwrap();
+    let _ = std::fs::remove_file(&script);
+}
+
+#[tokio::test]
+async fn run_practice_script_rejects_invalid_header_arguments_end_to_end() {
+    // Header and call failures surface as the structured ValueError envelope
+    // before any RCL request is sent: the mock only answers the handshake.
+    let reject =
+        std::env::temp_dir().join(format!("t32-mcp-e2e-reject-{}.cmm", std::process::id()));
+    let bad_interface =
+        std::env::temp_dir().join(format!("t32-mcp-e2e-interface-{}.cmm", std::process::id()));
+    std::fs::write(
+        &reject,
+        concat!(
+            "; {\"interface\": 1, \"arguments\": {",
+            " \"addr\": {\"type\": \"address\"}}}",
+            "\r\nPRINT \"x\"\r\nENDDO\r\n"
+        ),
+    )
+    .expect("write script");
+    std::fs::write(
+        &bad_interface,
+        "; {\"interface\": 2}\r\nPRINT \"x\"\r\nENDDO\r\n",
+    )
+    .expect("write script");
+
+    let (client, server, _connected) = setup(|_request| (90, b"unexpected request".to_vec())).await;
+
+    let payload = call_err(
+        &client,
+        "run_practice_script",
+        json!({
+            "script_path": reject.display().to_string(),
+            "script_args": {"bogus": "x"},
+        }),
+    )
+    .await;
+    assert_eq!(payload["error"], json!("ValueError"));
+    assert_eq!(
+        payload["message"],
+        json!("Invalid arguments: unknown script argument: bogus")
+    );
+    assert!(
+        payload["suggestion"]
+            .as_str()
+            .is_some_and(|text| !text.is_empty()),
+        "the error must carry a suggestion: {payload}"
+    );
+
+    let payload = call_err(
+        &client,
+        "run_practice_script",
+        json!({
+            "script_path": bad_interface.display().to_string(),
+            "script_args": {},
+        }),
+    )
+    .await;
+    assert_eq!(payload["error"], json!("ValueError"));
+    assert_eq!(
+        payload["message"],
+        json!(
+            "Invalid arguments: script header interface 2 exceeds the supported interface v1; \
+             upgrade the server or remove script_args"
+        )
+    );
+
+    client.cancel().await.expect("cancel client");
+    server.await.unwrap();
+    let _ = std::fs::remove_file(&reject);
+    let _ = std::fs::remove_file(&bad_interface);
+}
+
+#[tokio::test]
+async fn readonly_policy_allows_read_tools_and_denies_writes_end_to_end() {
+    use lauterbach_trace32_mcp::tools::policy::ExecutionPolicy;
+
+    // The policy gate runs before the handler: a denied write never reaches
+    // the mock, while a Read-class tool works through the whole stack.
+    let (listener, port) = bind_mock().await;
+    let server = spawn_mock(listener, |request| {
+        match (request.command, request.option) {
+            (0x74, 0x10) => (0, vec![2]),
+            _ => (90, b"unexpected request".to_vec()),
+        }
+    })
+    .await;
+    let mut config = e2e_config(port, scratch_dir(port));
+    config.execution_policy = ExecutionPolicy::Readonly;
+    let client = connect_server(config).await;
+    let _connected = connect_via_tool(&client, port).await;
+
+    let state = call(&client, "get_state", json!({})).await;
+    assert_eq!(state, json!({"state": 2, "state_name": "stopped"}));
+
+    let payload = call_err(&client, "write_memory", json!({})).await;
+    assert_eq!(payload["error"], json!("PolicyError"));
+    assert_eq!(
+        payload["message"],
+        json!("tool 'write_memory' is disabled by the 'readonly' execution policy")
+    );
+    assert!(
+        payload["suggestion"]
+            .as_str()
+            .is_some_and(|text| text.contains("--execution-policy")),
+        "the policy suggestion must name the switch: {payload}"
+    );
+
+    client.cancel().await.expect("cancel client");
+    server.await.unwrap();
+}
+
+#[tokio::test]
 async fn get_and_set_practice_macro_round_trip() {
     // R.2023.02 live verification: the single-line command channel does not
     // substitute PRACTICE macro references, so `get_practice_macro` clears
