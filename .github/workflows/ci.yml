@@ -28,6 +28,9 @@ jobs:
       - name: Test
         run: cargo test
 
+      - name: Release packaging self-test
+        run: python3 scripts/package_release.py --self-test
+
       - name: Third-party notices are current
         run: |
           python3 scripts/generate_third_party_notices.py
