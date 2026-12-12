@@ -746,7 +746,7 @@ async fn live_message_semantics() {
     ));
     let _guard = TempScript(bad_crlf.clone());
     std::fs::write(&bad_crlf, "FOOBAR.BOGUS.SYNTAX\r\n").expect("write crlf cmm");
-    let do_bad_crlf = format!("DO {}", bad_crlf.display());
+    let do_bad_crlf = format!("DO \"{}\"", bad_crlf.display());
     match client
         .execute_practice_with_timeout(&do_bad_crlf, Some(Duration::from_secs(30)))
         .await
@@ -755,6 +755,10 @@ async fn live_message_semantics() {
         Err(error) => println!("    -> Err {error}"),
     }
     drain(&mut client, "afterCrlfErr", 25).await;
+    // Live-verified: the aborted DO above leaves its PRACTICE stack frame
+    // open, which poisons later commands in the same session. A best-effort
+    // top-level ENDDO closes it (diagnostics only; do not assert).
+    let _ = client.execute_practice("ENDDO").await;
 
     println!("[9] read the same line three times in a row (current-line semantics)");
     for i in 1..=3 {
