@@ -5,9 +5,9 @@
 //! The text is written for a model that has not inspected any tool schema yet:
 //! it explains the connection model, target states, address syntax, when to
 //! prefer the composite tools, and how tool errors are reported. A
-//! non-default execution policy prepends a short policy section (the default
-//! `unrestricted` keeps the baseline text byte-for-byte stable). User-supplied
-//! hints are appended verbatim so project-specific guidance is never rewritten.
+//! non-default execution policy appends a short policy section, configured
+//! skill roots append the Skills section, and user-supplied hints are appended
+//! last and verbatim so project-specific guidance is never rewritten.
 
 use crate::tools::policy::ExecutionPolicy;
 
@@ -73,14 +73,22 @@ Symbols
   symbols are wanted; `/Nocode` avoids writing the ELF code to target memory.
   Leave it out when the code itself should be loaded as well.";
 
-/// Build the full server instructions: the policy section for non-default
-/// policies, the baseline guidance, then non-empty user hints after a blank
-/// line.
-pub fn instructions(hints: Option<&str>, policy: ExecutionPolicy) -> String {
+/// Build the full server instructions: the baseline guidance, the policy
+/// section for non-default policies, the Skills section when at least one
+/// skill root is configured, then non-empty user hints after a blank line.
+pub fn instructions(
+    hints: Option<&str>,
+    policy: ExecutionPolicy,
+    skills_configured: bool,
+) -> String {
     let mut text = BASE.to_owned();
     if policy != ExecutionPolicy::Unrestricted {
         text.push_str("\n\n");
         text.push_str(&policy_section(policy));
+    }
+    if skills_configured {
+        text.push_str("\n\n");
+        text.push_str(SKILLS_SECTION);
     }
     if let Some(hints) = hints.filter(|hints| !hints.is_empty()) {
         text.push_str("\n\n");
@@ -88,6 +96,14 @@ pub fn instructions(hints: Option<&str>, policy: ExecutionPolicy) -> String {
     }
     text
 }
+
+/// How to discover and run skill scripts, appended when `--skills` configured
+/// at least one root. Frozen text.
+const SKILLS_SECTION: &str = "Skills
+- This server exposes skill scripts through the resources under
+  trace32://skills. Read trace32://skills for the catalog, then run a script
+  with `run_skill_script` (skill_name, script_name); it accepts the same
+  optional `script_args` and `timeout` arguments as `run_practice_script`.";
 
 /// The short section describing a non-default execution policy.
 ///

@@ -1990,3 +1990,81 @@ async fn live_system_status_probe() {
     let _ = client.disconnect().await;
     println!("system status probe done");
 }
+
+/// Exercise the P2-8 skill script pipeline against a live TRACE32: a temporary
+/// root provides `probe/SKILL.md` and `probe/scripts/ok.cmm` declaring
+/// `"strict": true`. The probe prints the catalog manifest and the full result
+/// of `run_skill_script` under the `strict` policy, then cleans up. It never
+/// fails on the tool result; the printed Ok/Err line is the observation.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires a live TRACE32 session; run with T32_INTEGRATION=1 --ignored"]
+async fn live_skill_script_probe() {
+    use lauterbach_trace32_mcp::config::{Config, Protocol};
+    use lauterbach_trace32_mcp::rcl::RclClient;
+    use lauterbach_trace32_mcp::skills::SkillCatalog;
+    use lauterbach_trace32_mcp::tools::ToolContext;
+    use lauterbach_trace32_mcp::tools::policy::ExecutionPolicy;
+    use serde_json::json;
+    use std::sync::Arc;
+
+    if std::env::var("T32_INTEGRATION").as_deref() != Ok("1") {
+        eprintln!("skipped: set T32_INTEGRATION=1 and pass --ignored to run");
+        return;
+    }
+    let host = std::env::var("T32_HOST").unwrap_or_else(|_| "localhost".to_owned());
+    let port: u16 = std::env::var("T32_PORT")
+        .unwrap_or_else(|_| "20000".to_owned())
+        .parse()
+        .unwrap();
+
+    let root = std::env::temp_dir().join(format!("t32-mcp-skill-probe-{}", std::process::id()));
+    let skill = root.join("probe");
+    std::fs::create_dir_all(skill.join("scripts")).expect("create skill directory");
+    std::fs::write(skill.join("SKILL.md"), "# probe\n\nLive probe skill.\n")
+        .expect("write SKILL.md");
+    std::fs::write(
+        skill.join("scripts").join("ok.cmm"),
+        "; {\"interface\": 1, \"strict\": true}\r\nPRINT \"skill-script-ok\"\r\nENDDO\r\n",
+    )
+    .expect("write skill script");
+
+    println!(
+        "SKILL-PROBE manifest:\n{}",
+        SkillCatalog::new(vec![root.clone()]).manifest()
+    );
+
+    let client = RclClient::connect(&host, port, Protocol::Tcp, Duration::from_secs(60))
+        .await
+        .expect("connect");
+    let context = ToolContext {
+        client: Arc::new(tokio::sync::Mutex::new(Some(client))),
+        config: Arc::new(Config {
+            host: host.clone(),
+            port,
+            protocol: Protocol::Tcp,
+            timeout: Duration::from_secs(60),
+            execution_policy: ExecutionPolicy::Strict,
+            t32_dir: "C:\\T32".into(),
+            hints: None,
+            cache_dir: "~/.cache/lauterbach-trace32-mcp".into(),
+            skills: vec![root.clone()],
+            verbose: 0,
+        }),
+        pdf_program: None,
+    };
+
+    println!(
+        "SKILL-PROBE run: {}",
+        probe_tool(
+            &context,
+            "run_skill_script",
+            json!({"skill_name": "probe", "script_name": "ok", "timeout": 30})
+        )
+        .await
+    );
+
+    let mut client = context.client.lock().await.take().unwrap();
+    let _ = client.disconnect().await;
+    let _ = std::fs::remove_dir_all(&root);
+    println!("skill script probe done");
+}

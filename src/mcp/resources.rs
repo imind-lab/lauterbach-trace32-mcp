@@ -1,12 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! MCP resources: TRACE32 documentation PDFs and user debugging hints.
+//! MCP resources: TRACE32 documentation PDFs, configured skills, and user
+//! debugging hints.
 //!
-//! Two URI families are exposed:
+//! Three URI families are exposed:
 //!
 //! * `trace32://docs/<filename>` maps to a `*.pdf` file directly inside
 //!   `<t32_dir>/pdf`. The name is used as the resource identity and is checked
 //!   so a request can never escape that directory, including through symlinks.
+//! * `trace32://skills` returns the manifest of every skill discovered under
+//!   the configured roots, and `trace32://skills/<name>` serves that skill's
+//!   `SKILL.md`. Discovery is repeated on every call so operator changes are
+//!   visible without a restart.
 //! * `trace32://hints` returns the hint text configured at startup: a file's
 //!   contents, or `AGENTS.md` inside a hint directory.
 //!
@@ -22,6 +27,7 @@ use rmcp::ErrorData as McpError;
 use rmcp::model::{ReadResourceResponse, ReadResourceResult, Resource, ResourceContents};
 
 use crate::config::Config;
+use crate::skills::{SKILLS_PREFIX, SKILLS_URI, SkillCatalog, valid_name};
 use crate::util::pdf::PdfCache;
 
 /// URI of the user-supplied debugging hints resource.
@@ -38,6 +44,9 @@ const EXTRACTED_TEXT_MIME: &str = "text/plain";
 
 /// MIME type advertised (and returned) for the hints resource.
 const HINTS_MIME: &str = "text/markdown";
+
+/// MIME type advertised (and returned) for the skills resources.
+const SKILLS_MIME: &str = "text/markdown";
 
 /// Outcome of resolving the hints path.
 ///
@@ -104,9 +113,11 @@ fn load_hint_text(path: &Path) -> Result<String, String> {
 /// List the available resources.
 ///
 /// Documentation entries are limited to regular `*.pdf` files directly inside
-/// `<t32_dir>/pdf` (case-insensitive extension), sorted by filename. The hints
-/// resource is always included, last. A missing or unreadable `pdf/` directory
-/// simply contributes no documentation entries.
+/// `<t32_dir>/pdf` (case-insensitive extension), sorted by filename. A missing
+/// or unreadable `pdf/` directory simply contributes no documentation entries.
+/// When at least one skill root is configured, the `trace32://skills` manifest
+/// and one entry per discovered skill (sorted by name) follow the documents.
+/// The hints resource is always included, last.
 pub fn list(config: &Config) -> Vec<Resource> {
     let mut names: Vec<String> = Vec::new();
 
@@ -127,7 +138,15 @@ pub fn list(config: &Config) -> Vec<Resource> {
 
     names.sort();
 
-    let mut resources = Vec::with_capacity(names.len() + 1);
+    // Discovery is repeated for every listing so skills added or removed
+    // after startup appear without a restart.
+    let skills = if config.skills.is_empty() {
+        Vec::new()
+    } else {
+        SkillCatalog::new(config.skills.clone()).skills()
+    };
+
+    let mut resources = Vec::with_capacity(names.len() + skills.len() + 2);
     for name in names {
         resources.push(
             Resource::new(format!("{DOCS_PREFIX}{name}"), name.clone())
@@ -136,6 +155,20 @@ pub fn list(config: &Config) -> Vec<Resource> {
                 ))
                 .with_mime_type(EXTRACTED_TEXT_MIME),
         );
+    }
+    if !config.skills.is_empty() {
+        resources.push(
+            Resource::new(SKILLS_URI, "Skills")
+                .with_description("Skills configured for this TRACE32 session.")
+                .with_mime_type(SKILLS_MIME),
+        );
+        for skill in skills {
+            resources.push(
+                Resource::new(format!("{SKILLS_PREFIX}{}", skill.name), skill.name.clone())
+                    .with_description(format!("TRACE32 skill '{}'.", skill.name))
+                    .with_mime_type(SKILLS_MIME),
+            );
+        }
     }
     resources.push(
         Resource::new(HINTS_URI, "Debugging hints")
@@ -148,9 +181,10 @@ pub fn list(config: &Config) -> Vec<Resource> {
 /// Read one resource by URI.
 ///
 /// `hints_path` is resolved fresh on every hints read so an operator can edit
-/// the hint file mid-session and see the new text without a restart.
-/// `pdf_program` overrides the `pdftotext` executable (tests inject a stub);
-/// `None` uses the default `pdftotext` from `PATH`.
+/// the hint file mid-session and see the new text without a restart. Skill
+/// discovery is likewise repeated on every read. `pdf_program` overrides the
+/// `pdftotext` executable (tests inject a stub); `None` uses the default
+/// `pdftotext` from `PATH`.
 pub async fn read(
     config: &Config,
     hints_path: Option<&Path>,
@@ -172,6 +206,37 @@ pub async fn read(
             }
         };
         return Ok(text_result(uri, HINTS_MIME, text));
+    }
+
+    if uri == SKILLS_URI {
+        if config.skills.is_empty() {
+            return Err(McpError::resource_not_found(
+                "no skills are configured",
+                None,
+            ));
+        }
+        let catalog = SkillCatalog::new(config.skills.clone());
+        return Ok(text_result(uri, SKILLS_MIME, catalog.manifest()));
+    }
+
+    if let Some(name) = uri.strip_prefix(SKILLS_PREFIX) {
+        if !valid_name(name) {
+            return Err(McpError::resource_not_found(
+                format!("Unknown resource URI: {uri}"),
+                None,
+            ));
+        }
+        let catalog = SkillCatalog::new(config.skills.clone());
+        let Some(skill) = catalog.find(name) else {
+            return Err(McpError::resource_not_found(
+                format!("skill '{name}' is not configured"),
+                None,
+            ));
+        };
+        let text = catalog.skill_md(&skill).map_err(|error| {
+            McpError::resource_not_found(format!("skill '{name}' is not readable: {error}"), None)
+        })?;
+        return Ok(text_result(uri, SKILLS_MIME, text));
     }
 
     let Some(name) = uri.strip_prefix(DOCS_PREFIX) else {

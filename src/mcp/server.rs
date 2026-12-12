@@ -59,11 +59,12 @@ impl T32Server {
         config.t32_dir = expand_path(&config.t32_dir);
         config.cache_dir = expand_path(&config.cache_dir);
         config.hints = config.hints.as_deref().map(expand_path);
+        config.skills = config.skills.iter().map(|path| expand_path(path)).collect();
 
         let hints_path = config.hints.clone();
         let startup_hints = Hints::load(hints_path.as_deref());
         let policy = config.execution_policy;
-        let instructions = instructions(startup_hints.text(), policy);
+        let instructions = instructions(startup_hints.text(), policy, !config.skills.is_empty());
 
         Self {
             config: Arc::new(config),
@@ -277,7 +278,7 @@ mod tests {
             t32_dir: PathBuf::from("~/t32"),
             hints: Some(PathBuf::from("~/t32-hints")),
             cache_dir: PathBuf::from("~/.cache/lauterbach-trace32-mcp"),
-            skills: Vec::new(),
+            skills: vec![PathBuf::from("~/t32-skills")],
             verbose: 0,
         }
     }
@@ -297,10 +298,12 @@ mod tests {
         let expected_t32 = expand_tilde("~/t32");
         let expected_cache = expand_tilde("~/.cache/lauterbach-trace32-mcp");
         let expected_hints = expand_tilde("~/t32-hints");
+        let expected_skill = expand_tilde("~/t32-skills");
 
         assert_eq!(server.config.t32_dir, expected_t32);
         assert_eq!(server.config.cache_dir, expected_cache);
         assert_eq!(server.hints_path.as_deref(), Some(expected_hints.as_path()));
+        assert_eq!(server.config.skills, vec![expected_skill.clone()]);
 
         assert!(!server.config.t32_dir.to_string_lossy().starts_with('~'));
         assert!(!server.config.cache_dir.to_string_lossy().starts_with('~'));
@@ -312,5 +315,9 @@ mod tests {
                 .to_string_lossy()
                 .starts_with('~')
         );
+        assert!(!expected_skill.to_string_lossy().starts_with('~'));
+
+        // A configured skill root enables the Skills instructions section.
+        assert!(server.instructions.contains("trace32://skills"));
     }
 }

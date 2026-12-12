@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Contract tests for MCP resources: the `trace32://docs/<file>` PDF
-//! resources and the `trace32://hints` resource.
+//! resources, the `trace32://skills` catalog and its per-skill entries, and
+//! the `trace32://hints` resource.
 //!
 //! Every test drives a real in-process server over a duplex pipe.
 
@@ -98,6 +99,19 @@ fn only_text(result: ReadResourceResult, expected_uri: &str) -> String {
     }
 }
 
+fn make_skill(root: &std::path::Path, name: &str, skill_md: &str) {
+    let dir = root.join(name);
+    fs::create_dir_all(&dir).expect("create skill directory");
+    fs::write(dir.join("SKILL.md"), skill_md).expect("write SKILL.md");
+}
+
+fn mcp_error_message(result: Result<ReadResourceResult, ServiceError>) -> String {
+    match result {
+        Err(ServiceError::McpError(error)) => error.message.to_string(),
+        other => panic!("expected an MCP error, got {other:?}"),
+    }
+}
+
 #[tokio::test]
 async fn list_resources_includes_pdf_documents_and_hints() {
     let dir = TempDir::new("resource-list");
@@ -151,6 +165,199 @@ async fn list_resources_without_pdf_directory_returns_only_hints() {
     let result = client.list_resources(None).await.expect("list resources");
     assert_eq!(result.resources.len(), 1);
     assert_eq!(result.resources[0].uri, "trace32://hints");
+
+    client.cancel().await.expect("cancel client");
+}
+
+#[tokio::test]
+async fn list_resources_places_the_skill_catalog_between_docs_and_hints() {
+    let dir = TempDir::new("skills-list");
+    let pdf_dir = dir.path().join("pdf");
+    fs::create_dir_all(&pdf_dir).expect("create pdf dir");
+    fs::write(pdf_dir.join("manual.pdf"), b"%PDF-1.4 fake").expect("write manual");
+    let root = dir.path().join("skills");
+    make_skill(&root, "empty", "# Empty skill\n");
+    make_skill(&root, "alpha", "# Alpha skill\n");
+
+    let mut config = test_config(dir.path().to_path_buf(), None);
+    config.skills = vec![root];
+    // Resources are not gated by the execution policy.
+    config.execution_policy = lauterbach_trace32_mcp::tools::policy::ExecutionPolicy::Strict;
+    let client = connect(config).await;
+
+    let result = client.list_resources(None).await.expect("list resources");
+    let uris: Vec<&str> = result
+        .resources
+        .iter()
+        .map(|resource| resource.uri.as_str())
+        .collect();
+    assert_eq!(
+        uris,
+        vec![
+            "trace32://docs/manual.pdf",
+            "trace32://skills",
+            "trace32://skills/alpha",
+            "trace32://skills/empty",
+            "trace32://hints",
+        ]
+    );
+
+    let catalog = &result.resources[1];
+    assert_eq!(catalog.name, "Skills");
+    assert_eq!(
+        catalog.description.as_deref(),
+        Some("Skills configured for this TRACE32 session.")
+    );
+    assert_eq!(catalog.mime_type.as_deref(), Some("text/markdown"));
+
+    let alpha = &result.resources[2];
+    assert_eq!(alpha.name, "alpha");
+    assert_eq!(alpha.description.as_deref(), Some("TRACE32 skill 'alpha'."));
+    assert_eq!(alpha.mime_type.as_deref(), Some("text/markdown"));
+
+    client.cancel().await.expect("cancel client");
+}
+
+#[tokio::test]
+async fn skills_manifest_resource_returns_the_catalog_text() {
+    let dir = TempDir::new("skills-manifest");
+    let root = dir.path().join("skills");
+    make_skill(&root, "empty", "# Empty skill\n");
+    make_skill(&root, "alpha", "# Alpha skill\n");
+
+    let mut config = test_config(dir.path().to_path_buf(), None);
+    config.skills = vec![root];
+    let client = connect(config).await;
+
+    let result = client
+        .read_resource(ReadResourceRequestParams::new("trace32://skills"))
+        .await
+        .expect("read skills manifest");
+    assert_eq!(
+        only_text(result, "trace32://skills"),
+        "# TRACE32 skills\n\n- alpha: scripts: none\n- empty: scripts: none\n"
+    );
+
+    client.cancel().await.expect("cancel client");
+}
+
+#[tokio::test]
+async fn skill_resource_reads_skill_md_verbatim() {
+    let dir = TempDir::new("skills-read");
+    let root = dir.path().join("skills");
+    make_skill(&root, "alpha", "# Alpha skill\n\nRead me first.\n");
+
+    let mut config = test_config(dir.path().to_path_buf(), None);
+    config.skills = vec![root];
+    let client = connect(config).await;
+
+    let result = client
+        .read_resource(ReadResourceRequestParams::new("trace32://skills/alpha"))
+        .await
+        .expect("read skill document");
+    assert_eq!(
+        only_text(result, "trace32://skills/alpha"),
+        "# Alpha skill\n\nRead me first.\n"
+    );
+
+    client.cancel().await.expect("cancel client");
+}
+
+#[tokio::test]
+async fn skill_resource_errors_are_reported_with_frozen_messages() {
+    let dir = TempDir::new("skills-errors");
+    let root = dir.path().join("skills");
+    make_skill(&root, "alpha", "# Alpha skill\n");
+
+    let mut config = test_config(dir.path().to_path_buf(), None);
+    config.skills = vec![root];
+    let client = connect(config).await;
+
+    for uri in [
+        "trace32://skills/",
+        "trace32://skills/bad.name",
+        "trace32://skills/../alpha",
+        "trace32://skills/alpha/extra",
+    ] {
+        let message = mcp_error_message(
+            client
+                .read_resource(ReadResourceRequestParams::new(uri))
+                .await,
+        );
+        assert_eq!(message, format!("Unknown resource URI: {uri}"));
+    }
+
+    let message = mcp_error_message(
+        client
+            .read_resource(ReadResourceRequestParams::new("trace32://skills/beta"))
+            .await,
+    );
+    assert_eq!(message, "skill 'beta' is not configured");
+
+    client.cancel().await.expect("cancel client");
+}
+
+#[tokio::test]
+async fn skills_manifest_read_requires_at_least_one_root() {
+    let dir = TempDir::new("skills-none");
+    let client = connect(test_config(dir.path().to_path_buf(), None)).await;
+
+    let message = mcp_error_message(
+        client
+            .read_resource(ReadResourceRequestParams::new("trace32://skills"))
+            .await,
+    );
+    assert_eq!(message, "no skills are configured");
+
+    client.cancel().await.expect("cancel client");
+}
+
+#[tokio::test]
+async fn skill_resources_are_discovered_fresh_on_every_call() {
+    let dir = TempDir::new("skills-refresh");
+    let root = dir.path().join("skills");
+    fs::create_dir_all(&root).expect("create skills root");
+
+    let mut config = test_config(dir.path().to_path_buf(), None);
+    config.skills = vec![root.clone()];
+    let client = connect(config).await;
+
+    let before = client.list_resources(None).await.expect("list resources");
+    let before_uris: Vec<&str> = before
+        .resources
+        .iter()
+        .map(|resource| resource.uri.as_str())
+        .collect();
+    assert_eq!(before_uris, vec!["trace32://skills", "trace32://hints"]);
+
+    make_skill(&root, "late", "# Late skill\n");
+
+    let after = client
+        .list_resources(None)
+        .await
+        .expect("list resources again");
+    let after_uris: Vec<&str> = after
+        .resources
+        .iter()
+        .map(|resource| resource.uri.as_str())
+        .collect();
+    assert_eq!(
+        after_uris,
+        vec![
+            "trace32://skills",
+            "trace32://skills/late",
+            "trace32://hints"
+        ]
+    );
+
+    let manifest = client
+        .read_resource(ReadResourceRequestParams::new("trace32://skills"))
+        .await
+        .expect("read skills manifest");
+    assert_eq!(
+        only_text(manifest, "trace32://skills"),
+        "# TRACE32 skills\n\n- late: scripts: none\n"
+    );
 
     client.cancel().await.expect("cancel client");
 }

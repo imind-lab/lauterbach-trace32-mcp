@@ -178,12 +178,13 @@ fn instructions_append_configured_hints_verbatim() {
     use lauterbach_trace32_mcp::mcp::instructions;
     use lauterbach_trace32_mcp::tools::policy::ExecutionPolicy;
 
-    let base = instructions(None, ExecutionPolicy::Unrestricted);
+    let base = instructions(None, ExecutionPolicy::Unrestricted, false);
     assert!(!base.is_empty());
 
     let with_hints = instructions(
         Some("Project hint: break at main."),
         ExecutionPolicy::Unrestricted,
+        false,
     );
     assert_eq!(
         with_hints,
@@ -191,7 +192,47 @@ fn instructions_append_configured_hints_verbatim() {
     );
 
     // Empty hints are ignored rather than producing a dangling separator.
-    assert_eq!(instructions(Some(""), ExecutionPolicy::Unrestricted), base);
+    assert_eq!(
+        instructions(Some(""), ExecutionPolicy::Unrestricted, false),
+        base
+    );
+}
+
+/// The Skills section frozen by the task brief.
+const SKILLS_SECTION: &str = "Skills
+- This server exposes skill scripts through the resources under
+  trace32://skills. Read trace32://skills for the catalog, then run a script
+  with `run_skill_script` (skill_name, script_name); it accepts the same
+  optional `script_args` and `timeout` arguments as `run_practice_script`.";
+
+#[test]
+fn instructions_append_the_skills_section_only_when_configured() {
+    use lauterbach_trace32_mcp::mcp::instructions;
+    use lauterbach_trace32_mcp::tools::policy::ExecutionPolicy;
+
+    let base = instructions(None, ExecutionPolicy::Unrestricted, false);
+    assert!(!base.contains("Skills"));
+
+    let with_skills = instructions(None, ExecutionPolicy::Unrestricted, true);
+    assert_eq!(with_skills, format!("{base}\n\n{SKILLS_SECTION}"));
+    assert!(with_skills.ends_with(SKILLS_SECTION));
+}
+
+#[test]
+fn instructions_order_is_base_policy_skills_then_hints() {
+    use lauterbach_trace32_mcp::mcp::instructions;
+    use lauterbach_trace32_mcp::tools::policy::ExecutionPolicy;
+
+    let base = instructions(None, ExecutionPolicy::Unrestricted, false);
+    let text = instructions(Some("hint text"), ExecutionPolicy::Strict, true);
+    assert!(text.starts_with(&base));
+
+    let policy_at = text.find("Execution policy").expect("policy section");
+    let skills_at = text.find(SKILLS_SECTION).expect("skills section");
+    let hint_at = text.find("hint text").expect("hint text");
+    assert!(policy_at < skills_at, "policy must precede Skills");
+    assert!(skills_at < hint_at, "Skills must precede hints");
+    assert!(text.ends_with("\n\nhint text"));
 }
 
 #[test]
@@ -200,11 +241,11 @@ fn instructions_name_a_non_default_execution_policy() {
     use lauterbach_trace32_mcp::tools::policy::ExecutionPolicy;
 
     // The default policy keeps the baseline text byte-for-byte stable.
-    let base = instructions(None, ExecutionPolicy::Unrestricted);
+    let base = instructions(None, ExecutionPolicy::Unrestricted, false);
     assert!(!base.contains("Execution policy"));
 
     for policy in [ExecutionPolicy::Readonly, ExecutionPolicy::Strict] {
-        let text = instructions(None, policy);
+        let text = instructions(None, policy, false);
         assert!(
             text.contains(&format!(
                 "runs with the '{}' execution policy",
@@ -220,7 +261,7 @@ fn instructions_name_a_non_default_execution_policy() {
     }
 
     // Hints still come last, verbatim.
-    let with_hints = instructions(Some("hint text"), ExecutionPolicy::Strict);
+    let with_hints = instructions(Some("hint text"), ExecutionPolicy::Strict, false);
     assert!(with_hints.ends_with("\n\nhint text"));
 }
 
