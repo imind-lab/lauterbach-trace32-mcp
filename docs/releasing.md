@@ -143,9 +143,12 @@ python3 scripts/package_release.py --self-test
 
 ## 6. CI 工作流说明（`.github/workflows/release.yml`）
 
-- **触发**：只由 `v*` tag push 触发（无 `workflow_dispatch`），分支提交不会发布。
-- **权限**：顶层 `permissions: contents: read`；build job 继承只读权限；只有
-  publish job 单独声明 `contents: write`。工作流日志不得回显 token。
+- **触发**：只由 `v*` tag push 触发（`on.push.tags: ["v*"]`，无
+  `workflow_dispatch`），分支提交不会发布。
+- **权限**：顶层 `permissions: contents: read`；build job 不声明权限、继承
+  顶层只读权限；只有 publish job 单独声明 `contents: write`。token 仅以
+  `GH_TOKEN: ${{ github.token }}` 注入 publish 的 `gh release create` 步骤，
+  命令行不引用、日志不回显 token。
 - **build 矩阵**（`fail-fast: false`，各 target 独立执行）：
 
   | target | runner | 额外工具链包 |
@@ -154,16 +157,25 @@ python3 scripts/package_release.py --self-test
   | `x86_64-unknown-linux-musl` | `ubuntu-latest` | `musl-tools` |
   | `x86_64-pc-windows-gnu` | `ubuntu-latest` | `gcc-mingw-w64-x86-64` |
 
-  每个 job 用 `dtolnay/rust-toolchain@1.100.0` 安装目标 triple，执行
-  `cargo build --release --locked --target <triple>`（musl 用 `musl-gcc`，
-  Windows 用 `x86_64-w64-mingw32-gcc`/`x86_64-w64-mingw32-ar`），随后做二进制
-  冒烟（非 Windows 运行 `--version`，Windows 校验 PE32），再由
-  `scripts/package_release.py` 产出归档与 `.sha256`，经 `upload-artifact`
-  以 `release-<target>` 名称上传。
-- **publish job**（`needs: build`，`ubuntu-latest`）：合并下载全部
-  `release-*` artifact 到 `dist/`；先运行 `--check-version "$GITHUB_REF_NAME"`
-  校验 tag 与 `Cargo.toml` 一致（不一致则在上传前失败）；再用 `--notes` 渲染
-  release notes；最后 `gh release create` 上传 `dist/*`（归档与 `.sha256`
-  一并发布）。
+  每个 job 用 `dtolnay/rust-toolchain@1.100.0` 安装目标 triple；「Install
+  cross toolchains」步骤以 `if: matrix.packages`（真值判断；未定义该键的
+  matrix 项视为 null，macOS 上不会执行 apt）安装上表的额外工具链包。构建统一
+  执行 `cargo build --release --locked --target <triple>`（musl 用
+  `musl-gcc`，Windows 用 `x86_64-w64-mingw32-gcc`/`x86_64-w64-mingw32-ar`）。
+  随后做二进制冒烟（非 Windows 运行 `--version`，Windows 用 `file` 校验
+  PE32），再由 `scripts/package_release.py` 以 `--version "${GITHUB_REF_NAME#v}"`
+  产出归档与 `.sha256` 到 `dist/`，经 `upload-artifact` 以
+  `release-<target>` 名称上传（`if-no-files-found: error`，缺产物即失败）。
+- **publish job**（`needs: build`，`ubuntu-latest`）：先 `checkout` 仓库（打包
+  脚本从仓库根读取 `Cargo.toml` 与 `CHANGELOG.md`），用
+  `download-artifact` 的 `pattern: release-*` + `merge-multiple: true` 把三个
+  artifact 合并下载到 `dist/`；然后按顺序：
+  1. `--check-version "$GITHUB_REF_NAME"` 校验 tag 与 `Cargo.toml` 一致
+     （不一致则在任何上传之前失败）；
+  2. `--version "${GITHUB_REF_NAME#v}" --notes` 渲染版本节到
+     `release-notes.md`；
+  3. `gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME"
+     --notes-file release-notes.md dist/*` 上传全部归档与 `.sha256`。
 - **失败处理**：任一 build job 失败则 publish job 不运行，不会产生不完整的
-  release；此时按第 5 节的手工回退流程处理。
+  release；publish 在创建 release 前就校验版本，失败时也不会留下空 release。
+  此时按第 5 节的手工回退流程处理。

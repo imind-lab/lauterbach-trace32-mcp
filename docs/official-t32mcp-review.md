@@ -116,8 +116,10 @@
       `trace32://skills` 资源、strict 脚本声明门控）
 - [x] P2-9 脚本输出管道加固细节对照审计（`docs/message-channel-audit.md`、
       `is_error_typed` 收敛）；探针未执行（无真机）
+- [x] P2-10 CHANGELOG 与平台命名发布资产（打包脚本 self-test 进 CI；
+      真实 tag 发布待用户同意）
 - [x] P2-11 按策略分变体的 server instructions（readonly/strict 冻结文本 + strict `include_registers` 参数门控）
-- [ ] P2 其余项与 P3 待排期（见上）
+- [ ] P3 待排期（见上）
 
 > 合规：参考其公开实现仅作行为依据；后续实现按 CLAUDE.md 规范先行 +
 > TDD，来源记入 `docs/provenance.md`；不复制代码/注释。

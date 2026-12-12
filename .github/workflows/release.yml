@@ -1,0 +1,93 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: aarch64-apple-darwin
+            os: macos-14
+          - target: x86_64-unknown-linux-musl
+            os: ubuntu-latest
+            packages: musl-tools
+          - target: x86_64-pc-windows-gnu
+            os: ubuntu-latest
+            packages: gcc-mingw-w64-x86-64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.100.0
+        with:
+          targets: ${{ matrix.target }}
+      - name: Install cross toolchains
+        if: matrix.packages
+        run: sudo apt-get update && sudo apt-get install -y ${{ matrix.packages }}
+      - name: Build (macOS)
+        if: matrix.target == 'aarch64-apple-darwin'
+        run: cargo build --release --locked --target ${{ matrix.target }}
+      - name: Build (Linux musl)
+        if: matrix.target == 'x86_64-unknown-linux-musl'
+        env:
+          CC_x86_64_unknown_linux_musl: musl-gcc
+        run: cargo build --release --locked --target ${{ matrix.target }}
+      - name: Build (Windows gnu)
+        if: matrix.target == 'x86_64-pc-windows-gnu'
+        env:
+          CC_x86_64_pc_windows_gnu: x86_64-w64-mingw32-gcc
+          AR_x86_64_pc_windows_gnu: x86_64-w64-mingw32-ar
+        run: cargo build --release --locked --target ${{ matrix.target }}
+      - name: Version smoke (native)
+        if: matrix.target != 'x86_64-pc-windows-gnu'
+        run: target/${{ matrix.target }}/release/lauterbach-trace32-mcp --version
+      - name: Version smoke (PE)
+        if: matrix.target == 'x86_64-pc-windows-gnu'
+        run: |
+          file target/${{ matrix.target }}/release/lauterbach-trace32-mcp.exe \
+            | grep -q "PE32"
+      - name: Package asset
+        run: |
+          python3 scripts/package_release.py \
+            --version "${GITHUB_REF_NAME#v}" \
+            --target "${{ matrix.target }}" \
+            --binary "target/${{ matrix.target }}/release/lauterbach-trace32-mcp${{ matrix.target == 'x86_64-pc-windows-gnu' && '.exe' || '' }}" \
+            --out dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: dist
+      - name: Verify tag against Cargo.toml
+        run: python3 scripts/package_release.py --check-version "$GITHUB_REF_NAME"
+      - name: Render release notes
+        run: |
+          python3 scripts/package_release.py \
+            --version "${GITHUB_REF_NAME#v}" --notes > release-notes.md
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" \
+            --title "$GITHUB_REF_NAME" \
+            --notes-file release-notes.md \
+            dist/*
