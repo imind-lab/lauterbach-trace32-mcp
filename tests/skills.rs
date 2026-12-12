@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use lauterbach_trace32_mcp::error::Error;
 use lauterbach_trace32_mcp::skills::{
-    SCRIPT_EXTENSION, SCRIPTS_DIR, SKILL_FILE, SkillCatalog, valid_name,
+    SCRIPT_EXTENSION, SCRIPTS_DIR, SKILL_FILE, Skill, SkillCatalog, valid_name,
 };
 
 static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
@@ -269,6 +269,44 @@ fn script_path_rejects_a_script_that_resolves_outside_the_skill() {
     unsupported(catalog.script_path(&skill, "escape"));
     fs::remove_file(&script).expect("remove the symlink");
     unsupported(catalog.script_path(&skill, "escape"));
+}
+
+#[cfg(unix)]
+#[test]
+fn skill_md_never_reads_through_a_symlink_outside_the_skill() {
+    use std::os::unix::fs::symlink;
+
+    let dir = TempDir::new("skills-md-symlink");
+    let root = dir.path().join("root");
+    let secret = dir.path().join("secret.md");
+    fs::write(&secret, "outside secret\n").expect("write secret");
+
+    // A SKILL.md that is a symlink outside the root must count as absent.
+    let escaped = root.join("escaped");
+    fs::create_dir_all(&escaped).expect("create escaped skill dir");
+    symlink(&secret, escaped.join(SKILL_FILE)).expect("link SKILL.md outside");
+
+    let plain = make_skill(&root, "plain", &[]);
+    let catalog = SkillCatalog::new(vec![root]);
+    let skills = catalog.skills();
+    let names: Vec<&str> = skills.iter().map(|skill| skill.name.as_str()).collect();
+    assert_eq!(names, vec!["plain"]);
+    assert!(catalog.find("escaped").is_none());
+
+    // Even a fabricated Skill cannot read through a SKILL.md that was
+    // replaced by an escaping symlink after discovery.
+    fs::remove_file(plain.join(SKILL_FILE)).expect("remove SKILL.md");
+    symlink(&secret, plain.join(SKILL_FILE)).expect("replace SKILL.md with a symlink");
+    let crafted = Skill {
+        name: "plain".to_owned(),
+        dir: plain.canonicalize().expect("canonicalize skill dir"),
+        scripts: Vec::new(),
+    };
+    let error = catalog
+        .skill_md(&crafted)
+        .expect_err("a SKILL.md resolving outside must not be served");
+    assert!(!error.is_empty());
+    assert!(!error.contains("outside secret"), "{error}");
 }
 
 #[test]

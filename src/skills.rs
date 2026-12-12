@@ -95,7 +95,11 @@ impl SkillCatalog {
                 let Ok(dir) = dir.canonicalize() else {
                     continue;
                 };
-                if !dir.starts_with(&root) || !dir.join(SKILL_FILE).is_file() {
+                // `symlink_metadata` does not follow a final symlink, so a
+                // `SKILL.md` symlinked outside the root counts as absent.
+                let has_skill_file = fs::symlink_metadata(dir.join(SKILL_FILE))
+                    .is_ok_and(|metadata| metadata.is_file());
+                if !dir.starts_with(&root) || !has_skill_file {
                     continue;
                 }
                 found.entry(name.clone()).or_insert_with(|| Skill {
@@ -167,9 +171,26 @@ impl SkillCatalog {
     }
 
     /// Read `<skill>/SKILL.md` as lossy UTF-8.
+    ///
+    /// Containment is re-checked at read time: the document may have been
+    /// replaced between discovery and this call, so its canonical target must
+    /// still stay inside the canonical skill directory.
     pub fn skill_md(&self, skill: &Skill) -> Result<String, String> {
         let path = skill.dir.join(SKILL_FILE);
-        fs::read(&path)
+        let canonical_dir = skill
+            .dir
+            .canonicalize()
+            .map_err(|error| format!("cannot read {}: {error}", skill.dir.display()))?;
+        let canonical = path
+            .canonicalize()
+            .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
+        if !canonical.starts_with(&canonical_dir) {
+            return Err(format!(
+                "{} resolves outside the skill directory",
+                path.display()
+            ));
+        }
+        fs::read(&canonical)
             .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
             .map_err(|error| format!("cannot read {}: {error}", path.display()))
     }
