@@ -1,0 +1,75 @@
+# Changelog
+
+All notable changes to this project are documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+### Added
+
+### Changed
+
+### Fixed
+
+## [0.1.0] - 2026-12-13
+
+### Added
+- 60 个 MCP 工具（17 个类别）：连接与状态（`connect`、`disconnect`、`ping`、
+  `get_state`、`get_message`）、执行控制（`go`、`break_`、`step`、`step_asm`、
+  `step_hll`、`step_over`、`go_up`、`go_return`、`reset_cpu`）、PRACTICE 命令与
+  脚本（`run_command`、`evaluate_function`、`run_practice_script`、
+  `stop_practice_script`、`get_practice_state`）、skills 脚本
+  （`run_skill_script`）、内存、寄存器、断点、变量、符号、PRACTICE 宏、复合工具、
+  TRACE32 文档检索、外设描述文件、trace 分析、窗口内容、Lua 与地址翻译。
+- stdio MCP 服务器；TRACE32 Remote API（RCL，`RCL=NETASSIST`、默认端口 20000）
+  线协议由 Rust 自行实现（TCP/UDP），无额外语言运行时依赖。
+- 执行策略 `--execution-policy`：`unrestricted`（全量 60 工具）、`readonly`
+  （仅读类）与 `strict`（被动白名单）；策略同时过滤 `tools/list` 并在分派时门控。
+- skills 目录机制（`--skills`/`T32_SKILLS`）：`trace32://skills`、
+  `trace32://skills/<name>` 资源与 `run_skill_script` 工具；`strict` 策略下脚本头
+  必须声明 `"strict": true`。
+- MCP 资源：`trace32://docs/<filename>`（`pdftotext` 文本提取 + MD5 校验的磁盘
+  缓存）、`trace32://skills`、`trace32://skills/<name>` 与 `trace32://hints`
+  （文件内容或目录下的 `AGENTS.md`）。
+- PRACTICE 脚本头部声明式参数校验（接口版本、参数声明与 `DO` 参数行渲染）。
+- `get_system_info` 结构化系统状态（`instance`、`core`、`state`、`state_name`、
+  `state_line`，可选 `include_registers` 全寄存器快照）。
+- 统一的结构化错误信封 `{error, message, suggestion}`（`isError` 标记），按错误
+  类别与 TRACE32 消息模式生成可操作建议。
+- 配置项：`--host`/`--port`/`--protocol`/`--timeout`、`--t32-dir`/`T32SYS`、
+  `--hints`、`--skills`、`--cache-dir` 与 `-v`/`-vv` 日志（CLI 优先于环境变量，
+  环境变量优先于默认值）。
+
+### Changed
+- 跨核寄存器语义（真机验证，双核 Cortex-A53）：窗口寄存器经寄存器对象按核读写；
+  SPR 访问类表达式跟随 PowerView 焦点，显式 `core` 会临时切换焦点并在任何路径
+  （含失败）恢复；`get_context` 始终读取焦点核并忽略 `core` 参数。
+- `break_` 停机有界重试：`Break` 被 "target running" 类瞬态拒绝时重试至多 3 次、
+  间隔 100 ms，其他错误立即失败（参数与 `run_until` 超时分支的后续停机共用）。
+- `run_until` 超时分支的后续 `break_` 改为有界重试，并随超时结果返回当前位置
+  （PC/函数/源码行），不再把目标留在 running。
+- `run_practice_script` 检测裸 LF 并执行 `%TEMP%` 中的 CRLF 归一化副本
+  （R.2023.02 对 LF-only 脚本解析错乱，真机验证）；中止脚本报
+  `script aborted: …` 并发 `ENDDO` 清理残留 PRACTICE 栈帧。
+- `get_practice_macro` 改为经生成的 CRLF 读脚本读取宏值（单行命令通道不替换宏
+  引用，真机验证）；未定义宏报 `macro <name> is not defined`，不再返回空值。
+- `get_message` 按 TRACE32 消息区的"当前行"语义读取（同一行重复返回，非 FIFO
+  pop；真机验证），裸 `PRINT` 清行是官方语义的配套机制。
+
+### Fixed
+- 连接缺少 `T32_Attach` 导致全部 `0x74` 设备命令（状态/内存/寄存器/断点/符号等）
+  以 keepalive 永久挂起、卡死 RCL 主循环的问题：`connect` 现在在传输握手后发送
+  `T32_Attach(T32_DEV_ICE)`（真机根因修复）。
+- `run_practice_script` 不再把中途中止的脚本报告为 "Script completed"：哨兵行
+  之后类型含错误位的消息合并为 `PracticeError`。
+- AArch64 `FP`/SPR 回退探针不再依赖 `Register(CurrentEL)`，改用寄存器对象读取
+  `X29`，使真机上的读/写/求值回退路径可达。
+- 未映射地址的 API code 16（`T32_ERR_STD_BUSERROR`）使用专用建议：总线错误，
+  连接健康、勿重连，先在映射区内读（与 code 4 的 RESET 建议同为专用特例）。
+- 核号超范围（寄存器 FN2/status 91，`T32_ERR_READREGOBJ_MAXCORE`）映射为专用
+  错误与核范围建议，不再提示停机或检查寄存器名。
+- 停机持续被拒时错误信封改写为 `halt was rejected while the target is running: …`，
+  建议指向重试/查状态/断电重启或重新 `SYStem.Up`，不再出现"先调 break_"的
+  自相矛盾建议。

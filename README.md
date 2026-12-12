@@ -117,6 +117,14 @@ Windows). The rest of this document refers to it as `lauterbach-trace32-mcp`.
 
 ---
 
+## Releases / changelog
+
+Release history is tracked in [CHANGELOG.md](CHANGELOG.md). Versioning rules,
+platform-named release assets, and the tag-driven release workflow are documented
+in [docs/releasing.md](docs/releasing.md).
+
+---
+
 ## Usage
 
 ### Run the server

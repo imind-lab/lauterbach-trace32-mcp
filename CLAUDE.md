@@ -196,6 +196,7 @@ cargo test                      # 单元 + 集成测试（协议/模型/工具�
 cargo clippy --all-targets -- -D warnings  # 静态检查（提交前必须通过）
 cargo fmt --check               # 格式检查
 python3 scripts/check_licenses.py  # 依赖许可证门禁（无需 cargo-deny）
+python3 scripts/package_release.py --self-test  # 发布打包脚本自测（命名表/归档成员/校验和/notes 提取）
 
 # 依赖变更后重新生成第三方声明
 python3 scripts/generate_third_party_notices.py
@@ -239,7 +240,10 @@ claude mcp add --transport stdio lauterbach-trace32 \
 2. **测试先行（Red）**：先写失败测试。协议编解码、hex/地址解析、dump 格式化、错误映射、字节序处理等纯逻辑**必须有**单元测试；先用 `cargo test` 确认测试失败（红）。
 3. **最小实现（Green）**：写最小实现使测试通过，不引入未要求的特性（绿）。
 4. **重构（Refactor）**：在测试保护下消除重复、整理结构、补注释。
-5. **提交门槛**：任何行为变更必须伴随测试变更；`cargo test` 全绿 + `cargo clippy --all-targets -- -D warnings` + `cargo fmt --check` 三者通过才算任务完成。
+5. **提交门槛**：任何行为变更必须伴随测试变更，并同步更新 `CHANGELOG.md` 的
+   `[Unreleased]`（Added/Changed/Fixed 按 Keep a Changelog 语义归类）；`cargo test`
+   全绿 + `cargo clippy --all-targets -- -D warnings` + `cargo fmt --check`
+   三者通过才算任务完成。
 
 > 例外：依赖真实 TRACE32 硬件的行为（连接握手、`run_until` 轮询等）不纳入自动化测试，需在真实 TRACE32 环境单独联调（与 `docs/spec.md` 的测试策略一致）；协议/模型/格式化等纯逻辑由函数级契约测试覆盖，项目未使用 trait/mock 抽象。
 

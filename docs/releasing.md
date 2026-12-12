@@ -1,0 +1,169 @@
+# 发布流程（CHANGELOG、平台命名资产与 tag 驱动工作流）
+
+> 本文件是发布操作的流程依据：版本规则、资产命名、五步发布流程、打包脚本
+> 用法、工作流失败时的手工回退与 CI 工作流说明。版本号的唯一来源是
+> `Cargo.toml` 的 `[package] version`；`CHANGELOG.md` 遵循 Keep a Changelog
+> 1.1.0。真实 tag 推送与 GitHub Release 创建是**用户门控**操作，执行者不得
+> 自行执行。
+
+## 1. 版本与变更日志
+
+- **格式**：[Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/)。标题
+  用英文（`# Changelog`、`## [Unreleased]`、`### Added`/`### Changed`/
+  `### Fixed`），条目用中文。
+- **`[Unreleased]` 常驻**，并保留空的 `### Added`/`### Changed`/`### Fixed`
+  小节作为模板。
+- **行为变更的提交必须同步更新 `CHANGELOG.md` 的 `[Unreleased]`**：新增能力写入
+  Added，行为调整写入 Changed，缺陷修复写入 Fixed。
+- **发布时整理版本节**：把 `[Unreleased]` 下的条目移入新的
+  `## [<version>] - <YYYY-MM-DD>` 节，并按 Keep a Changelog 语义归类；发布后
+  `[Unreleased]` 恢复为空模板。
+- **版本号唯一来源**：`Cargo.toml` 的 `[package] version`，不要在别处重复维护。
+  发布时同步更新该值。
+- **tag 命名**：tag 必须是 `v<version>`（带前导 `v`）；资产名中的 `<version>`
+  不带前导 `v`。`scripts/package_release.py --check-version <tag>` 会校验两者
+  一致，不一致时在上传前失败。
+
+## 2. 资产命名（冻结）
+
+`<version>` 不含前导 `v`：
+
+| target triple | runner | 资产名 | 归档内二进制 |
+|---|---|---|---|
+| `aarch64-apple-darwin` | `macos-14` | `lauterbach-trace32-mcp-v<version>-aarch64-apple-darwin.tar.gz` | `lauterbach-trace32-mcp` |
+| `x86_64-unknown-linux-musl` | `ubuntu-latest` | `lauterbach-trace32-mcp-v<version>-x86_64-unknown-linux-musl.tar.gz` | `lauterbach-trace32-mcp` |
+| `x86_64-pc-windows-gnu` | `ubuntu-latest` | `lauterbach-trace32-mcp-v<version>-x86_64-pc-windows-gnu.zip` | `lauterbach-trace32-mcp.exe` |
+
+- **归档成员冻结**：归档根目录（无顶层目录）恰好含二进制、`LICENSE`、
+  `NOTICE`、`README.md`、`CHANGELOG.md` 五个成员。
+- **校验和格式冻结**：`<asset>.sha256` 内容为 `<sha256-hex>  <asset-filename>\n`
+  （两个空格、单个结尾换行）。
+
+打包脚本强制这些约束：`--binary` 的 basename 必须等于该 target 期望的二进制名
+（Windows 为 `lauterbach-trace32-mcp.exe`），防止打错产物；任何校验失败都在
+创建归档之前退出。
+
+## 3. 发布流程（五步）
+
+1. **改版本并整理 CHANGELOG**：更新 `Cargo.toml` 的 `[package] version`；把
+   `[Unreleased]` 条目整理进 `## [<version>] - <YYYY-MM-DD>` 节；确认
+   `[Unreleased]` 恢复为空模板。
+2. **本地门禁全绿**：`cargo test`、`cargo clippy --all-targets -- -D warnings`、
+   `cargo fmt --check`、`python3 scripts/package_release.py --self-test`、
+   `python3 scripts/check_licenses.py` 全部通过；另用
+   `python3 scripts/package_release.py --check-version v<version>` 确认 tag 与
+   `Cargo.toml` 一致。
+3. **打 tag 并推送**（**必须事先获得用户明确同意**）：
+
+   ```bash
+   git tag v<version>
+   git push origin v<version>
+   ```
+
+   推送 tag 会触发公开的 release 工作流并创建 GitHub Release；未经用户同意
+   不得执行。
+4. **工作流校验 tag 并构建**：`release.yml` 只由 `v*` tag 触发；publish job 在
+   上传前运行 `--check-version "$GITHUB_REF_NAME"`，三个平台的 build job 并行
+   产出归档与 `.sha256`（见第 6 节）。
+5. **创建 release**：publish job 用
+   `python3 scripts/package_release.py --version <version> --notes` 渲染的版本节
+   作为 notes，执行
+   `gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --notes-file release-notes.md dist/*`，
+   上传全部归档与校验和文件。
+
+## 4. 打包脚本用法
+
+`scripts/package_release.py` 仅使用 Python 标准库，不联网、不读取环境 secret。
+四种模式：
+
+```bash
+# 1) 打包一个 target：产出归档与同名 .sha256（--out 默认 dist）
+python3 scripts/package_release.py --version 0.1.0 \
+  --target aarch64-apple-darwin \
+  --binary target/release/lauterbach-trace32-mcp --out dist
+
+# 2) 打印 CHANGELOG 中该版本的版本节（不含 `## [<version>]` 标题行；供 release notes 用）
+python3 scripts/package_release.py --version 0.1.0 --notes
+
+# 3) 校验 tag 与 Cargo.toml 版本一致（tag 必须为 v<version>）
+python3 scripts/package_release.py --check-version v0.1.0
+
+# 4) 无网络自测：命名表、五项归档成员、校验和格式、notes 提取与版本校验
+python3 scripts/package_release.py --self-test
+```
+
+`--version` 拒绝前导 `v`；`--target` 必须属于第 2 节的三个 triple；
+`--binary` 必须是已存在的文件且 basename 与 target 期望的二进制名一致。
+`--notes` 与 `--check-version` 分别从仓库根的 `CHANGELOG.md` 与 `Cargo.toml`
+读取。
+
+## 5. 手工回退（工作流失败时）
+
+工作流不可用或构建失败时，按 `docs/cross-compile.md` 在本机构建，再逐 target
+打包并手动上传。推送 tag 仍是用户门控操作，手工回退同样只在用户同意后执行。
+
+1. **本机构建**（前置、wrapper 脚本与机制说明见 `docs/cross-compile.md`）：
+
+   ```bash
+   # macOS（在 Apple Silicon 上原生产出）
+   cargo build --release --target aarch64-apple-darwin
+
+   # Linux musl 静态链接
+   export PATH="$HOME/tools/zig-0.17.1/bin:$HOME/tools/zig-0.17.1:$PATH"
+   CC_x86_64_unknown_linux_musl=muslcc AR_x86_64_unknown_linux_musl="zig ar" \
+     cargo build --release --target x86_64-unknown-linux-musl
+
+   # Windows gnu（crt-static）
+   CC_x86_64_pc_windows_gnu=wincc AR_x86_64_pc_windows_gnu="zig ar" \
+     cargo build --release --target x86_64-pc-windows-gnu
+   ```
+
+2. **逐 target 打包**（三个 target 各运行一次，产物写入 `dist/`）：
+
+   ```bash
+   python3 scripts/package_release.py --version <v> --target <triple> \
+     --binary <构建产物路径> --out dist
+   ```
+
+   产物路径分别为
+   `target/aarch64-apple-darwin/release/lauterbach-trace32-mcp`、
+   `target/x86_64-unknown-linux-musl/release/lauterbach-trace32-mcp` 与
+   `target/x86_64-pc-windows-gnu/release/lauterbach-trace32-mcp.exe`。
+
+3. **手动上传**：在 GitHub 网页创建 release 并上传 `dist/*`（归档与 `.sha256`
+   一并上传），或本地执行：
+
+   ```bash
+   python3 scripts/package_release.py --version <v> --notes > release-notes.md
+   gh release create v<version> --title v<version> \
+     --notes-file release-notes.md dist/*
+   ```
+
+   校验和可在 `dist/` 内复核：`(cd dist && shasum -a 256 -c ./*.sha256)`。
+
+## 6. CI 工作流说明（`.github/workflows/release.yml`）
+
+- **触发**：只由 `v*` tag push 触发（无 `workflow_dispatch`），分支提交不会发布。
+- **权限**：顶层 `permissions: contents: read`；build job 继承只读权限；只有
+  publish job 单独声明 `contents: write`。工作流日志不得回显 token。
+- **build 矩阵**（`fail-fast: false`，各 target 独立执行）：
+
+  | target | runner | 额外工具链包 |
+  |---|---|---|
+  | `aarch64-apple-darwin` | `macos-14` | — |
+  | `x86_64-unknown-linux-musl` | `ubuntu-latest` | `musl-tools` |
+  | `x86_64-pc-windows-gnu` | `ubuntu-latest` | `gcc-mingw-w64-x86-64` |
+
+  每个 job 用 `dtolnay/rust-toolchain@1.100.0` 安装目标 triple，执行
+  `cargo build --release --locked --target <triple>`（musl 用 `musl-gcc`，
+  Windows 用 `x86_64-w64-mingw32-gcc`/`x86_64-w64-mingw32-ar`），随后做二进制
+  冒烟（非 Windows 运行 `--version`，Windows 校验 PE32），再由
+  `scripts/package_release.py` 产出归档与 `.sha256`，经 `upload-artifact`
+  以 `release-<target>` 名称上传。
+- **publish job**（`needs: build`，`ubuntu-latest`）：合并下载全部
+  `release-*` artifact 到 `dist/`；先运行 `--check-version "$GITHUB_REF_NAME"`
+  校验 tag 与 `Cargo.toml` 一致（不一致则在上传前失败）；再用 `--notes` 渲染
+  release notes；最后 `gh release create` 上传 `dist/*`（归档与 `.sha256`
+  一并发布）。
+- **失败处理**：任一 build job 失败则 publish job 不运行，不会产生不完整的
+  release；此时按第 5 节的手工回退流程处理。
