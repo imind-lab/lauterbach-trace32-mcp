@@ -5,9 +5,10 @@
 //! `docs/baseline/contract.json` freezes the 60-tool surface: names, argument
 //! names, required flags, and each argument's JSON schema (type, default,
 //! enum). These tests project that file onto `schema::all()` and
-//! `tools::registry()`, pin the two MCP resources, the fixed
-//! connect/disconnect texts, and the structured not-connected error every
-//! session-bound tool reports from an empty client slot.
+//! `tools::registry()`, pin the frozen no-skills resource surface
+//! (`trace32://docs`, `trace32://hints`), the fixed connect/disconnect texts,
+//! and the structured not-connected error every session-bound tool reports
+//! from an empty client slot.
 //!
 //! Descriptions are original to this implementation and are deliberately not
 //! compared. No test reaches into handler internals: tool results are observed

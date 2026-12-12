@@ -10,8 +10,10 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use lauterbach_trace32_mcp::error::Error;
+#[cfg(unix)]
+use lauterbach_trace32_mcp::skills::Skill;
 use lauterbach_trace32_mcp::skills::{
-    SCRIPT_EXTENSION, SCRIPTS_DIR, SKILL_FILE, Skill, SkillCatalog, valid_name,
+    SCRIPT_EXTENSION, SCRIPTS_DIR, SKILL_FILE, SkillCatalog, t32_path_text, valid_name,
 };
 
 static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
@@ -66,6 +68,29 @@ fn valid_name_is_ascii_alnum_underscore_dash_only() {
     }
     for bad in ["", "../x", "a/b", "a.b", "a b", "a\\b", "/abs", "é"] {
         assert!(!valid_name(bad), "{bad}");
+    }
+}
+
+#[test]
+fn t32_path_text_strips_windows_extended_length_prefixes() {
+    assert_eq!(
+        t32_path_text(r"\\?\C:\skills\demo\scripts\echo.cmm"),
+        r"C:\skills\demo\scripts\echo.cmm"
+    );
+    assert_eq!(
+        t32_path_text(r"\\?\UNC\server\share\demo\echo.cmm"),
+        r"\\server\share\demo\echo.cmm"
+    );
+}
+
+#[test]
+fn t32_path_text_leaves_ordinary_paths_unchanged() {
+    for path in [
+        r"/home/user/skills/demo/echo.cmm",
+        r"C:\skills\demo\echo.cmm",
+        r"\\server\share\demo\echo.cmm",
+    ] {
+        assert_eq!(t32_path_text(path), path);
     }
 }
 

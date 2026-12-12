@@ -1252,7 +1252,7 @@ AArch64 SPR 回退：
 
 1. 解析文件**起始注释块**（`;` 或 `//` 前缀行，含空行）中的首个完整 JSON 对象——脚本头部。头部声明：
    - `interface`（可选）：脚本接口版本；`> 1`（`SCRIPT_INTERFACE_VERSION`）→ 拒绝；`0` 或其他 ≠ 1 → 拒绝；
-   - `strict`（可选，布尔）：预留（P2-8 skills 严格策略）；本版只解析不强制；
+   - `strict`（可选，布尔）：由 `run_skill_script` 在 `strict` 执行策略下强制（脚本须声明 `"strict": true`，否则拒绝且不发送 RCL 请求），`run_practice_script` 只解析不强制；
    - `arguments`（可选，对象）：每个参数名 → `{type|pattern|enum}`（**三选一**，多填或未知键 → 拒绝）+ `optional`（布尔，默认 false）；
    - **未知键 → 拒绝**。
 2. 头部不存在 → 不校验、不传参（与官方非 strict 的警告语义对齐为"跳过"，成功文本不变）。
@@ -1321,7 +1321,9 @@ skill 脚本（见下方"strict 门控"）。
 → 按名字解析脚本并做规范化包含性检查（见 `src/skills.rs`）→
 `script_path_for_t32`（LF 副本）→ `DO "<脚本路径>"`。脚本路径始终作为
 **一个带双引号的参数**发送（根目录含空格也安全）；路径含 `"`/ASCII 控制
-字符/非 UTF-8 时拒绝（`ValueError`）而不发送请求。
+字符/非 UTF-8 时拒绝（`ValueError`）而不发送请求。Windows 扩展长度前缀
+（`\\?\`、`\\?\UNC\`）在拼出 `DO` 参数前归一化为普通路径形式
+（`C:\…`、`\\server\share\…`）。
 
 **strict 门控**：服务器以 `strict` 执行策略运行时，本工具在白名单内，
 但执行前会读取解析后的脚本文件并解析头部：

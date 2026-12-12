@@ -16,7 +16,7 @@
 use serde_json::Value;
 
 use crate::error::Error;
-use crate::skills::{SkillCatalog, valid_name};
+use crate::skills::{SkillCatalog, t32_path_text, valid_name};
 use crate::tools::args::Args;
 use crate::tools::policy::ExecutionPolicy;
 use crate::tools::practice::{
@@ -85,6 +85,9 @@ pub fn run_skill_script(context: ToolContext, arguments: Value) -> ToolFuture {
             .to_str()
             .ok_or_else(|| Error::InvalidArgument(UNSUPPORTED_PATH_MESSAGE.to_owned()))?;
         let do_path = script_path_for_t32(script_text, next_script_id());
+        // Canonicalization on Windows yields an extended-length path; send
+        // TRACE32 the ordinary form instead.
+        let do_path = t32_path_text(&do_path);
         if do_path.contains('"')
             || do_path
                 .chars()

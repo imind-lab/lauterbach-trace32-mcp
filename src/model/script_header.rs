@@ -30,9 +30,9 @@ pub struct ScriptHeader {
     /// The declared `interface` value (always equal to
     /// [`SCRIPT_INTERFACE_VERSION`] when present; absent means "unspecified").
     pub interface: Option<f64>,
-    /// The `strict` flag. Parsed for the future skills mechanism
-    /// (P2-8 in `docs/official-t32mcp-review.md`); this version only
-    /// validates calls, it does not enforce a strict-only gate.
+    /// The `strict` flag. Enforced by the shared `run_script_file` gate:
+    /// `run_skill_script` under the `strict` execution policy refuses a
+    /// script whose header does not declare `"strict": true`.
     pub strict: bool,
     /// The declared `arguments` map, in declaration order. `None` means the
     /// header declares no arguments (only an empty object is accepted).

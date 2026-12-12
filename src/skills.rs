@@ -35,6 +35,24 @@ pub const SCRIPT_EXTENSION: &str = "cmm";
 /// Message for a script path that cannot be represented safely.
 const UNSUPPORTED_PATH_MESSAGE: &str = "skill script path contains an unsupported character";
 
+/// Strip a Windows extended-length path prefix for the TRACE32 side.
+///
+/// `fs::canonicalize` on Windows yields `\\?\C:\...` or
+/// `\\?\UNC\server\share\...`. TRACE32's PRACTICE path parser is not known
+/// to accept those prefixes, so they are normalized back to ordinary path
+/// form before the text is placed in a `DO` argument. Every other path
+/// (ordinary drive paths, plain UNC paths, POSIX paths) is returned
+/// unchanged.
+pub fn t32_path_text(path: &str) -> String {
+    if let Some(rest) = path.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = path.strip_prefix(r"\\?\") {
+        rest.to_owned()
+    } else {
+        path.to_owned()
+    }
+}
+
 /// Whether `name` is a non-empty run of ASCII letters, digits, `_` and `-`.
 ///
 /// Skill and script names become URI components and filesystem path
