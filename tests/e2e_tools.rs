@@ -2457,6 +2457,161 @@ async fn get_system_info_include_registers_end_to_end() {
 }
 
 #[tokio::test]
+async fn get_system_info_include_registers_is_bool_only_end_to_end() {
+    // Only a JSON boolean enables the snapshot; the string "true" must leave
+    // the key absent and send no enumeration request. The mock answers any
+    // `Register.LIST` with an error, so a wrongly present key would surface
+    // as `registers: null` and fail the assertion.
+    let (client, server, _port) =
+        setup_with_port(|request| match (request.command, request.option) {
+            (0x74, 0x10) => (0, vec![2]),
+            (0x72, _) => match request.text.as_str() {
+                "CPU()" => (0, function_payload(0, "Cortex-A53")),
+                "CPUFAMILY()" => (0, function_payload(0, "ARM")),
+                "SYSTEM.BIGENDIAN()" => (0, function_payload(0x0001, "FALSE()")),
+                "CORE()" => (0, function_payload(0x0008, "0.")),
+                "STATE.TARGET()" => (0, function_payload(0, "stopped")),
+                _ => (90, b"unexpected request".to_vec()),
+            },
+            _ => (90, b"unexpected request".to_vec()),
+        })
+        .await;
+
+    let value = call(
+        &client,
+        "get_system_info",
+        json!({"include_registers": "true"}),
+    )
+    .await;
+    assert!(
+        value.get("registers").is_none(),
+        "a string must not enable registers: {value}"
+    );
+    assert_eq!(value["cpu"], json!("Cortex-A53"));
+    assert_eq!(value["state"], json!(2));
+
+    client.cancel().await.expect("cancel client");
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn get_system_info_include_registers_degrades_to_null_end_to_end() {
+    // A failed enumeration keeps the key and nulls only that field.
+    let (client, server, _port) =
+        setup_with_port(|request| match (request.command, request.option) {
+            (0x74, 0x10) => (0, vec![2]),
+            (0x72, _) => match request.text.as_str() {
+                "CPU()" => (0, function_payload(0, "Cortex-A53")),
+                "CPUFAMILY()" => (0, function_payload(0, "ARM")),
+                "SYSTEM.BIGENDIAN()" => (0, function_payload(0x0001, "FALSE()")),
+                "CORE()" => (0, function_payload(0x0008, "0.")),
+                "STATE.TARGET()" => (0, function_payload(0, "stopped")),
+                r#"Register.LIST("")"# => (90, function_payload(0, "enumeration failed")),
+                _ => (90, b"unexpected request".to_vec()),
+            },
+            _ => (90, b"unexpected request".to_vec()),
+        })
+        .await;
+
+    let value = call(
+        &client,
+        "get_system_info",
+        json!({"include_registers": true}),
+    )
+    .await;
+    assert_eq!(value["registers"], json!(null));
+    assert_eq!(value["cpu"], json!("Cortex-A53"));
+    assert_eq!(value["state"], json!(2));
+
+    client.cancel().await.expect("cancel client");
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn get_system_info_registers_match_read_all_registers_end_to_end() {
+    // One enumerated register: the embedded array must carry the same object
+    // shape read_all_registers returns (width fallback R64 → R32, unit probes
+    // FPU/VPU fail → CPU).
+    let (client, server, _port) =
+        setup_with_port(|request| match (request.command, request.option) {
+            (0x74, 0x10) => (0, vec![2]),
+            (0x74, 0x25) if request.width == 3 => (92, b"not found\0".to_vec()),
+            (0x74, 0x25) => (0, register_object_payload(b"R0", &[1, 2, 3, 4])),
+            (0x72, _) => match request.text.as_str() {
+                "CPU()" => (0, function_payload(0, "Cortex-A53")),
+                "CPUFAMILY()" => (0, function_payload(0, "ARM")),
+                "SYSTEM.BIGENDIAN()" => (0, function_payload(0x0001, "FALSE()")),
+                "CORE()" => (0, function_payload(0x0008, "0.")),
+                "STATE.TARGET()" => (0, function_payload(0, "stopped")),
+                r#"Register.LIST("")"# => (0, function_payload(0, "R0")),
+                r#"Register.LIST("R0")"# => (0, function_payload(0x8000, "")),
+                "FPU(R0)" => (90, b"probe failed\0".to_vec()),
+                "VPU(R0)" => (90, b"probe failed\0".to_vec()),
+                _ => (90, b"unexpected request".to_vec()),
+            },
+            _ => (90, b"unexpected request".to_vec()),
+        })
+        .await;
+
+    let value = call(
+        &client,
+        "get_system_info",
+        json!({"include_registers": true}),
+    )
+    .await;
+    assert_eq!(
+        value["registers"],
+        json!([{"name": "R0", "unit": "CPU", "value": 0x04030201}])
+    );
+
+    client.cancel().await.expect("cancel client");
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn get_system_info_instance_reports_the_configured_target_end_to_end() {
+    // `instance` describes the server configuration, not the session opened
+    // by connect arguments (docs/tool-spec.md): the mock port intentionally
+    // differs from the configured port 1.
+    let (listener, port) = bind_mock().await;
+    let server = spawn_mock(listener, |request| {
+        match (request.command, request.option) {
+            (0x74, 0x10) => (0, vec![2]),
+            (0x72, _) => match request.text.as_str() {
+                "CPU()" => (0, function_payload(0, "Cortex-A53")),
+                "CPUFAMILY()" => (0, function_payload(0, "ARM")),
+                "SYSTEM.BIGENDIAN()" => (0, function_payload(0x0001, "FALSE()")),
+                "CORE()" => (0, function_payload(0x0008, "0.")),
+                "STATE.TARGET()" => (0, function_payload(0, "stopped")),
+                _ => (90, b"unexpected request".to_vec()),
+            },
+            _ => (90, b"unexpected request".to_vec()),
+        }
+    })
+    .await;
+    let client = connect_server(e2e_config(1, scratch_dir(port))).await;
+    assert_eq!(
+        text_of(&call_raw(&client, "connect", json!({"port": port})).await),
+        "Connected to TRACE32 debugger."
+    );
+
+    let value = call(&client, "get_system_info", json!({})).await;
+    assert_eq!(
+        value["instance"],
+        json!({
+            "host": "127.0.0.1",
+            "name": "default",
+            "port": 1,
+            "protocol": "TCP",
+        }),
+        "instance must report the configured target, not the connect override"
+    );
+
+    client.cancel().await.expect("cancel client");
+    server.await.unwrap();
+}
+
+#[tokio::test]
 async fn read_string_truncates_by_scalars() {
     let (client, server, _connected) = setup(|request| match request.text.as_str() {
         "Data.STRing(D:0x20000000)" => (0, function_payload(0, "héllo")),
