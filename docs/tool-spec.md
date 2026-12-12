@@ -259,8 +259,8 @@ CLI `--execution-policy` / 环境变量 `T32_EXECUTION_POLICY`，**默认
 | `function` | string/null 或原始 JSON | 当前函数名；`evaluate_function` 中输入表达式回显 |
 | `hex` | string/null | 原始字节小写 hex 或 `0x…` 数值 hex |
 | `impl` | string | 断点实现枚举：`AUTO`/`SOFT`/`ONCHIP`/`HARD`/`MARK` |
-| `instructions` | array | `disassemble`：`{address,hex,text?}` 数组；`text` 仅当 cpu 判定为 AArch64 且解码成功时出现 |
 | `instance` | object | `get_system_info`：配置目标 `{name, host, port, protocol}`；`name` 在 P1-6 前恒为 `default` |
+| `instructions` | array | `disassemble`：`{address,hex,text?}` 数组；`text` 仅当 cpu 判定为 AArch64 且解码成功时出现 |
 | `items` | array | `list_functions`/`list_global_variables`：恒为 `[]` |
 | `length` | integer | 实际字节数/字符字节数 |
 | `loaded` | bool | `load_per_file`：是否加载 |
@@ -1977,7 +1977,7 @@ PowerView 核焦点、目标状态与状态行，以及可选的寄存器快照�
 **成功结果**
 
 ```json
-{"big_endian":false,"core":0,"cpu":"Cortex-A53","cpu_family":"ARM","instance":{"host":"localhost","name":"default","port":20000,"protocol":"TCP"},"state":2,"state_name":"stopped","state_line":"stopped at main"}
+{"big_endian":false,"core":0,"cpu":"Cortex-A53","cpu_family":"ARM","instance":{"name":"default","host":"localhost","port":20000,"protocol":"TCP"},"state":2,"state_name":"stopped","state_line":"stopped at main"}
 ```
 
 `include_registers=true` 时额外出现：

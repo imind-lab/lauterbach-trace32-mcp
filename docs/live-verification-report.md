@@ -775,3 +775,12 @@ SPR 跨核需要**焦点切换/恢复**（`CO` 标签对 SPR 通道无效是真�
 `PRINT "device-prompt-probe"`，用 `println!` 记录每次调用的完整 Ok/Err
 文本，不因 T32 是否接受前缀而失败。本次实现环境无 TRACE32 会话，探针
 **未执行**；前缀在真机上的接受度与消息区表现留待下次联调采集。
+
+## 16. 2026-12-12 P1-5 `get_system_info` 结构化系统状态探针（未执行）
+
+`tests/live_probe.rs` 新增 `live_system_status_probe`（`#[ignore]`，需
+`T32_INTEGRATION=1 --ignored`）：在真机上分别以默认参数与
+`include_registers=true` 调用 `get_system_info`，用 `println!` 记录完整
+结果，用于确认 `STATE.TARGET()` 的返回形态、`CORE()` 在单核/双核目标的
+取值，以及 running 目标上寄存器快照的降级行为。本次实现环境无 TRACE32
+会话，探针**未执行**；结论留待下次联调采集。

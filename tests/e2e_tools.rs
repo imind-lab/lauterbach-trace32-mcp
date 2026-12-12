@@ -2342,6 +2342,100 @@ async fn get_system_info_degrades_nulls_and_fills_fields() {
 }
 
 #[tokio::test]
+async fn get_system_info_reports_the_full_structured_status_end_to_end() {
+    let (client, server, port) =
+        setup_with_port(|request| match (request.command, request.option) {
+            (0x74, 0x10) => (0, vec![2]),
+            (0x72, _) => match request.text.as_str() {
+                "CPU()" => (0, function_payload(0, "Cortex-A53")),
+                "CPUFAMILY()" => (0, function_payload(0, "ARM Cortex-A")),
+                "SYSTEM.BIGENDIAN()" => (0, function_payload(0x0001, "TRUE()")),
+                "CORE()" => (0, function_payload(0x0008, "1.")),
+                "STATE.TARGET()" => (0, function_payload(0, "stopped at main")),
+                _ => (90, b"unexpected request".to_vec()),
+            },
+            _ => (90, b"unexpected request".to_vec()),
+        })
+        .await;
+
+    let value = call(&client, "get_system_info", json!({})).await;
+    assert_eq!(
+        value,
+        json!({
+            "big_endian": true,
+            "core": 1,
+            "cpu": "Cortex-A53",
+            "cpu_family": "ARM Cortex-A",
+            "instance": {
+                "host": "127.0.0.1",
+                "name": "default",
+                "port": port,
+                "protocol": "TCP",
+            },
+            "state": 2,
+            "state_name": "stopped",
+            "state_line": "stopped at main",
+        })
+    );
+    let keys: Vec<&str> = value
+        .as_object()
+        .expect("result must be an object")
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(
+        keys,
+        vec![
+            "big_endian",
+            "cpu",
+            "cpu_family",
+            "instance",
+            "core",
+            "state",
+            "state_name",
+            "state_line",
+        ]
+    );
+    assert!(value.get("registers").is_none());
+
+    client.cancel().await.expect("cancel client");
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn get_system_info_include_registers_end_to_end() {
+    let (client, server, _port) =
+        setup_with_port(|request| match (request.command, request.option) {
+            (0x74, 0x10) => (0, vec![2]),
+            (0x72, _) => match request.text.as_str() {
+                "CPU()" => (0, function_payload(0, "Cortex-A53")),
+                "CPUFAMILY()" => (0, function_payload(0, "ARM")),
+                "SYSTEM.BIGENDIAN()" => (0, function_payload(0x0001, "FALSE()")),
+                "CORE()" => (0, function_payload(0x0008, "0.")),
+                "STATE.TARGET()" => (0, function_payload(0, "stopped")),
+                r#"Register.LIST("")"# => (0, function_payload(0x8000, "")),
+                _ => (90, b"unexpected request".to_vec()),
+            },
+            _ => (90, b"unexpected request".to_vec()),
+        })
+        .await;
+
+    let value = call(
+        &client,
+        "get_system_info",
+        json!({"include_registers": true}),
+    )
+    .await;
+    assert_eq!(value["registers"], json!([]));
+    assert_eq!(value["core"], json!(0));
+    assert_eq!(value["state"], json!(2));
+    assert_eq!(value["state_line"], json!("stopped"));
+
+    client.cancel().await.expect("cancel client");
+    server.await.unwrap();
+}
+
+#[tokio::test]
 async fn read_string_truncates_by_scalars() {
     let (client, server, _connected) = setup(|request| match request.text.as_str() {
         "Data.STRing(D:0x20000000)" => (0, function_payload(0, "héllo")),

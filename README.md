@@ -603,8 +603,10 @@ field with the underlying TRACE32 failure.
 
 #### `get_system_info`
 
-Return `{cpu, cpu_family, big_endian}` from three PRACTICE queries; individual
-fields are null when a query fails.
+Return a structured system status: `{cpu, cpu_family, big_endian, instance,
+core, state, state_name, state_line}` plus `registers` when
+`include_registers=true`. Every field is null when its query fails;
+`instance` reports the configured host, port and protocol.
 
 #### `read_string`
 

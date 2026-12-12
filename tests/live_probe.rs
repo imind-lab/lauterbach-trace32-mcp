@@ -807,6 +807,26 @@ fn context_with(
     }
 }
 
+/// Invoke one registered tool through its handler and render the result for
+/// an observational probe (never fails: errors render as `Err`).
+async fn probe_tool(
+    context: &lauterbach_trace32_mcp::tools::ToolContext,
+    name: &str,
+    args: serde_json::Value,
+) -> String {
+    use lauterbach_trace32_mcp::tools::{ToolOutput, registry};
+
+    let definition = registry()
+        .iter()
+        .find(|definition| definition.name == name)
+        .expect("tool must be registered");
+    match (definition.handler)(context_with(context), args).await {
+        Ok(ToolOutput::Text(text)) => format!("Ok(text) {text:?}"),
+        Ok(ToolOutput::Json(value)) => format!("Ok(json) {value}"),
+        Err(error) => format!("Err {error}"),
+    }
+}
+
 /// Deep-drain the message area after a failed `SYStem.Up`/`SYStem.Detect`
 /// to collect every distinct diagnostic line T32 prints (types included).
 /// Only 0x72/0x76 traffic, so it cannot wedge the session.
@@ -1855,7 +1875,7 @@ async fn live_list_view_probe() {
 async fn live_device_prompt_probe() {
     use lauterbach_trace32_mcp::config::{Config, Protocol};
     use lauterbach_trace32_mcp::rcl::RclClient;
-    use lauterbach_trace32_mcp::tools::{ToolContext, ToolOutput, registry};
+    use lauterbach_trace32_mcp::tools::ToolContext;
     use serde_json::json;
 
     if std::env::var("T32_INTEGRATION").as_deref() != Ok("1") {
@@ -1887,23 +1907,11 @@ async fn live_device_prompt_probe() {
         pdf_program: None,
     };
 
-    async fn call(context: &ToolContext, name: &str, args: serde_json::Value) -> String {
-        let definition = registry()
-            .iter()
-            .find(|def| def.name == name)
-            .expect("tool registered");
-        match (definition.handler)(context_with(context), args).await {
-            Ok(ToolOutput::Text(text)) => format!("Ok(text) {text:?}"),
-            Ok(ToolOutput::Json(value)) => format!("Ok(json) {value}"),
-            Err(error) => format!("Err {error}"),
-        }
-    }
-
     for prompt in ["B::", "::"] {
         println!("[device_prompt {prompt:?}] run_command PRINT \"device-prompt-probe\"");
         println!(
             "  -> {}",
-            call(
+            probe_tool(
                 &context,
                 "run_command",
                 json!({"command": "PRINT \"device-prompt-probe\"", "device_prompt": prompt})
@@ -1917,4 +1925,59 @@ async fn live_device_prompt_probe() {
         let _ = client.disconnect().await;
     }
     println!("device prompt probe done");
+}
+
+/// Observational probe: record the structured `get_system_info` result with
+/// and without the optional register snapshot. Null fields (for example on a
+/// running target) are observations, not failures.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires a live TRACE32 session; run with T32_INTEGRATION=1 --ignored"]
+async fn live_system_status_probe() {
+    use lauterbach_trace32_mcp::config::{Config, Protocol};
+    use lauterbach_trace32_mcp::rcl::RclClient;
+    use lauterbach_trace32_mcp::tools::ToolContext;
+    use lauterbach_trace32_mcp::tools::policy::ExecutionPolicy;
+    use serde_json::json;
+    use std::sync::Arc;
+
+    if std::env::var("T32_INTEGRATION").as_deref() != Ok("1") {
+        eprintln!("skipped: set T32_INTEGRATION=1 and pass --ignored to run");
+        return;
+    }
+    let host = std::env::var("T32_HOST").unwrap_or_else(|_| "localhost".to_owned());
+    let port: u16 = std::env::var("T32_PORT")
+        .unwrap_or_else(|_| "20000".to_owned())
+        .parse()
+        .unwrap();
+
+    let client = RclClient::connect(&host, port, Protocol::Tcp, Duration::from_secs(60))
+        .await
+        .expect("connect");
+    let context = ToolContext {
+        client: Arc::new(tokio::sync::Mutex::new(Some(client))),
+        config: Arc::new(Config {
+            host: host.clone(),
+            port,
+            protocol: Protocol::Tcp,
+            timeout: Duration::from_secs(60),
+            execution_policy: ExecutionPolicy::Unrestricted,
+            t32_dir: "C:\\T32".into(),
+            hints: None,
+            cache_dir: "~/.cache/lauterbach-trace32-mcp".into(),
+            verbose: 0,
+        }),
+        pdf_program: None,
+    };
+
+    for args in [json!({}), json!({"include_registers": true})] {
+        println!("[get_system_info {args}]");
+        println!(
+            "  -> {}",
+            probe_tool(&context, "get_system_info", args).await
+        );
+    }
+
+    let mut client = context.client.lock().await.take().unwrap();
+    let _ = client.disconnect().await;
+    println!("system status probe done");
 }
