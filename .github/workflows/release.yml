@@ -37,12 +37,20 @@ jobs:
         if: matrix.target == 'x86_64-unknown-linux-musl'
         env:
           CC_x86_64_unknown_linux_musl: musl-gcc
+          # CI-only override: the tracked .cargo/config.toml points the linker
+          # at the local zig wrapper (muslcc), which runners do not have.
+          # RUSTFLAGS replaces the config's per-target rustflags, so use the
+          # runner's system musl toolchain while keeping crt-static.
+          RUSTFLAGS: "-C target-feature=+crt-static"
         run: cargo build --release --locked --target ${{ matrix.target }}
       - name: Build (Windows gnu)
         if: matrix.target == 'x86_64-pc-windows-gnu'
         env:
           CC_x86_64_pc_windows_gnu: x86_64-w64-mingw32-gcc
           AR_x86_64_pc_windows_gnu: x86_64-w64-mingw32-ar
+          # CI-only override: drop the config's zig-wrapper linker (wincc)
+          # and link with the runner's mingw toolchain, keeping crt-static.
+          RUSTFLAGS: "-C target-feature=+crt-static"
         run: cargo build --release --locked --target ${{ matrix.target }}
       - name: Version smoke (native)
         if: matrix.target != 'x86_64-pc-windows-gnu'

@@ -11,7 +11,7 @@ Modes:
     # Package one target (archive + matching .sha256, --out defaults to dist)
     python3 scripts/package_release.py --version 0.1.0 \
       --target aarch64-apple-darwin \
-      --binary target/release/lauterbach-trace32-mcp --out dist
+      --binary target/aarch64-apple-darwin/release/lauterbach-trace32-mcp --out dist
 
     # Print the CHANGELOG section for a version (without its heading)
     python3 scripts/package_release.py --version 0.1.0 --notes
@@ -59,6 +59,15 @@ REQUIRED_DOCS = ("LICENSE", "NOTICE", "README.md", "CHANGELOG.md")
 PACKAGE_SECTION_RE = re.compile(r"^\[package\]\s*(?:#.*)?$", re.MULTILINE)
 SECTION_RE = re.compile(r"^\[", re.MULTILINE)
 VERSION_RE = re.compile(r'^\s*version\s*=\s*"([^"]+)"', re.MULTILINE)
+# Keep a Changelog link-reference definition, e.g. `[0.1.0]: https://...`.
+LINK_REFERENCE_RE = re.compile(r"^\[[^\]]+\]:\s+\S+")
+
+
+def _unknown_target_error(target: str) -> ValueError:
+    """Return the ValueError reported for an unknown target triple."""
+    return ValueError(
+        f"unknown target {target!r}; expected one of: {', '.join(sorted(TARGETS))}"
+    )
 
 
 def asset_stem(version: str, target: str) -> str:
@@ -72,9 +81,7 @@ def asset_stem(version: str, target: str) -> str:
     if version.startswith("v"):
         raise ValueError(f"version must not start with 'v': {version!r}")
     if target not in TARGETS:
-        raise ValueError(
-            f"unknown target {target!r}; expected one of: {', '.join(sorted(TARGETS))}"
-        )
+        raise _unknown_target_error(target)
     return f"{BIN_NAME}-v{version}-{target}"
 
 
@@ -83,9 +90,7 @@ def archive_format(target: str) -> str:
     try:
         return TARGETS[target]
     except KeyError:
-        raise ValueError(
-            f"unknown target {target!r}; expected one of: {', '.join(sorted(TARGETS))}"
-        ) from None
+        raise _unknown_target_error(target) from None
 
 
 def binary_name(target: str) -> str:
@@ -133,6 +138,21 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
+def _strip_trailing_link_references(lines: list[str]) -> list[str]:
+    """Drop trailing blank lines and link-reference definitions.
+
+    A section that runs to EOF would otherwise absorb a trailing
+    Keep-a-Changelog reference block such as `[0.1.0]: https://example.test`.
+    """
+    end = len(lines)
+    while end > 0:
+        line = lines[end - 1]
+        if line.strip() and not LINK_REFERENCE_RE.match(line):
+            break
+        end -= 1
+    return lines[:end]
+
+
 def extract_notes(changelog_text: str, version: str) -> str:
     """Return the body of the `## [<version>]` section, without its heading."""
     header = f"## [{version}]"
@@ -151,7 +171,7 @@ def extract_notes(changelog_text: str, version: str) -> str:
         if line.startswith("## ["):
             break
         body.append(line)
-    return "\n".join(body).strip()
+    return "\n".join(_strip_trailing_link_references(body)).strip()
 
 
 def read_cargo_version(cargo_toml: Path) -> str:
@@ -276,6 +296,15 @@ def self_test() -> None:
             extract_notes(changelog, "0.1.0") == "### Added\n- one",
             "extract_notes must return the section body without the heading",
         )
+        _require(
+            extract_notes(
+                "# Changelog\n\n## [0.2.0] - 2026-12-14\n\n### Fixed\n- two\n\n"
+                "[0.2.0]: https://example.test\n",
+                "0.2.0",
+            )
+            == "### Fixed\n- two",
+            "extract_notes must exclude a trailing link-reference block",
+        )
         _expect_value_error(
             lambda: extract_notes(changelog, "9.9.9"),
             "extract_notes with a missing version",
@@ -376,7 +405,7 @@ def self_test() -> None:
             )
             expected_checksum = f"{digest}  {archive.name}\n"
             _require(
-                checksum.read_text(encoding="utf-8") == expected_checksum,
+                checksum.read_bytes() == expected_checksum.encode("utf-8"),
                 f"{target}: checksum text does not match '<hex>  <asset>\\n'",
             )
 
@@ -527,7 +556,13 @@ def main(argv: list[str] | None = None) -> int:
                 or args.check_version is not None
             ):
                 raise ValueError("--self-test cannot be combined with other modes")
-            self_test()
+            try:
+                self_test()
+            except AssertionError as error:
+                # Internal contract failures are reported distinctly from
+                # command-line user errors (which print `error: ...` below).
+                print(f"self-test failed: {error}", file=sys.stderr)
+                return 1
         elif args.check_version is not None:
             if (
                 args.version is not None
@@ -562,7 +597,7 @@ def main(argv: list[str] | None = None) -> int:
             archive, checksum = package(args.version, args.target, args.binary, args.out)
             print(archive)
             print(checksum)
-    except (ValueError, OSError, AssertionError) as error:
+    except (ValueError, OSError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 1
     return 0

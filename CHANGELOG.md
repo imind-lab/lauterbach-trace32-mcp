@@ -49,7 +49,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `break_` 停机有界重试：`Break` 被 "target running" 类瞬态拒绝时重试至多 3 次、
   间隔 100 ms，其他错误立即失败（参数与 `run_until` 超时分支的后续停机共用）。
 - `run_until` 超时分支的后续 `break_` 改为有界重试，并随超时结果返回当前位置
-  （PC/函数/源码行），不再把目标留在 running。
+  （PC/函数/源码行）；若三次 `Break` 重试均被拒绝，目标可能仍在 running，
+  结果会携带失败说明（`note`），提示先查状态再 `break_`。
 - `run_practice_script` 检测裸 LF 并执行 `%TEMP%` 中的 CRLF 归一化副本
   （R.2023.02 对 LF-only 脚本解析错乱，真机验证）；中止脚本报
   `script aborted: …` 并发 `ENDDO` 清理残留 PRACTICE 栈帧。

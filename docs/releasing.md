@@ -62,6 +62,13 @@
 
    推送 tag 会触发公开的 release 工作流并创建 GitHub Release；未经用户同意
    不得执行。
+
+   > **注意（已存在的 `v0.1.0` tag）：** 仓库中已有一个指向旧提交
+   > `87efdb7` 的 `v0.1.0` tag，该提交早于 `release.yml`、`CHANGELOG.md` 与
+   > `package_release.py`，因此它推送时不会触发任何工作流，`git tag v0.1.0`
+   > 也会因 tag 已存在而失败。发布 0.1.0 前必须经用户明确同意移动该 tag
+   > （`git tag -f v0.1.0` + `git push --force origin v0.1.0`，遵循 CLAUDE.md
+   > 的历史改写规则），或直接提升版本号发布新的 tag。
 4. **工作流校验 tag 并构建**：`release.yml` 只由 `v*` tag 触发；publish job 在
    上传前运行 `--check-version "$GITHUB_REF_NAME"`，三个平台的 build job 并行
    产出归档与 `.sha256`（见第 6 节）。
@@ -78,9 +85,11 @@
 
 ```bash
 # 1) 打包一个 target：产出归档与同名 .sha256（--out 默认 dist）
+#    这里使用 Apple Silicon 上的原生构建路径；显式 --target 构建的产物在
+#    target/<triple>/release/ 下（见第 5 节）。
 python3 scripts/package_release.py --version 0.1.0 \
   --target aarch64-apple-darwin \
-  --binary target/release/lauterbach-trace32-mcp --out dist
+  --binary target/aarch64-apple-darwin/release/lauterbach-trace32-mcp --out dist
 
 # 2) 打印 CHANGELOG 中该版本的版本节（不含 `## [<version>]` 标题行；供 release notes 用）
 python3 scripts/package_release.py --version 0.1.0 --notes
@@ -141,6 +150,17 @@ python3 scripts/package_release.py --self-test
 
    校验和可在 `dist/` 内复核：`(cd dist && shasum -a 256 -c ./*.sha256)`。
 
+4. **重跑前的恢复**：若上一次尝试已部分创建了 release（例如上传中断），
+   `gh release create` 在 release 已存在时会失败（工作流也不带 `--clobber`）。
+   重跑前先上传/覆盖资产：
+
+   ```bash
+   gh release upload v<version> dist/* --clobber
+   ```
+
+   或先 `gh release delete v<version>` 删除该 release，再重新执行第 3 步。
+   若 `v0.1.0` 这样的旧 tag 已存在，另见第 3 节的 tag 说明。
+
 ## 6. CI 工作流说明（`.github/workflows/release.yml`）
 
 - **触发**：只由 `v*` tag push 触发（`on.push.tags: ["v*"]`，无
@@ -162,6 +182,14 @@ python3 scripts/package_release.py --self-test
   matrix 项视为 null，macOS 上不会执行 apt）安装上表的额外工具链包。构建统一
   执行 `cargo build --release --locked --target <triple>`（musl 用
   `musl-gcc`，Windows 用 `x86_64-w64-mingw32-gcc`/`x86_64-w64-mingw32-ar`）。
+  仓库跟踪的 `.cargo/config.toml` 为**本机**交叉编译把两个 triple 的 linker
+  指向 zig wrapper（`muslcc`/`wincc`），这些 wrapper 在 GitHub runner 上并不
+  存在；因此两个 Ubuntu 构建步骤设置
+  `RUSTFLAGS: "-C target-feature=+crt-static"`，用这个环境变量覆盖
+  `target.<triple>.rustflags`（Cargo 中 `RUSTFLAGS` 取代 config 的 per-target
+  rustflags；单目标的 `CARGO_TARGET_<TRIPLE>_RUSTFLAGS` 只与 config 合并、
+  不能覆盖 linker 选择，故不采用）。这样 CI 用 runner 的系统工具链链接并保留
+  crt-static，而本机交叉编译不受影响，仍走 zig wrapper。
   随后做二进制冒烟（非 Windows 运行 `--version`，Windows 用 `file` 校验
   PE32），再由 `scripts/package_release.py` 以 `--version "${GITHUB_REF_NAME#v}"`
   产出归档与 `.sha256` 到 `dist/`，经 `upload-artifact` 以
