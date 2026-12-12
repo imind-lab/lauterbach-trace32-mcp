@@ -2431,6 +2431,27 @@ async fn get_system_info_include_registers_end_to_end() {
     assert_eq!(value["state"], json!(2));
     assert_eq!(value["state_line"], json!("stopped"));
 
+    let keys: Vec<&str> = value
+        .as_object()
+        .expect("result must be an object")
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(
+        keys,
+        vec![
+            "big_endian",
+            "cpu",
+            "cpu_family",
+            "instance",
+            "core",
+            "state",
+            "state_name",
+            "state_line",
+            "registers",
+        ]
+    );
+
     client.cancel().await.expect("cancel client");
     server.await.unwrap();
 }

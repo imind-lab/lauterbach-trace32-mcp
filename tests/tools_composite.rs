@@ -1824,7 +1824,7 @@ async fn get_system_info_include_registers_degrades_to_null_when_enumeration_fai
 }
 
 #[tokio::test]
-async fn get_system_info_reports_not_connected_before_parsing_arguments() {
+async fn get_system_info_reports_not_connected_with_arguments() {
     use lauterbach_trace32_mcp::error::Error;
 
     let context = ToolContext {
@@ -1832,6 +1832,9 @@ async fn get_system_info_reports_not_connected_before_parsing_arguments() {
         config: Arc::new(test_config()),
         pdf_program: None,
     };
+    // Only NotConnected is observable here: `Args::b` is infallible, so this
+    // pins the error, not the ordering (the connection check precedes Args by
+    // inspection).
     let result = call(
         "get_system_info",
         &context,

@@ -1977,7 +1977,7 @@ PowerView 核焦点、目标状态与状态行，以及可选的寄存器快照�
 **成功结果**
 
 ```json
-{"big_endian":false,"core":0,"cpu":"Cortex-A53","cpu_family":"ARM","instance":{"name":"default","host":"localhost","port":20000,"protocol":"TCP"},"state":2,"state_name":"stopped","state_line":"stopped at main"}
+{"big_endian":false,"cpu":"Cortex-A53","cpu_family":"ARM","instance":{"name":"default","host":"localhost","port":20000,"protocol":"TCP"},"core":0,"state":2,"state_name":"stopped","state_line":"stopped at main"}
 ```
 
 `include_registers=true` 时额外出现：
