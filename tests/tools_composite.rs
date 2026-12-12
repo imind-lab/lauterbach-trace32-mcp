@@ -1385,10 +1385,13 @@ async fn get_system_info_nulls_each_failed_field_independently() {
     let (listener, port) = bind_tcp().await;
     let server = run_server(listener, |request| {
         match (request.command, request.option) {
+            (0x74, 0x10) => (90, Vec::new()),
             (0x72, _) => match request.text.as_str() {
                 "CPU()" => (0, function_payload(0, "Cortex-A53")),
                 "CPUFAMILY()" => (90, function_payload(0, "unknown")),
                 "SYSTEM.BIGENDIAN()" => (0, function_payload(0x0001, "FALSE()")),
+                "CORE()" => (0, function_payload(0, "not a core")),
+                "STATE.TARGET()" => (90, function_payload(0, "state line failed")),
                 _ => (90, function_payload(0, "unexpected request")),
             },
             _ => (90, b"unexpected request".to_vec()),
@@ -1406,7 +1409,103 @@ async fn get_system_info_nulls_each_failed_field_independently() {
         .expect("get_system_info must not fail on sub-query errors");
     assert_eq!(
         json_output(output),
-        json!({"big_endian": false, "cpu": "Cortex-A53", "cpu_family": null})
+        json!({
+            "big_endian": false,
+            "core": null,
+            "cpu": "Cortex-A53",
+            "cpu_family": null,
+            "instance": {
+                "host": "localhost",
+                "name": "default",
+                "port": 20000,
+                "protocol": "TCP",
+            },
+            "state": null,
+            "state_name": null,
+            "state_line": null,
+        })
+    );
+
+    let mut client = disconnect(&context).await;
+    client.disconnect().await.unwrap();
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn get_system_info_reports_the_structured_status_in_query_order() {
+    let log = Arc::new(StdMutex::new(Vec::new()));
+    let server_log = Arc::clone(&log);
+    let (listener, port) = bind_tcp().await;
+    let server = run_server(listener, move |request| {
+        match (request.command, request.option) {
+            (0x74, 0x10) => {
+                note_requests(&server_log, "GetState".to_owned());
+                (0, vec![2])
+            }
+            (0x72, _) => {
+                note_requests(&server_log, request.text.clone());
+                match request.text.as_str() {
+                    "CPU()" => (0, function_payload(0, "Cortex-A53")),
+                    "CPUFAMILY()" => (0, function_payload(0, "ARM")),
+                    "SYSTEM.BIGENDIAN()" => (0, function_payload(0x0001, "TRUE()")),
+                    "CORE()" => (0, function_payload(0x0008, "1.")),
+                    "STATE.TARGET()" => (0, function_payload(0, "stopped at main")),
+                    _ => (90, function_payload(0, "unexpected request")),
+                }
+            }
+            _ => (90, b"unexpected request".to_vec()),
+        }
+    })
+    .await;
+
+    let context = ToolContext {
+        client: Arc::new(Mutex::new(Some(connect_client(port).await))),
+        config: Arc::new(test_config()),
+        pdf_program: None,
+    };
+    // Only a JSON boolean true enables registers; the string "true" does not,
+    // so the key is absent and no enumeration is sent.
+    let output = call(
+        "get_system_info",
+        &context,
+        json!({"include_registers": "true"}),
+    )
+    .await
+    .expect("get_system_info must not fail on sub-query errors");
+    let value = json_output(output);
+    assert_eq!(
+        value,
+        json!({
+            "big_endian": true,
+            "core": 1,
+            "cpu": "Cortex-A53",
+            "cpu_family": "ARM",
+            "instance": {
+                "host": "localhost",
+                "name": "default",
+                "port": 20000,
+                "protocol": "TCP",
+            },
+            "state": 2,
+            "state_name": "stopped",
+            "state_line": "stopped at main",
+        })
+    );
+    assert!(
+        value.get("registers").is_none(),
+        "a non-boolean include_registers must not add the key: {value}"
+    );
+    let order = log.lock().unwrap().clone();
+    assert_eq!(
+        order,
+        vec![
+            "CPU()",
+            "CPUFAMILY()",
+            "SYSTEM.BIGENDIAN()",
+            "CORE()",
+            "GetState",
+            "STATE.TARGET()",
+        ]
     );
 
     let mut client = disconnect(&context).await;
@@ -1641,6 +1740,108 @@ async fn search_memory_returns_not_found_without_reading_for_empty_or_inverted_r
         client.disconnect().await.unwrap();
         server.await.unwrap();
     }
+}
+
+#[tokio::test]
+async fn get_system_info_include_registers_true_returns_the_register_array() {
+    let (listener, port) = bind_tcp().await;
+    let server = run_server(listener, |request| {
+        match (request.command, request.option) {
+            (0x74, 0x10) => (0, vec![2]),
+            (0x72, _) => match request.text.as_str() {
+                "CPU()" => (0, function_payload(0, "Cortex-A53")),
+                "CPUFAMILY()" => (0, function_payload(0, "ARM")),
+                "SYSTEM.BIGENDIAN()" => (0, function_payload(0x0001, "FALSE()")),
+                "CORE()" => (0, function_payload(0x0008, "0.")),
+                "STATE.TARGET()" => (0, function_payload(0, "stopped")),
+                r#"Register.LIST("")"# => (0, function_payload(0x8000, "")),
+                _ => (90, function_payload(0, "unexpected request")),
+            },
+            _ => (90, b"unexpected request".to_vec()),
+        }
+    })
+    .await;
+
+    let context = ToolContext {
+        client: Arc::new(Mutex::new(Some(connect_client(port).await))),
+        config: Arc::new(test_config()),
+        pdf_program: None,
+    };
+    let output = call(
+        "get_system_info",
+        &context,
+        json!({"include_registers": true}),
+    )
+    .await
+    .expect("get_system_info must not fail on sub-query errors");
+    assert_eq!(json_output(output)["registers"], json!([]));
+
+    let mut client = disconnect(&context).await;
+    client.disconnect().await.unwrap();
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn get_system_info_include_registers_degrades_to_null_when_enumeration_fails() {
+    let (listener, port) = bind_tcp().await;
+    let server = run_server(listener, |request| {
+        match (request.command, request.option) {
+            (0x74, 0x10) => (0, vec![2]),
+            (0x72, _) => match request.text.as_str() {
+                "CPU()" => (0, function_payload(0, "Cortex-A53")),
+                "CPUFAMILY()" => (0, function_payload(0, "ARM")),
+                "SYSTEM.BIGENDIAN()" => (0, function_payload(0x0001, "FALSE()")),
+                "CORE()" => (0, function_payload(0x0008, "0.")),
+                "STATE.TARGET()" => (0, function_payload(0, "stopped")),
+                r#"Register.LIST("")"# => (90, function_payload(0, "enumeration failed")),
+                _ => (90, function_payload(0, "unexpected request")),
+            },
+            _ => (90, b"unexpected request".to_vec()),
+        }
+    })
+    .await;
+
+    let context = ToolContext {
+        client: Arc::new(Mutex::new(Some(connect_client(port).await))),
+        config: Arc::new(test_config()),
+        pdf_program: None,
+    };
+    let output = call(
+        "get_system_info",
+        &context,
+        json!({"include_registers": true}),
+    )
+    .await
+    .expect("get_system_info must not fail on sub-query errors");
+    let value = json_output(output);
+    assert_eq!(value["registers"], Value::Null);
+    assert_eq!(value["cpu"], json!("Cortex-A53"));
+    assert_eq!(value["state"], json!(2));
+
+    let mut client = disconnect(&context).await;
+    client.disconnect().await.unwrap();
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn get_system_info_reports_not_connected_before_parsing_arguments() {
+    use lauterbach_trace32_mcp::error::Error;
+
+    let context = ToolContext {
+        client: Arc::new(Mutex::new(None)),
+        config: Arc::new(test_config()),
+        pdf_program: None,
+    };
+    let result = call(
+        "get_system_info",
+        &context,
+        json!({"include_registers": "not a bool"}),
+    )
+    .await;
+    assert!(
+        matches!(result, Err(Error::NotConnected)),
+        "expected NotConnected"
+    );
 }
 
 // force rebuild probe

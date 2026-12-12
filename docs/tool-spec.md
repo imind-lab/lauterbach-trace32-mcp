@@ -240,6 +240,7 @@ CLI `--execution-policy` / 环境变量 `T32_EXECUTION_POLICY`，**默认
 | `breakpoint` | string | 断点 Display 文本（格式见 §稳定文本） |
 | `client_note` | string | `query_symbol_by_address`：name 为空时的说明 |
 | `context` | object/null | `snapshot`：`get_context` 结果 |
+| `core` | integer/null | `get_system_info`：`CORE()` 的 PowerView 核焦点（非数字/负值为 `null`） |
 | `count` | integer | `disassemble`：实际返回的 4 字节指令块数；`list_functions`/`list_global_variables`：`sYmbol.COUNT` 结果 |
 | `cpu` | string/null | `get_system_info`：`CPU()` 结果文本；`disassemble`：`CPU()` 的 JSON 文本表示 |
 | `cpu_family` | string/null | `get_system_info`：`CPUFAMILY()` 原始结果 |
@@ -259,6 +260,7 @@ CLI `--execution-policy` / 环境变量 `T32_EXECUTION_POLICY`，**默认
 | `hex` | string/null | 原始字节小写 hex 或 `0x…` 数值 hex |
 | `impl` | string | 断点实现枚举：`AUTO`/`SOFT`/`ONCHIP`/`HARD`/`MARK` |
 | `instructions` | array | `disassemble`：`{address,hex,text?}` 数组；`text` 仅当 cpu 判定为 AArch64 且解码成功时出现 |
+| `instance` | object | `get_system_info`：配置目标 `{name, host, port, protocol}`；`name` 在 P1-6 前恒为 `default` |
 | `items` | array | `list_functions`/`list_global_variables`：恒为 `[]` |
 | `length` | integer | 实际字节数/字符字节数 |
 | `loaded` | bool | `load_per_file`：是否加载 |
@@ -271,7 +273,7 @@ CLI `--execution-policy` / 环境变量 `T32_EXECUTION_POLICY`，**默认
 | `pc_fallback` | bool | `disassemble`：PC 读取失败并用 `0x0` 时为 `true` |
 | `query` | string | `search_trace32_docs`：入参 query 原样 |
 | `reached` | bool | `run_until`：是否在超时前观测到目标停止（官方状态 2 = stopped） |
-| `registers` | array/null | `snapshot`：`include_registers=true` 时存在 |
+| `registers` | array/null | `snapshot`/`get_system_info`：`include_registers=true` 时存在 |
 | `result` | 任意 JSON | `evaluate_function`：函数求值结果 |
 | `search_range` | string | `search_memory`：`"<start>--<end>"` 原样拼接 |
 | `size` | integer/null | 符号大小（字节） |
@@ -282,8 +284,9 @@ CLI `--execution-policy` / 环境变量 `T32_EXECUTION_POLICY`，**默认
 | `sp` | string/null | `get_context`：`Register(SP)` 的 `0x…` 最小 hex |
 | `spr` | string | AArch64 SPR 回退：`0x` + 5 位大写十六进制 |
 | `start_address` | string | `disassemble`：起始地址回显 |
-| `state` | integer/null | 目标状态码：0 down、1 bootstall、2 stopped、3 running，其他为 `state_<n>` |
-| `state_name` | string/null | 状态名，见 §稳定文本 |
+| `state` | integer/null | `get_context`/`get_system_info`：目标状态码：0 down、1 bootstall、2 stopped、3 running，其他为 `state_<n>` |
+| `state_line` | string/null | `get_system_info`：`STATE.TARGET()` 的 PRACTICE 求值结果（原样） |
+| `state_name` | string/null | `get_context`/`get_system_info`：状态名，见 §稳定文本 |
 | `status` | string | `running`/`halted`/`completed`/`written`/`timeout` |
 | `string` | string | `read_string`：解码后的 C 字符串 |
 | `symbol` | string | `set_breakpoint_at_symbol`：入参原样 |
@@ -1962,29 +1965,48 @@ JSON 数组；每项：
 
 ### `get_system_info`
 
-**用途**：返回目标 CPU 名称、CPU 家族与字节序。
+**用途**：返回结构化系统状态：目标 CPU 名称/家族/字节序、配置的活动实例、
+PowerView 核焦点、目标状态与状态行，以及可选的寄存器快照。
 
 **参数**
 
-无参数。
+| 参数 | 类型 | 必填 | 默认 | 允许值 / 说明 |
+|---|---|---|---|---|
+| `include_registers` | boolean | 否 | `false` | 仅 JSON bool 生效；其他类型按 `false` |
 
 **成功结果**
 
 ```json
-{"big_endian":false,"cpu":"Cortex-A53","cpu_family":"ARM"}
+{"big_endian":false,"core":0,"cpu":"Cortex-A53","cpu_family":"ARM","instance":{"host":"localhost","name":"default","port":20000,"protocol":"TCP"},"state":2,"state_name":"stopped","state_line":"stopped at main"}
 ```
 
-- 三个字段分别为 `CPU()`、`CPUFAMILY()`、`SYSTEM.BIGENDIAN()` 的原始结果；失败为 `null`。
+`include_registers=true` 时额外出现：
+
+```json
+{"registers":[]}
+```
+
+- `big_endian`/`cpu`/`cpu_family`：`SYSTEM.BIGENDIAN()`、`CPU()`、
+  `CPUFAMILY()` 的原始结果。
+- `instance`：服务器配置的连接目标（`Config.host/port/protocol`）；
+  `name` 在 P1-6 前恒为 `"default"`。不反映 `connect` 参数覆盖后的实际
+  目标。
+- `core`：`CORE()` 的 PowerView 核焦点；非数字/负值 → `null`。
+- `state`/`state_name`：`T32_GetState` 的状态码与状态名（同 `get_state`）。
+- `state_line`：`STATE.TARGET()` 的 PRACTICE 求值结果（原样）。
+- `registers`：`read_all_registers(None,None)` 的数组；未请求时该键不存在。
+- 查询顺序固定：`CPU()`、`CPUFAMILY()`、`SYSTEM.BIGENDIAN()`、`CORE()`、
+  `T32_GetState`、`STATE.TARGET()`，最后（可选）寄存器枚举。
 
 **错误**
 
 - 仅未连接 → `RuntimeError`。
 
-**副作用**：无。
+**副作用**：无（`include_registers=true` 时读取全部寄存器）。
 
-**依赖**：活动连接。
+**依赖**：活动连接；`core`/`state_line` 依赖目标与 PowerView 会话状态。
 
-**降级**：每个字段独立降级为 `null`。
+**降级**：每个字段独立降级为 `null`；`registers` 整段失败为 `null`。
 
 ### `read_string`
 
@@ -2259,7 +2281,9 @@ JSON 数组；每项：
 - `context`：`get_context` 结果。
 - `backtrace`：固定 `depth=20` 的 `backtrace` 结果；失败为 `null`。
 - `breakpoints`：`list_breakpoints` 结果，失败为 `null`。
-- `system_info`：`get_system_info` 结果，失败为 `null`。
+- `system_info`：`get_system_info` 的三个 CPU 字段
+  （`big_endian`/`cpu`/`cpu_family`）子集，失败为 `null`；结构化状态
+  字段不进入 `snapshot`。
 - `registers`：`read_all_registers(None,None)`，失败为 `null`；`include_registers=false` 时该键不存在。
 
 **错误**

@@ -21,6 +21,7 @@ use std::time::Duration;
 use serde_json::{Map, Value, json};
 use tokio::time::{Instant, sleep};
 
+use crate::config::Config;
 use crate::error::{Error, Result};
 use crate::model::Address;
 use crate::rcl::{MAX_PACKET_SIZE, RclClient};
@@ -30,7 +31,7 @@ use crate::tools::connection::state_name;
 use crate::tools::disasm;
 use crate::tools::execution::{read_location, symbol_location, value_u64};
 use crate::tools::practice::duration_from_seconds;
-use crate::tools::register::all_registers_value;
+use crate::tools::register::{all_registers_value, focus_from_value};
 use crate::tools::{
     ToolContext, ToolDef, ToolFuture, ToolOutput, json_to_hex, target_running_message,
 };
@@ -320,6 +321,77 @@ pub(crate) async fn system_info_value(client: &mut RclClient) -> Result<Value> {
     }))
 }
 
+/// Build the full `get_system_info` result. Every sub-query degrades to
+/// `null` independently; the caller only errors when no session exists.
+///
+/// Query order is frozen (docs/tool-spec.md): `CPU()`, `CPUFAMILY()`,
+/// `SYSTEM.BIGENDIAN()`, `CORE()`, `T32_GetState`, `STATE.TARGET()`, then the
+/// optional register enumeration.
+pub(crate) async fn system_status_value(
+    client: &mut RclClient,
+    config: &Config,
+    instance_name: &str,
+    include_registers: bool,
+) -> Value {
+    let cpu = client.evaluate("CPU()").await.ok().unwrap_or(Value::Null);
+    let cpu_family = client
+        .evaluate("CPUFAMILY()")
+        .await
+        .ok()
+        .unwrap_or(Value::Null);
+    let big_endian = client
+        .evaluate("SYSTEM.BIGENDIAN()")
+        .await
+        .ok()
+        .unwrap_or(Value::Null);
+    let core = client
+        .evaluate("CORE()")
+        .await
+        .ok()
+        .and_then(|value| focus_from_value(&value))
+        .map_or(Value::Null, Value::from);
+    let state = client.target_state().await.ok();
+    let state_line = client
+        .evaluate("STATE.TARGET()")
+        .await
+        .ok()
+        .unwrap_or(Value::Null);
+
+    let mut output = Map::new();
+    output.insert("big_endian".to_owned(), big_endian);
+    output.insert("cpu".to_owned(), cpu);
+    output.insert("cpu_family".to_owned(), cpu_family);
+    output.insert(
+        "instance".to_owned(),
+        json!({
+            "name": instance_name,
+            "host": config.host,
+            "port": config.port,
+            "protocol": config.protocol.to_string(),
+        }),
+    );
+    output.insert("core".to_owned(), core);
+    match state {
+        Some(state) => {
+            output.insert("state".to_owned(), Value::from(state.0));
+            output.insert("state_name".to_owned(), Value::String(state_name(state.0)));
+        }
+        None => {
+            output.insert("state".to_owned(), Value::Null);
+            output.insert("state_name".to_owned(), Value::Null);
+        }
+    }
+    output.insert("state_line".to_owned(), state_line);
+    if include_registers {
+        let registers = all_registers_value(client, None, None)
+            .await
+            .ok()
+            .unwrap_or(Value::Null);
+        output.insert("registers".to_owned(), registers);
+    }
+    Value::Object(output)
+}
+
 /// Walk up to `depth` frames, restoring the original frame position.
 ///
 /// A frame is `Register(PC)` plus its symbol/source position. The walk stops
@@ -482,12 +554,18 @@ pub fn evaluate_expression(context: ToolContext, arguments: Value) -> ToolFuture
     })
 }
 
-/// Report the target CPU name, CPU family, and endianness.
-pub fn get_system_info(context: ToolContext, _arguments: Value) -> ToolFuture {
+/// Report a structured system status: CPU, instance, core focus, state and
+/// optional registers.
+pub fn get_system_info(context: ToolContext, arguments: Value) -> ToolFuture {
     Box::pin(async move {
         let mut slot = context.client.lock().await;
         let client = slot.as_mut().ok_or(Error::NotConnected)?;
-        Ok(ToolOutput::Json(system_info_value(client).await?))
+
+        let args = Args::new(arguments);
+        let include_registers = args.b("include_registers").unwrap_or(false);
+        Ok(ToolOutput::Json(
+            system_status_value(client, &context.config, "default", include_registers).await,
+        ))
     })
 }
 

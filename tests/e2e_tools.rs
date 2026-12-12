@@ -370,6 +370,21 @@ async fn setup_in(
     (client, server, connected)
 }
 
+/// [`setup`] that also returns the mock port, for tests asserting `instance`.
+async fn setup_with_port(
+    respond: impl FnMut(&Request) -> (u8, Vec<u8>) + Send + 'static,
+) -> (
+    RunningService<RoleClient, ClientConfig>,
+    tokio::task::JoinHandle<()>,
+    u16,
+) {
+    let (listener, port) = bind_mock().await;
+    let server = spawn_mock(listener, respond).await;
+    let client = connect_server(e2e_config(port, scratch_dir(port))).await;
+    let _ = connect_via_tool(&client, port).await;
+    (client, server, port)
+}
+
 // ---------------------------------------------------------------------------
 // Object payload builders (Task 2)
 // ---------------------------------------------------------------------------
@@ -2286,19 +2301,41 @@ async fn evaluate_expression_reports_success_without_error_key() {
 
 #[tokio::test]
 async fn get_system_info_degrades_nulls_and_fills_fields() {
-    let (client, server, _connected) = setup(|request| match request.text.as_str() {
-        "CPU()" => (0, function_payload(0, "Cortex-A53")),
-        "CPUFAMILY()" => (90, function_payload(0, "family failed")),
-        "SYSTEM.BIGENDIAN()" => (0, function_payload(0x0001, "FALSE()")),
-        _ => (90, b"unexpected request".to_vec()),
-    })
-    .await;
+    let (client, server, port) =
+        setup_with_port(|request| match (request.command, request.option) {
+            (0x74, 0x10) => (0, vec![2]),
+            (0x72, _) => match request.text.as_str() {
+                "CPU()" => (0, function_payload(0, "Cortex-A53")),
+                "CPUFAMILY()" => (90, function_payload(0, "family failed")),
+                "SYSTEM.BIGENDIAN()" => (0, function_payload(0x0001, "FALSE()")),
+                "CORE()" => (0, function_payload(0x0008, "0.")),
+                "STATE.TARGET()" => (90, function_payload(0, "state line failed")),
+                _ => (90, b"unexpected request".to_vec()),
+            },
+            _ => (90, b"unexpected request".to_vec()),
+        })
+        .await;
 
     let value = call(&client, "get_system_info", json!({})).await;
     assert_eq!(
         value,
-        json!({"big_endian": false, "cpu": "Cortex-A53", "cpu_family": null})
+        json!({
+            "big_endian": false,
+            "core": 0,
+            "cpu": "Cortex-A53",
+            "cpu_family": null,
+            "instance": {
+                "host": "127.0.0.1",
+                "name": "default",
+                "port": port,
+                "protocol": "TCP",
+            },
+            "state": 2,
+            "state_name": "stopped",
+            "state_line": null,
+        })
     );
+    assert!(value.get("registers").is_none());
 
     client.cancel().await.expect("cancel client");
     server.await.unwrap();
