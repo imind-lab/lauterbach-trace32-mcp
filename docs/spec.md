@@ -10,8 +10,8 @@
 
 ## 1. 目的与权威链
 
-用 Rust 实现 Lauterbach TRACE32 调试器的 MCP 服务器，对外提供 59 个工具与
-2 个 MCP Resources。行为依据按优先级：
+用 Rust 实现 Lauterbach TRACE32 调试器的 MCP 服务器，对外提供 60 个工具与
+MCP Resources（`trace32://docs`、`trace32://skills[/<name>]`、`trace32://hints`）。行为依据按优先级：
 
 1. `docs/tool-spec.md` —— 工具入参、成功结果 JSON、错误语义、固定文本、降级规则；
 2. `docs/protocol-spec.md` —— RCL 线协议字节布局、握手、请求/响应、对象编码；
@@ -23,8 +23,10 @@
 
 ## 2. 范围
 
-- **59 个 MCP 工具**，声明在 `src/schema/`，实现在 `src/tools/`；
-- **2 个 MCP Resources**：`trace32://docs/<filename>`、`trace32://hints`（`src/mcp/resources.rs`）；
+- **60 个 MCP 工具**，声明在 `src/schema/`，实现在 `src/tools/`；
+- **MCP Resources**：`trace32://docs/<filename>`、`trace32://skills`、
+  `trace32://skills/<name>`、`trace32://hints`（`src/mcp/resources.rs`，
+  技能发现与路径校验在 `src/skills.rs`）；
 - **stdio transport** 的 MCP 服务进程；TRACE32 侧经 Remote API（TCP/UDP，默认
   `localhost:20000`）通信；
 - 唯一 MCP SDK 依赖 `rmcp` 3.12.x；协议层仅用 `tokio` + `std`。
@@ -38,14 +40,15 @@
 | `src/main.rs` | CLI 入口：配置解析、stderr 日志、启动并运行 stdio 服务 | `main`, `log_level` |
 | `src/lib.rs` | 库导出，供集成测试访问内部模块 | `config` `wire` `rcl` `model` `error` `util` `schema` `tools` `mcp` |
 | `src/config.rs` | CLI/环境变量优先级、默认值、超时钳制 | `Cli`, `Config`, `Protocol` |
+| `src/skills.rs` | 技能发现、路径包含性校验、脚本解析与清单渲染 | `SkillCatalog`, `Skill`, `valid_name` |
 | `src/wire/` | 无状态线协议编解码 | `Reader`/`Writer`, `Frame`/`FrameDecoder`, `Request`/`Response`, `udp` |
 | `src/rcl/` | 类型化 RCL 客户端与传输 | `Transport`, `RclClient`, `TargetState`, `status_error` |
 | `src/model/` | 与目标状态无关的模型与对象编解码 | `Address`, `Register`, `Breakpoint`, `Symbol`, `decode_eval_result`, SPR 表 |
 | `src/error/` | 错误层级、类别名、状态码映射、建议生成 | `Error`, `ApiFamily`, `ToolErrorPayload` |
 | `src/util/` | 纯函数与本地文件辅助 | `hex_dump`/`parse_int`, `encode_typed`/`decode_typed`, `PdfCache`, `expand_tilde` |
-| `src/schema/` | 59 个工具的 JSON Schema 声明（按类别分文件） | `schema::all()` |
+| `src/schema/` | 60 个工具的 JSON Schema 声明（按类别分文件） | `schema::all()` |
 | `src/tools/` | 工具 handler、参数取值、分派注册表（按类别分文件） | `ToolContext`, `ToolOutput`, `ToolDef`, `registry()` |
-| `src/mcp/` | `ServerHandler`、资源、hints、server instructions | `T32Server`, `serve`, `resources::read`, `instructions` |
+| `src/mcp/` | `ServerHandler`、资源（docs/skills/hints）、server instructions | `T32Server`, `serve`, `resources::read`, `instructions` |
 
 依赖方向自下而上：`wire → model/rcl → error/util → schema/tools → mcp → main`。
 `wire` 与 `model` 不依赖活动调试会话；`schema` 只声明形状；`tools` 通过
@@ -82,8 +85,11 @@
 - **mcp/服务层**：`T32Server` 只负责按名查找 handler、构造 `ToolContext`、
   把 `ToolOutput::{Text,Json}` 转成 MCP 内容块，并把错误包装成统一 JSON。
 - **资源层**：`trace32://docs/<filename>` 只服务 `<t32_dir>/pdf` 下的普通 PDF，
-  名称校验 + canonicalize 防止目录逃逸；`trace32://hints` 的文件/目录语义见
-  `src/mcp/resources.rs`（目录读取 `AGENTS.md`）。
+  名称校验 + canonicalize 防止目录逃逸；`trace32://skills` 与
+  `trace32://skills/<name>` 每次调用都从 `config.skills` 重新发现技能（名称白名单 +
+  canonicalize 防止目录/符号链接逃逸），分别返回清单与 `SKILL.md` 原文；
+  `trace32://hints` 的文件/目录语义见 `src/mcp/resources.rs`（目录读取 `AGENTS.md`）。
+  资源面不受执行策略影响。
 
 ## 6. 测试策略
 
@@ -96,12 +102,13 @@
 | RCL 客户端 | `tests/rcl_op.rs`、`tests/rcl_loopback.rs` |
 | 模型 | `tests/model_address.rs`、`tests/model_objects.rs`、`tests/model_register.rs`、`tests/model_practice.rs` |
 | 工具函数 | `tests/util_hex.rs`、`tests/util_typed.rs`、`tests/util_pdf.rs` |
+| 技能 | `tests/skills.rs`（发现/包含性/清单）、`tests/tools_skills.rs`（`run_skill_script` 回环与严格门控） |
 | 错误 | `tests/error_contract.rs` |
 | 冻结契约 | `tests/schema_contract.rs`、`tests/compat_contract.rs` |
 | MCP 表面 | `tests/mcp_contract.rs`、`tests/resources_contract.rs` |
 | 工具 handler | `tests/tools_*.rs`（纯辅助 + 回环/空连接路径） |
 | 进程冒烟 | `tests/smoke.rs`、`tests/smoke_stdio.rs` |
-| 真机联调 | `tests/integration_t32.rs`（连接冒烟）、`tests/live_t32.rs`（59 工具全量 harness）、`tests/live_probe.rs`（硬件行为探针）——均 `#[ignore]`，需 `T32_INTEGRATION=1`；结果记录于 `docs/live-verification-report.md` |
+| 真机联调 | `tests/integration_t32.rs`（连接冒烟）、`tests/live_t32.rs`（60 工具全量 harness）、`tests/live_probe.rs`（硬件行为探针）——均 `#[ignore]`，需 `T32_INTEGRATION=1`；结果记录于 `docs/live-verification-report.md` |
 
 约束：
 

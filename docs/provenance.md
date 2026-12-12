@@ -1,7 +1,7 @@
 # 来源声明与相似度审计
 
 状态：完成（实现、审计与验收）
-最后更新：2026-12-12
+最后更新：2026-12-13
 
 ## 1. 目标
 
@@ -20,7 +20,7 @@
 | `~/t32/demo/api/capi/src/{hremote.c,t32nettcp.c,hlinknet.c,tcpsimple2.c,tcpsimple2.h}` | 线协议行为 | 仅行为参考；不复制、不逐行翻译 |
 | 本机 `~/t32` 模拟器或真实硬件 | 文档未覆盖的字节级行为 | 观察记录 |
 | 项目早期采集并归一化的外部契约事实 | 工具名/参数/返回形状/固定文本 | 归一化后存于 `docs/baseline/` |
-| 官方 `t32mcp` 仓库的公开行为（执行策略、脚本头部契约） | 仅行为借鉴：策略名/分类语义、头部字段与类型名 | 经 `docs/official-t32mcp-review.md` 归档；未复制代码或注释 |
+| 官方 `t32mcp` 仓库的公开行为（执行策略、脚本头部契约、skills 目录机制） | 仅行为借鉴：策略名/分类语义、头部字段与类型名、技能目录与 strict 脚本声明 | 经 `docs/official-t32mcp-review.md` 归档；未复制代码或注释 |
 
 协议规范见 `docs/protocol-spec.md`，工具行为见 `docs/tool-spec.md`。规范中的
 每个协议小节与字节向量均标注来源类别（官方文档 / 官方 C API 行为 / 模拟器
@@ -51,6 +51,12 @@
   `cargo test`、`cargo clippy --all-targets -- -D warnings`、`cargo fmt --check`。
 - 外部契约由 `tests/compat_contract.rs` 固化；依赖真实硬件的路径不进入默认
   测试套件。
+- **P2-8 skills 机制的行为依据**：`--skills`/`T32_SKILLS` 可重复的技能根、
+  技能目录（`SKILL.md` + `scripts/*.cmm`）、名称白名单与 `strict` 脚本声明这几项
+  能力面，来自 `docs/official-t32mcp-review.md` 归档的公开行为；目录布局、
+  `trace32://skills[/<name>]` URI 形状、清单与错误固定文本、canonicalize
+  包含性校验、`run_skill_script` 的 DO 引号参数与 LF→CRLF 处理均为本项目
+  原创设计。实现过程中未读取或复制第三方实现的代码、注释或测试。
 
 ## 5. 相似度审计
 

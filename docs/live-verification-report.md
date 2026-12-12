@@ -4,6 +4,9 @@
 > 环境：Windows 11（x86_64-pc-windows-msvc，rustc 1.100.1）、
 > Lauterbach TRACE32 R.2023.02（t32marm，`C:\T32`）、PowerDebug PRO 通过 USB 连接
 > （`config.t32`：`PBI=`+`USB`，`RCL=NETTCP`，`PACKLEN=1024`，`PORT=20000`）。
+>
+> 说明：本报告主体记录 2026-12-09 的 59 工具版本；此后新增的第 60 个工具
+> `run_skill_script` 及其资源探针见 §17（**未执行**）。
 
 ## 1. 项目分析小结
 
@@ -42,7 +45,7 @@
 ### 3.2 全量工具冲洗
 
 使用 `tests/live_t32.rs`（`T32_INTEGRATION=1` opt-in、进程内真实 MCP 客户端 + 真实
-`T32Server`），对 59 个工具逐一通过 `tools/call` 调用真实端点（localhost:20000，
+`T32Server`），对报告版本的 59 个工具逐一通过 `tools/call` 调用真实端点（localhost:20000，
 PowerDebug-PRO USB，R.2023.02，RCL=NETTCP）。结果（2026-12-09 实测）：
 
 | 结果 | 数量 | 工具 |
@@ -429,7 +432,7 @@ Windows 测试缺陷（§2）、`T32_Attach` 缺失（§6.1）、单行通道不
 | EOF 干净退出（exit 0、stdout 无杂质）；stdin 在初始化前关闭 → 记录日志后干净退出 | ✅ |
 | `-v` 日志只走 stderr，stdout 0 字节（stdio 协议通道洁净） | ✅ |
 | `initialize` 握手（serverInfo + 3255 字符 instructions，protocol 2025-06-18） | ✅ |
-| `tools/list`：**59 个工具**，全部带 object `inputSchema` | ✅ |
+| `tools/list`：**59 个工具**（报告版本），全部带 object `inputSchema` | ✅ |
 | `resources/list`：`trace32://docs/*`（311 份 PDF）+ `trace32://hints` | ✅ |
 | `tools/call` 连真机：connect / ping / get_system_info（CortexA53）/ read_register PC / set+get_practice_macro 往返 / disconnect | ✅ |
 | 未知工具 → `isError` 工具结果 + 结构化 JSON（`ValueError`，符合冻结契约），**连接存活** | ✅ |
@@ -784,3 +787,12 @@ SPR 跨核需要**焦点切换/恢复**（`CO` 标签对 SPR 通道无效是真�
 结果，用于确认 `STATE.TARGET()` 的返回形态、`CORE()` 在单核/双核目标的
 取值，以及 running 目标上寄存器快照的降级行为。本次实现环境无 TRACE32
 会话，探针**未执行**；结论留待下次联调采集。
+
+## 17. 2026-12-13 P2-8 `run_skill_script` / `trace32://skills` 探针（未执行）
+
+`tests/live_probe.rs` 新增 `live_skill_script_probe`（`#[ignore]`，需
+`T32_INTEGRATION=1 --ignored`）：在临时技能根写入 `probe/SKILL.md` 与声明
+`; {"interface": 1, "strict": true}` 的 `probe/scripts/ok.cmm`，以 `strict`
+策略经 `run_skill_script` 执行，并打印 `trace32://skills` 清单与工具完整
+Ok/Err 结果。本次实现环境无 TRACE32 会话，探针**未执行**；严格门控、引号
+`DO` 参数与脚本完成/中止语义的实机表现留待下次联调采集。

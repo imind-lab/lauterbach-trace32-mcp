@@ -3,7 +3,7 @@
 This repository contains an independent, unofficial Rust implementation of an
 MCP server for the Lauterbach TRACE32 debugger. MCP — the
 [Model Context Protocol](https://modelcontextprotocol.io) — lets AI assistants
-call the server's 59 tools and read its 2 resources. The server speaks the
+call the server's 60 tools and read its MCP resources. The server speaks the
 TRACE32 Remote API (RCL) directly, so no extra language runtime is involved.
 
 With an active TRACE32 session, an assistant can set breakpoints, inspect
@@ -14,13 +14,14 @@ scripts, and browse peripheral registers without leaving the conversation.
 
 ## Features
 
-**The server exposes 59 tools:**
+**The server exposes 60 tools:**
 
 | Area | Tools |
 |---|---|
 | Connection and state | `connect`, `disconnect`, `ping`, `get_state`, `get_message` |
 | Execution control | Run/halt/reset: `go`, `break_`, `reset_cpu`. Stepping: `step`, `step_asm`, `step_hll`, `step_over`. Return: `go_up`, `go_return` |
 | PRACTICE commands | `run_command`, `evaluate_function`, `run_practice_script`, `stop_practice_script`, `get_practice_state` |
+| Skill scripts | `run_skill_script` (runs `scripts/*.cmm` from a configured skill directory; header-gated under `strict`) |
 | Memory access | `read_memory`, `read_memory_typed`, `write_memory_typed` |
 | Register access | `read_register`, `read_all_registers`, `write_register` |
 | Breakpoint management | `set_breakpoint`, `list_breakpoints`, `delete_breakpoint` |
@@ -39,6 +40,9 @@ scripts, and browse peripheral registers without leaving the conversation.
 
 - `trace32://docs/<filename>` — a PDF manual from the TRACE32 `pdf/` directory,
   with cached `pdftotext` text extraction.
+- `trace32://skills` — the catalog of skills discovered under the configured
+  skill roots, with each skill's available scripts.
+- `trace32://skills/<name>` — the `SKILL.md` document of one configured skill.
 - `trace32://hints` — debugging notes supplied by the user, also appended to
   the server instructions at startup.
 
@@ -54,7 +58,8 @@ reports that the requested `core` exceeds the target's core count.
 
 **LLM-oriented instructions.** The server instructions explain target states,
 address access classes, when debug symbols are required, which composite tools
-to prefer, and how errors are shaped.
+to prefer, and how errors are shaped. When skill roots are configured they also
+explain how to discover and run skill scripts.
 
 **Non-blocking startup.** The MCP client is served immediately. A background
 task tries to reach TRACE32 every 5 seconds; if the debugger is unavailable the
@@ -149,6 +154,7 @@ Diagnostics go to **stderr**; stdout carries only the MCP JSON-RPC stream.
 | `--timeout` | | `T32_TIMEOUT` | `60.0` | Connect timeout, in seconds |
 | `--t32-dir` | | `T32SYS` | `~/t32` | TRACE32 installation root (holds `pdf/` and `*.per`; usually `C:\T32` on Windows) |
 | `--hints` | | `T32_HINTS` | none | Hints file or directory (see [User hints](#user-hints)) |
+| `--skills` | | `T32_SKILLS` | none | Skill root directories (repeatable; see [Skills](#skills)) |
 | `--cache-dir` | | `T32_CACHE_DIR` | `~/.cache/lauterbach-trace32-mcp` | Directory for cached PDF text |
 | `--verbose` | `-v` | | off | Verbosity; repeat the flag for more detail |
 
@@ -382,6 +388,23 @@ Line endings: TRACE32 aborts LF-only script files with misleading errors
 its ELF because the macro assignments mis-parsed). The tool detects bare `\n`
 and transparently runs a CRLF-normalized copy; scripts with CRLF endings run
 unchanged.
+
+#### `run_skill_script`
+
+Run `scripts/<script_name>.cmm` from a configured skill and wait for it to
+finish, with the same completion and abort handling as `run_practice_script`.
+
+| Argument | Type | Required? | Description |
+|---|---|---|---|
+| `skill_name` | string | yes | Skill directory name (`[A-Za-z0-9_-]`) |
+| `script_name` | string | yes | Script file stem under `<skill>/scripts` (`[A-Za-z0-9_-]`) |
+| `script_args` | object | no | Declared script arguments appended to the `DO` line |
+| `timeout` | number | no | Same wait semantics as `run_practice_script` |
+
+Success is `Script completed: <skill>/<script>`. Under the `strict` execution
+policy the script must declare `; {"strict": true}` in its header; a script
+that does not is refused before any request reaches TRACE32. Skill roots are
+described under [Skills](#skills).
 
 ---
 
@@ -816,6 +839,30 @@ lauterbach-trace32-mcp --hints ~/.trace32-hints.md
 lauterbach-trace32-mcp --hints ~/.trace32-hints/   # uses ~/.trace32-hints/AGENTS.md
 ```
 
+### Skills
+
+Skill roots are configured with `--skills DIR` (repeatable) or `T32_SKILLS`
+(a platform path list). A skill is a directory whose name uses only ASCII
+letters, digits, `_` and `-`, containing a `SKILL.md` document and optionally
+`scripts/*.cmm` PRACTICE scripts. Skills are discovered on every resource
+request and every `run_skill_script` call, so adding or removing a skill
+mid-session takes effect without a restart.
+
+- `trace32://skills` lists the discovered skills and their scripts;
+- `trace32://skills/<name>` serves that skill's `SKILL.md`;
+- `run_skill_script` runs `scripts/<script_name>.cmm` from that skill.
+
+Paths are validated and canonicalized: a skill directory or script that
+resolves outside its configured root is never listed or run. With the `strict`
+execution policy, `run_skill_script` additionally requires the script header
+`; {"strict": true}`; a script that does not declare it is refused before any
+request reaches TRACE32.
+
+```bash
+lauterbach-trace32-mcp --skills ~/.trace32-skills --skills ./project-skills
+# or: T32_SKILLS=~/.trace32-skills:./project-skills lauterbach-trace32-mcp
+```
+
 ---
 
 ## Error handling
@@ -924,7 +971,7 @@ After changing dependencies, regenerate `THIRD_PARTY_NOTICES.md` with
 `python3 scripts/generate_third_party_notices.py`.
 
 The automated suite covers the wire codecs, RCL loopback behavior, model
-codecs, argument parsing, error mapping, the frozen 59-tool contract, the MCP
+codecs, argument parsing, error mapping, the frozen 60-tool contract, the MCP
 server/resources surface, all tool handlers (through pure helpers and loopback
 peers), and binary/stdio smoke tests. Code paths that need a real TRACE32
 (connection handshake against hardware, live register/memory access) are not
@@ -936,7 +983,7 @@ part of the default suite; the `#[ignore]` live tests additionally require
 T32_INTEGRATION=1 T32_HOST=localhost T32_PORT=20000 \
   cargo test --test integration_t32 -- --ignored --nocapture
 
-# Full 59-tool live harness: every tool against a running TRACE32.
+# Full 60-tool live harness: every tool against a running TRACE32.
 # T32_LIVE_WRITES=1 enables the real memory/register writes;
 # T32_SETUP_CMM=<board.cmm> brings the target up first (SYStem.Up + ELF load).
 T32_INTEGRATION=1 T32_LIVE_WRITES=1 T32_SETUP_CMM=D:/board.cmm \
@@ -944,8 +991,9 @@ T32_INTEGRATION=1 T32_LIVE_WRITES=1 T32_SETUP_CMM=D:/board.cmm \
 ```
 
 See `docs/live-verification-report.md` for the live verification methodology
-and results (58/59 tools pass on real hardware; `run_lua_script` is limited
-by the Lua-less TRACE32 build used there).
+and results (the recorded 2026-12-05 run passed 58 of its 59 tools;
+`run_lua_script` is limited by the Lua-less TRACE32 build used there, and the
+later `run_skill_script` probe has not been executed yet).
 
 ### Project layout
 
@@ -954,15 +1002,16 @@ by the Lua-less TRACE32 build used there).
 | `src/main.rs` | CLI entry point: configuration, stderr logging, stdio MCP server |
 | `src/lib.rs` | Library target exports used by integration tests |
 | `src/config.rs` | CLI/environment configuration and defaults |
+| `src/skills.rs` | Skill discovery, containment checks, and manifest rendering |
 | `src/wire/` | Remote API codecs: byte cursor, TCP frames, request/response packets, UDP fragments |
 | `src/rcl/` | Typed RCL client: TCP/UDP transports, request operations, target-state mapping |
 | `src/model/` | Address, register, breakpoint, symbol, variable, PRACTICE result, and AArch64 SPR models |
 | `src/error/` | Typed `Error` hierarchy, status mapping, and actionable suggestions |
 | `src/util/` | Hex/ASCII helpers, typed memory conversion, cached PDF extraction |
-| `src/schema/` | JSON declarations for all 59 tools, grouped by category |
+| `src/schema/` | JSON declarations for all 60 tools, grouped by category |
 | `src/tools/` | Tool handlers and the dispatch registry, grouped by category |
-| `src/mcp/` | `ServerHandler`, resources, hints loading, and server instructions |
-| `tests/` | Wire/RCL/model/util contract tests, tool and MCP contract tests, CLI and stdio smoke tests; opt-in live tests (`integration_t32` connectivity, `live_t32` full 59-tool harness, `live_probe` hardware-behavior probes) |
+| `src/mcp/` | `ServerHandler`, resources (docs, skills, hints), hints loading, and server instructions |
+| `tests/` | Wire/RCL/model/util contract tests, skill discovery and tool tests, tool and MCP contract tests, CLI and stdio smoke tests; opt-in live tests (`integration_t32` connectivity, `live_t32` full 60-tool harness, `live_probe` hardware-behavior probes) |
 | `scripts/` | `check_licenses.py` (license gate), `generate_third_party_notices.py`, `release_verify.py` (release-binary end-to-end verification) |
 | `docs/protocol-spec.md` | Remote API wire protocol specification |
 | `docs/tool-spec.md` | Tool behavior contract (inputs, result shapes, errors, fixed texts) |

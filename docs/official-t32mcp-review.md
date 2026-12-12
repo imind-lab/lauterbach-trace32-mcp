@@ -112,7 +112,9 @@
 - [x] P0-3 脚本接口版本号（随 P0-2 一并落地）
 - [x] P1-7 run_command device_prompt 受限校验
 - [x] P1-5 结构化系统状态（`get_system_info` 增量字段 + `include_registers`）
-- [ ] P1/P2/P3 待排期（见上）
+- [x] P2-8 Skills 目录机制（`--skills` 可重复、`run_skill_script`、
+      `trace32://skills` 资源、strict 脚本声明门控）
+- [ ] P2 其余项与 P3 待排期（见上）
 
 > 合规：参考其公开实现仅作行为依据；后续实现按 CLAUDE.md 规范先行 +
 > TDD，来源记入 `docs/provenance.md`；不复制代码/注释。
