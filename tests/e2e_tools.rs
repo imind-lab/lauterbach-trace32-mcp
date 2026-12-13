@@ -1643,30 +1643,160 @@ async fn connect_ping_disconnect_lifecycle() {
 }
 
 #[tokio::test]
-async fn connect_replaces_an_existing_session_only_on_success() {
-    // A second `connect` must close the first session while holding the
-    // shared slot, so a concurrent `disconnect` cannot close the replacement.
-    // The result still reports success and the new session answers pings.
-    let (client, server_one, _connected) = setup(|_request| (0, Vec::new())).await;
+async fn connect_to_another_instance_leaves_the_default_session_intact() {
+    // Multi-instance semantics: `connect {"port": P}` targets P's instance
+    // slot. A session already open on the default instance must stay live and
+    // keep serving instance-less calls, while the new session serves
+    // `{"instance": P}` calls and nothing else.
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let default_pings = Arc::new(AtomicUsize::new(0));
+    let seen_default = Arc::clone(&default_pings);
+    let (client, server_one, _connected) =
+        setup(move |request| match (request.command, request.option) {
+            (0x73, 0x00) => {
+                seen_default.fetch_add(1, Ordering::SeqCst);
+                (0, Vec::new())
+            }
+            _ => (90, b"unexpected request".to_vec()),
+        })
+        .await;
+
+    let instance_pings = Arc::new(AtomicUsize::new(0));
+    let seen_instance = Arc::clone(&instance_pings);
     let (listener_two, port_two) = bind_mock().await;
-    let server_two = spawn_mock(listener_two, |request| {
+    let server_two = spawn_mock(listener_two, move |request| {
         match (request.command, request.option) {
-            (0x73, 0x00) => (0, Vec::new()), // ping
+            (0x73, 0x00) => {
+                seen_instance.fetch_add(1, Ordering::SeqCst);
+                (0, Vec::new())
+            }
             _ => (90, b"unexpected request".to_vec()),
         }
     })
     .await;
 
-    let replaced = text_of(&call_raw(&client, "connect", json!({"port": port_two})).await);
-    assert_eq!(replaced, "Connected to TRACE32 debugger.");
+    let second = text_of(&call_raw(&client, "connect", json!({"port": port_two})).await);
+    assert_eq!(second, "Connected to TRACE32 debugger.");
 
-    // The new session is the live one.
+    // The new instance session answers calls selecting it, and only it.
+    let pinged = text_of(&call_raw(&client, "ping", json!({"instance": port_two})).await);
+    assert_eq!(pinged, "Ping successful — debugger is reachable.");
+    assert_eq!(
+        instance_pings.load(Ordering::SeqCst),
+        1,
+        "the instance session must answer the instance ping"
+    );
+    assert_eq!(
+        default_pings.load(Ordering::SeqCst),
+        0,
+        "the default session must not answer an instance ping"
+    );
+
+    // The default session was neither closed nor replaced.
     let pinged = text_of(&call_raw(&client, "ping", json!({})).await);
     assert_eq!(pinged, "Ping successful — debugger is reachable.");
+    assert_eq!(
+        default_pings.load(Ordering::SeqCst),
+        1,
+        "the default session must still answer instance-less calls"
+    );
+    assert_eq!(instance_pings.load(Ordering::SeqCst), 1);
 
     client.cancel().await.expect("cancel client");
     server_one.await.unwrap();
     server_two.await.unwrap();
+}
+
+#[tokio::test]
+async fn connect_replaces_a_session_in_the_same_instance_slot() {
+    // Same-slot replacement: a second `connect` on the same instance must
+    // close the first session (while holding that instance's slot) and leave
+    // the second session live. The mock accepts both connections, records
+    // which one serves the ping, and observes the first stream closing.
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port_two = listener.local_addr().unwrap().port();
+    let accepts = Arc::new(AtomicUsize::new(0));
+    let pings_first = Arc::new(AtomicUsize::new(0));
+    let pings_second = Arc::new(AtomicUsize::new(0));
+    let first_closed = Arc::new(AtomicBool::new(false));
+
+    let server = tokio::spawn({
+        let accepts = Arc::clone(&accepts);
+        let pings_first = Arc::clone(&pings_first);
+        let pings_second = Arc::clone(&pings_second);
+        let first_closed = Arc::clone(&first_closed);
+        async move {
+            // Serve both connections concurrently: the replacement dials the
+            // second connection *before* closing the first one.
+            for index in 0..2 {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                accepts.fetch_add(1, Ordering::SeqCst);
+                let pings_first = Arc::clone(&pings_first);
+                let pings_second = Arc::clone(&pings_second);
+                let first_closed = Arc::clone(&first_closed);
+                tokio::spawn(async move {
+                    tcp_handshake(&mut stream).await;
+                    while let Some((_, body)) = try_read_tcp_frame(&mut stream).await {
+                        let request = parse_request(&body);
+                        let (status, payload) = match (request.command, request.option) {
+                            (0x73, 0x00) => {
+                                let counter = if index == 0 {
+                                    &pings_first
+                                } else {
+                                    &pings_second
+                                };
+                                counter.fetch_add(1, Ordering::SeqCst);
+                                (0, Vec::new())
+                            }
+                            _ => (90, b"unexpected request".to_vec()),
+                        };
+                        stream
+                            .write_all(&response_frame(request.id, status, &payload))
+                            .await
+                            .ok();
+                    }
+                    // EOF: the client closed this session.
+                    if index == 0 {
+                        first_closed.store(true, Ordering::SeqCst);
+                    }
+                });
+            }
+        }
+    });
+
+    let client = connect_server(e2e_config(1, scratch_dir(port_two))).await;
+
+    // Two connects to the same instance: the second replaces the first.
+    let first = text_of(&call_raw(&client, "connect", json!({"port": port_two})).await);
+    assert_eq!(first, "Connected to TRACE32 debugger.");
+    let second = text_of(&call_raw(&client, "connect", json!({"port": port_two})).await);
+    assert_eq!(second, "Connected to TRACE32 debugger.");
+    assert_eq!(accepts.load(Ordering::SeqCst), 2, "each connect dials once");
+
+    // Replacing the session closes the old transport.
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while !first_closed.load(Ordering::SeqCst) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the replaced session must be closed");
+
+    // The second session is the live one: the ping is answered on it.
+    let pinged = text_of(&call_raw(&client, "ping", json!({"instance": port_two})).await);
+    assert_eq!(pinged, "Ping successful — debugger is reachable.");
+    assert_eq!(pings_second.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        pings_first.load(Ordering::SeqCst),
+        0,
+        "the replaced session must not serve calls"
+    );
+
+    client.cancel().await.expect("cancel client");
+    server.await.unwrap();
 }
 
 /// The frozen breakpoint display text for the tests' PROGRAM/AUTO objects.
