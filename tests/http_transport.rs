@@ -137,43 +137,115 @@ fn response_frame(id: u8, status: u8, payload: &[u8]) -> Vec<u8> {
     frame(lauterbach_trace32_mcp::wire::FrameBody::Response, data)
 }
 
-async fn tcp_handshake(stream: &mut TcpStream) {
-    let (message_type, body) = read_tcp_frame(stream).await.unwrap();
-    assert_eq!(message_type, 0x0001, "client-info frame type");
-    assert_eq!(body.len(), 32, "client-info payload is fixed at 32 bytes");
-    assert_eq!(&body[0..4], &CLIENT_TCP_VERSION.to_le_bytes());
-    assert_eq!(&body[4..6], &INTF_RCL.to_le_bytes());
-    assert_eq!(&body[8..12], &CLIENT_RCL_VERSION.to_le_bytes());
+async fn tcp_handshake(stream: &mut TcpStream) -> Result<(), String> {
+    let (message_type, body) = read_tcp_frame(stream)
+        .await
+        .map_err(|error| format!("reading the client-info frame: {error}"))?;
+    if message_type != 0x0001 {
+        return Err(format!(
+            "expected the client-info frame (0x0001), got {message_type:#06x}"
+        ));
+    }
+    if body.len() != 32 {
+        return Err(format!(
+            "client-info payload must be 32 bytes, got {}",
+            body.len()
+        ));
+    }
+    if body[0..4] != CLIENT_TCP_VERSION.to_le_bytes() {
+        return Err(format!("client TCP version mismatch: {:?}", &body[0..4]));
+    }
+    if body[4..6] != INTF_RCL.to_le_bytes() {
+        return Err(format!("client RCL interface mismatch: {:?}", &body[4..6]));
+    }
+    if body[8..12] != CLIENT_RCL_VERSION.to_le_bytes() {
+        return Err(format!("client RCL version mismatch: {:?}", &body[8..12]));
+    }
 
-    stream.write_all(&server_info_frame()).await.unwrap();
+    stream
+        .write_all(&server_info_frame())
+        .await
+        .map_err(|error| format!("writing the server-info frame: {error}"))?;
 
     // `RclClient::connect` sends T32_Attach(T32_DEV_ICE) right after the
     // handshake; accept it so the scripted traffic starts at the tools.
-    let (message_type, body) = read_tcp_frame(stream).await.unwrap();
-    assert_eq!(message_type, 0x0010, "attach request frame");
-    assert_eq!(body, vec![0x02, 0x71, 0x01, 0x01], "T32_Attach request");
+    let (message_type, body) = read_tcp_frame(stream)
+        .await
+        .map_err(|error| format!("reading the attach request: {error}"))?;
+    if message_type != 0x0010 {
+        return Err(format!(
+            "expected the attach request frame (0x0010), got {message_type:#06x}"
+        ));
+    }
+    if body != [0x02, 0x71, 0x01, 0x01] {
+        return Err(format!("unexpected T32_Attach request: {body:?}"));
+    }
     stream
         .write_all(&response_frame(0x01, 0, &[]))
         .await
-        .unwrap();
+        .map_err(|error| format!("writing the attach response: {error}"))?;
+    Ok(())
 }
 
-/// Serve the frozen "stopped" state on every accepted session and count them.
-async fn spawn_state_mock() -> (u16, Arc<AtomicUsize>, tokio::task::JoinHandle<()>) {
+/// A loopback TRACE32 mock that serves the frozen "stopped" state.
+///
+/// Handshake and framing failures happen inside detached connection tasks, so
+/// they are recorded here and surfaced by the tests instead of degrading into
+/// an unrelated client timeout.
+struct StateMock {
+    port: u16,
+    accepts: Arc<AtomicUsize>,
+    failures: Arc<std::sync::Mutex<Option<String>>>,
+    handle: tokio::task::JoinHandle<()>,
+}
+
+impl StateMock {
+    fn accepts(&self) -> usize {
+        self.accepts.load(Ordering::SeqCst)
+    }
+
+    fn failure(&self) -> Option<String> {
+        self.failures.lock().unwrap().clone()
+    }
+
+    /// Fail with the recorded mock failure, if any connection task broke.
+    fn assert_clean(&self) {
+        if let Some(failure) = self.failure() {
+            panic!("mock TRACE32 failed: {failure}");
+        }
+    }
+}
+
+impl Drop for StateMock {
+    fn drop(&mut self) {
+        self.handle.abort();
+    }
+}
+
+async fn spawn_state_mock() -> StateMock {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let accepts = Arc::new(AtomicUsize::new(0));
+    let failures = Arc::new(std::sync::Mutex::new(None));
     let seen = Arc::clone(&accepts);
+    let recorded = Arc::clone(&failures);
     let handle = tokio::spawn(async move {
         loop {
             let Ok((mut stream, _)) = listener.accept().await else {
                 return;
             };
             seen.fetch_add(1, Ordering::SeqCst);
+            let recorded = Arc::clone(&recorded);
             tokio::spawn(async move {
-                tcp_handshake(&mut stream).await;
+                if let Err(failure) = tcp_handshake(&mut stream).await {
+                    *recorded.lock().unwrap() = Some(failure);
+                    return;
+                }
                 while let Some((_, body)) = try_read_tcp_frame(&mut stream).await {
-                    assert!(body.len() >= 4, "RCL request is too short: {body:?}");
+                    if body.len() < 4 {
+                        *recorded.lock().unwrap() = Some(format!("short RCL request: {body:?}"));
+                        return;
+                    }
                     let (status, payload) = match (body[1], body[2]) {
                         (0x74, 0x10) => (0, vec![2u8]), // get_state: stopped
                         _ => (90, b"unexpected request".to_vec()),
@@ -186,7 +258,12 @@ async fn spawn_state_mock() -> (u16, Arc<AtomicUsize>, tokio::task::JoinHandle<(
             });
         }
     });
-    (port, accepts, handle)
+    StateMock {
+        port,
+        accepts,
+        failures,
+        handle,
+    }
 }
 
 fn text_of(result: &CallToolResult) -> String {
@@ -211,14 +288,38 @@ async fn call_raw(
         .expect("tools/call must not fail at the protocol layer")
 }
 
-async fn call(
+fn mock_failures(mocks: &[&StateMock]) -> Vec<String> {
+    mocks.iter().filter_map(|mock| mock.failure()).collect()
+}
+
+/// Calls a tool that must succeed and names any recorded mock failure in the
+/// panic message.
+async fn call_ok(
     client: &RunningService<RoleClient, ClientConfig>,
     name: &str,
     arguments: Value,
+    mocks: &[&StateMock],
 ) -> Value {
     let result = call_raw(client, name, arguments).await;
-    assert_ne!(result.is_error, Some(true), "tool call must succeed");
+    if result.is_error == Some(true) {
+        panic!(
+            "tool call must succeed: {} (mock failures: {:?})",
+            text_of(&result),
+            mock_failures(mocks)
+        );
+    }
     serde_json::from_str(&text_of(&result)).expect("tool result must be valid JSON")
+}
+
+/// Kills a spawned server binary when dropped, including on a failed
+/// assertion, so tests never leave the process running.
+struct ChildGuard(std::process::Child);
+
+impl Drop for ChildGuard {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
 }
 
 #[tokio::test]
@@ -361,8 +462,10 @@ async fn http_sessions_share_one_instance_registry_and_session_per_port() {
     // Every HTTP session clones the same `T32Server`, whose registry is an
     // `Arc`: a session opened through one MCP client serves `instance` calls
     // from another, and `manage_instances` sees the same view in both.
-    let (mock_a_port, accepts_a, mock_a) = spawn_state_mock().await;
-    let (mock_b_port, accepts_b, mock_b) = spawn_state_mock().await;
+    let mock_a = spawn_state_mock().await;
+    let mock_b = spawn_state_mock().await;
+    let mock_a_port = mock_a.port;
+    let mock_b_port = mock_b.port;
 
     let mut http_config = config();
     http_config.port = mock_a_port;
@@ -379,25 +482,49 @@ async fn http_sessions_share_one_instance_registry_and_session_per_port() {
         .expect("second HTTP session initializes");
 
     // Session 1 opens the default instance's session.
-    let connected = text_of(&call_raw(&first, "connect", json!({})).await);
-    assert_eq!(connected, "Connected to TRACE32 debugger.");
-    assert_eq!(accepts_a.load(Ordering::SeqCst), 1);
+    let result = call_raw(&first, "connect", json!({})).await;
+    assert!(
+        result.is_error != Some(true),
+        "connect must succeed: {} (mock failures: {:?})",
+        text_of(&result),
+        mock_failures(&[&mock_a, &mock_b])
+    );
+    assert_eq!(text_of(&result), "Connected to TRACE32 debugger.");
+    assert_eq!(mock_a.accepts(), 1);
 
     // Session 2 lazily opens the second instance.
-    let state = call(&second, "get_state", json!({"instance": mock_b_port})).await;
+    let state = call_ok(
+        &second,
+        "get_state",
+        json!({"instance": mock_b_port}),
+        &[&mock_a, &mock_b],
+    )
+    .await;
     assert_eq!(state, json!({"state": 2, "state_name": "stopped"}));
-    assert_eq!(accepts_b.load(Ordering::SeqCst), 1);
+    assert_eq!(mock_b.accepts(), 1);
 
     // Session 1 reuses the very session session 2 opened.
-    let state = call(&first, "get_state", json!({"instance": mock_b_port})).await;
+    let state = call_ok(
+        &first,
+        "get_state",
+        json!({"instance": mock_b_port}),
+        &[&mock_a, &mock_b],
+    )
+    .await;
     assert_eq!(state, json!({"state": 2, "state_name": "stopped"}));
     assert_eq!(
-        accepts_b.load(Ordering::SeqCst),
+        mock_b.accepts(),
         1,
         "one RCL session per port across every MCP session"
     );
 
-    let list = call(&second, "manage_instances", json!({"action": "list"})).await;
+    let list = call_ok(
+        &second,
+        "manage_instances",
+        json!({"action": "list"}),
+        &[&mock_a, &mock_b],
+    )
+    .await;
     assert_eq!(list["default_port"], json!(mock_a_port));
     let mut instances = vec![
         json!({"port": mock_a_port, "configured": true, "connected": true}),
@@ -408,25 +535,32 @@ async fn http_sessions_share_one_instance_registry_and_session_per_port() {
 
     // A disconnect through session 1 frees the slot; session 2 lazily dials a
     // fresh session instead of using a stale one.
-    let value = call(
+    let value = call_ok(
         &first,
         "manage_instances",
         json!({"action": "disconnect", "port": mock_b_port}),
+        &[&mock_a, &mock_b],
     )
     .await;
     assert_eq!(value, json!({"port": mock_b_port, "connected": false}));
-    let state = call(&second, "get_state", json!({"instance": mock_b_port})).await;
+    let state = call_ok(
+        &second,
+        "get_state",
+        json!({"instance": mock_b_port}),
+        &[&mock_a, &mock_b],
+    )
+    .await;
     assert_eq!(state, json!({"state": 2, "state_name": "stopped"}));
     assert_eq!(
-        accepts_b.load(Ordering::SeqCst),
+        mock_b.accepts(),
         2,
         "a fresh lazy session after the cross-session disconnect"
     );
 
+    mock_a.assert_clean();
+    mock_b.assert_clean();
     first.cancel().await.expect("cancel first client");
     second.cancel().await.expect("cancel second client");
-    mock_a.abort();
-    mock_b.abort();
 }
 
 #[tokio::test]
@@ -438,7 +572,7 @@ async fn binary_serves_http_when_bind_is_set() {
     let port = probe.local_addr().expect("probe addr").port();
     drop(probe);
 
-    let mut child = Command::new(env!("CARGO_BIN_EXE_lauterbach-trace32-mcp"))
+    let child = Command::new(env!("CARGO_BIN_EXE_lauterbach-trace32-mcp"))
         .args(["--bind", &format!("127.0.0.1:{port}")])
         .env_remove("T32_BIND")
         .env_remove("T32_TOKEN")
@@ -449,6 +583,7 @@ async fn binary_serves_http_when_bind_is_set() {
         .stderr(Stdio::null())
         .spawn()
         .expect("spawn server binary");
+    let _child = ChildGuard(child);
 
     let uri = format!("http://127.0.0.1:{port}/mcp");
     let mut connected = None;
@@ -462,17 +597,12 @@ async fn binary_serves_http_when_bind_is_set() {
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    let client = connected.unwrap_or_else(|| {
-        let _ = child.kill();
-        panic!("binary did not serve Streamable HTTP on {uri}");
-    });
+    let client =
+        connected.unwrap_or_else(|| panic!("binary did not serve Streamable HTTP on {uri}"));
 
     let tools = client.list_tools(None).await.expect("list tools");
     assert_eq!(tools.tools.len(), 61);
     client.cancel().await.expect("cancel client");
-
-    child.kill().expect("kill server binary");
-    let _ = child.wait();
 }
 
 #[tokio::test]
@@ -481,7 +611,8 @@ async fn binary_serves_http_with_a_cli_configured_instance() {
 
     // The real binary receives `--instance`, lazily connects to that port from
     // an HTTP session, and reports it as configured through `manage_instances`.
-    let (mock_port, accepts, mock) = spawn_state_mock().await;
+    let mock = spawn_state_mock().await;
+    let mock_port = mock.port;
 
     let probe = std::net::TcpListener::bind("127.0.0.1:0").expect("probe bind");
     let port = probe.local_addr().expect("probe addr").port();
@@ -491,7 +622,7 @@ async fn binary_serves_http_with_a_cli_configured_instance() {
         "lauterbach-trace32-mcp-http-instance-{}",
         std::process::id()
     ));
-    let mut child = Command::new(env!("CARGO_BIN_EXE_lauterbach-trace32-mcp"))
+    let child = Command::new(env!("CARGO_BIN_EXE_lauterbach-trace32-mcp"))
         .args([
             "--bind",
             &format!("127.0.0.1:{port}"),
@@ -509,11 +640,14 @@ async fn binary_serves_http_with_a_cli_configured_instance() {
         .env_remove("T32_ALLOW_ORIGINS")
         .env_remove("T32_EXECUTION_POLICY")
         .env_remove("T32_SKILLS")
+        .env_remove("T32_PROTOCOL")
+        .env_remove("T32_HINTS")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
         .expect("spawn server binary");
+    let _child = ChildGuard(child);
 
     let uri = format!("http://127.0.0.1:{port}/mcp");
     let mut connected = None;
@@ -527,17 +661,27 @@ async fn binary_serves_http_with_a_cli_configured_instance() {
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    let client = connected.unwrap_or_else(|| {
-        let _ = child.kill();
-        panic!("binary did not serve Streamable HTTP on {uri}");
-    });
+    let client =
+        connected.unwrap_or_else(|| panic!("binary did not serve Streamable HTTP on {uri}"));
 
     // The extra instance is reachable without any explicit connect call.
-    let state = call(&client, "get_state", json!({"instance": mock_port})).await;
+    let state = call_ok(
+        &client,
+        "get_state",
+        json!({"instance": mock_port}),
+        &[&mock],
+    )
+    .await;
     assert_eq!(state, json!({"state": 2, "state_name": "stopped"}));
-    assert_eq!(accepts.load(Ordering::SeqCst), 1);
+    assert_eq!(mock.accepts(), 1);
 
-    let list = call(&client, "manage_instances", json!({"action": "list"})).await;
+    let list = call_ok(
+        &client,
+        "manage_instances",
+        json!({"action": "list"}),
+        &[&mock],
+    )
+    .await;
     let entry = list["instances"]
         .as_array()
         .expect("instances")
@@ -547,8 +691,6 @@ async fn binary_serves_http_with_a_cli_configured_instance() {
     assert_eq!(entry["configured"], json!(true));
     assert_eq!(entry["connected"], json!(true));
 
+    mock.assert_clean();
     client.cancel().await.expect("cancel client");
-    child.kill().expect("kill server binary");
-    let _ = child.wait();
-    mock.abort();
 }

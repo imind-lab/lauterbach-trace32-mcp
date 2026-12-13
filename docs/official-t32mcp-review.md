@@ -28,12 +28,12 @@
 |---|---|---|
 | T32 访问 | FFI 绑定官方 `t32api64`（每平台预编译库） | 洁净室自实现 RCL 线协议（`src/wire/`、`src/rcl/`） |
 | MCP 协议 | 自研 ~45K 行（typify 生成，双规范 2025-03-26 / 2025-11-25），弃 rmcp | `rmcp` 3.12 |
-| 传输 | stdio + HTTP（Bearer token + CORS + `--bind`） | stdio only |
+| 传输 | stdio + HTTP（Bearer token + CORS + `--bind`） | stdio + Streamable HTTP（`--bind`，Bearer token + Origin 准入，非 CORS） |
 | 实例 | 多实例/AMP（懒连接，按 port 寻址，`trace32_manage_instances`） | 按 port 的实例注册表（逐调用 `instance` 选择、`manage_instances`、非默认实例惰性连接） |
-| 安全 | 执行策略（unrestricted/scripts/strict）裁剪工具集 | 无策略门控 |
+| 安全 | 执行策略（unrestricted/scripts/strict）裁剪工具集 | 三层执行策略（unrestricted/readonly/strict）+ `tools/list` 过滤与 dispatch 门控 |
 | 脚本输出 | AREA A000 管道（命名管道/FIFO，O_NONBLOCK、drain ≤64 MiB、退出 detach） | `T32_GetMessage`(0x76) 当前行语义（真机验证） |
 | 脚本入参 | 头部 JSON 声明（type/pattern/enum/optional）+ 未知参数拒绝 | 仅宏名注入防护 |
-| 指令 | 按策略三套 server instructions | 基础文本 + hints 追加 |
+| 指令 | 按策略三套 server instructions | 基础文本 + 按策略变体 + Skills/Instances 段 + hints 追加 |
 | 测试 | TRACE32 模拟器进 CI（Docker 镜像 + nextest + pytest） | 回环契约测试；真机 `#[ignore]` |
 | 发布 | CHANGELOG 驱动、五平台 release 管线、脚本接口版本号 | tag/release 手动 |
 

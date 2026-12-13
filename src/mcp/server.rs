@@ -196,7 +196,8 @@ fn manages_own_connection(name: &str) -> bool {
 
 /// The `port` argument of `connect`, parsed with the same tolerance as
 /// [`crate::tools::connection::resolve_connect_args`]: integral numbers and
-/// numeric strings are accepted, anything else is ignored.
+/// numeric strings are accepted, anything else is ignored. Zero is returned
+/// as-is; [`resolve_connect_instance`] rejects it before a slot is created.
 fn connect_port(arguments: &serde_json::Value) -> Option<u16> {
     Args::new(arguments.clone())
         .u64("port")
@@ -208,12 +209,21 @@ fn connect_port(arguments: &serde_json::Value) -> Option<u16> {
 /// `instance` is the explicit selector. The existing `port` argument doubles
 /// as the selector when `instance` is absent: a session dialing port `P`
 /// belongs in `P`'s slot. When both are given they must name the same port.
+/// `port: 0` is rejected before any slot is created, so a failed or sentinel
+/// dial cannot leave a phantom registry entry.
 fn resolve_connect_instance(arguments: &serde_json::Value, config: &Config) -> Result<u16, Error> {
     let instance = match arguments.get("instance") {
         Some(_) => Some(resolve_instance(arguments, config)?),
         None => None,
     };
-    let port = connect_port(arguments);
+    let port = match connect_port(arguments) {
+        Some(0) => {
+            return Err(Error::InvalidArgument(
+                "invalid port: 0 (expected a port number 1-65535)".to_owned(),
+            ));
+        }
+        port => port,
+    };
     match (instance, port) {
         (Some(instance), Some(port)) if instance != port => Err(Error::InvalidArgument(
             "connect instance and port must match when both are given".to_owned(),

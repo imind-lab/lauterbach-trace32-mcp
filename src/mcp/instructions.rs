@@ -123,7 +123,9 @@ fn instances_section(instances: &[u16]) -> String {
         "Instances
 - This server knows several TRACE32 instances on the same host, addressed by
   their Remote API port. Pass the optional integer `instance` argument to any
-  tool to target one; omitting it uses the configured default port.
+  tool except `manage_instances` to target one; omitting it uses the configured
+  default port. `manage_instances` addresses an instance with its `port`
+  argument instead.
 - Configured extra ports: {ports}.
 - Non-default instances connect on first use. Use `manage_instances` with
   action \"list\" for connection state, \"connect\" or \"disconnect\" with a port

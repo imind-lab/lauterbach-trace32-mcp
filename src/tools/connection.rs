@@ -62,6 +62,7 @@ pub fn resolve_connect_args(args: &Args, config: &Config) -> ConnectTarget {
     let port = args
         .u64("port")
         .and_then(|value| u16::try_from(value).ok())
+        .filter(|value| *value != 0)
         .or_else(|| {
             args.u64("instance")
                 .and_then(|value| u16::try_from(value).ok())

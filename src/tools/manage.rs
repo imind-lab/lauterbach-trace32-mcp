@@ -44,7 +44,10 @@ fn resolve_port(args: &Args, config: &Config) -> Result<u16, Error> {
 /// Enumerate every known instance with its configured and connected state.
 ///
 /// Ports come back ascending (configured ports plus any port a call created a
-/// slot for). Each slot is locked only after the registry guard is released.
+/// slot for). Each slot is inspected with `try_lock` after the registry guard
+/// is released: a held slot means a handler is currently using (or lazily
+/// dialing) that instance, and waiting could block the listing for a whole
+/// RCL exchange, so a busy slot reports `connected`.
 async fn list_instances(context: &ToolContext) -> Result<Value, Error> {
     let registry = context.client.registry();
     let (default_port, entries) = {
@@ -63,7 +66,12 @@ async fn list_instances(context: &ToolContext) -> Result<Value, Error> {
 
     let mut instances = Vec::with_capacity(entries.len());
     for (port, configured, slot) in entries {
-        let connected = slot.lock().await.is_some();
+        let connected = match slot.try_lock() {
+            Ok(slot) => slot.is_some(),
+            // A handler holds the slot across its RCL exchange (or across a
+            // lazy dial): the session exists or is being established.
+            Err(_) => true,
+        };
         instances.push(json!({
             "port": port,
             "configured": configured,

@@ -11,14 +11,14 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use lauterbach_trace32_mcp::config::{Config, Protocol};
 use lauterbach_trace32_mcp::error::Error;
 use lauterbach_trace32_mcp::mcp::T32Server;
 use lauterbach_trace32_mcp::tools::instance::{ClientSlot, InstanceRegistry};
-use lauterbach_trace32_mcp::tools::{self, ToolContext};
+use lauterbach_trace32_mcp::tools::{self, ToolContext, ToolOutput};
 use rmcp::model::{CallToolRequestParams, CallToolResult, ClientConfig};
 use rmcp::service::RunningService;
 use rmcp::{RoleClient, ServiceExt};
@@ -435,6 +435,8 @@ async fn failed_reconnect_keeps_the_live_session() {
     let port = listener.local_addr().unwrap().port();
     let accepts = Arc::new(AtomicUsize::new(0));
     let seen = Arc::clone(&accepts);
+    let closed = Arc::new(AtomicBool::new(false));
+    let seen_closed = Arc::clone(&closed);
     let mock = tokio::spawn(async move {
         let (mut stream, _) = listener.accept().await.unwrap();
         seen.fetch_add(1, Ordering::SeqCst);
@@ -449,6 +451,8 @@ async fn failed_reconnect_keeps_the_live_session() {
                 .await
                 .ok();
         }
+        // EOF (or a read error): the accepted session was closed.
+        seen_closed.store(true, Ordering::SeqCst);
     });
 
     let default_port = unused_port().await;
@@ -462,18 +466,43 @@ async fn failed_reconnect_keeps_the_live_session() {
     let payload = call_err(&client, "connect", json!({"port": port})).await;
     assert_eq!(payload["error"], json!("ApiConnectionError"), "{payload}");
 
-    // The live session survived: it still answers and no second accept
-    // happened (a replace would also have closed the old transport).
+    // The live session survived: it still answers, and its transport was
+    // never closed (a replace would have closed the old session).
     let value = call(&client, "get_state", json!({"instance": port})).await;
     assert_eq!(value, json!({"state": 2, "state_name": "stopped"}));
-    assert_eq!(
-        accepts.load(Ordering::SeqCst),
-        1,
-        "a failed reconnect must not replace or close the live session"
+    assert!(
+        !closed.load(Ordering::SeqCst),
+        "a failed reconnect must not close the live session"
     );
 
     client.cancel().await.expect("cancel client");
     mock.abort();
+}
+
+#[tokio::test]
+async fn connect_port_zero_is_rejected_without_creating_a_slot() {
+    // A sentinel `port: 0` is rejected before any slot exists, so it cannot
+    // leave a phantom registry entry that survives until restart.
+    let default_port = unused_port().await;
+    let client = connect_server(test_config(default_port, Vec::new())).await;
+
+    let payload = call_err(&client, "connect", json!({"port": 0})).await;
+    assert_eq!(payload["error"], json!("ValueError"));
+    assert_eq!(
+        payload["message"],
+        json!("Invalid arguments: invalid port: 0 (expected a port number 1-65535)")
+    );
+
+    let value = call(&client, "manage_instances", json!({"action": "list"})).await;
+    let ports: Vec<u64> = value["instances"]
+        .as_array()
+        .expect("instances")
+        .iter()
+        .map(|entry| entry["port"].as_u64().expect("port"))
+        .collect();
+    assert_eq!(ports, vec![u64::from(default_port)]);
+
+    client.cancel().await.expect("cancel client");
 }
 
 #[tokio::test]
@@ -756,6 +785,41 @@ async fn manage_instances_list_marks_dynamically_created_ports_unconfigured() {
     assert_eq!(entry["connected"], json!(false));
 
     client.cancel().await.expect("cancel client");
+}
+
+#[tokio::test]
+async fn manage_instances_list_reports_a_busy_slot_as_connected() {
+    // `list` must not wait for a slot lock: a handler holds it across its RCL
+    // exchange (up to an hour), so contention is reported as connected.
+    let port = 20001u16;
+    let slot = ClientSlot::standalone(port);
+    let definition = tools::registry()
+        .iter()
+        .find(|definition| definition.name == "manage_instances")
+        .expect("manage_instances must be registered");
+
+    // Hold the slot the way a long-running handler would.
+    let guard = slot.lock().await;
+    let context = ToolContext {
+        client: slot.clone(),
+        config: Arc::new(test_config(port, Vec::new())),
+        pdf_program: None,
+    };
+    let output = tokio::time::timeout(
+        Duration::from_secs(1),
+        (definition.handler)(context, json!({"action": "list"})),
+    )
+    .await
+    .expect("list must not wait for a busy slot")
+    .expect("list must succeed");
+    let ToolOutput::Json(value) = output else {
+        panic!("manage_instances must return JSON");
+    };
+    assert_eq!(
+        value["instances"],
+        json!([{"port": port, "configured": true, "connected": true}])
+    );
+    drop(guard);
 }
 
 #[tokio::test]

@@ -53,6 +53,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - `Cli` 的 `Debug` 输出与 `Config` 一致，将 Bearer token 显示为 `<redacted>`，
   避免 `{:?}` 调试输出泄漏凭据。
+- `connect` 的 `port: 0` 现在返回 `ValueError`
+  （`invalid port: 0 (expected a port number 1-65535)`），且在创建连接槽之前
+  拒绝，不再为端口 0 留下幻影实例；超出 `u16` 或类型不符仍回落到配置端口。
+- `manage_instances` 的 `list` 改用非阻塞方式探测连接槽：正被某次调用持有的
+  槽按 `connected: true` 报告，列表不再因忙碌实例而阻塞。
+- Instances 段 instructions 明确 `instance` 选择器适用于除 `manage_instances`
+  外的所有工具（后者用 `port` 寻址），与工具 schema 一致。
 
 ## [0.1.0] - 2026-12-13
 

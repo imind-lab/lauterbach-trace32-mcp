@@ -9,12 +9,13 @@
 //! client → rmcp → dispatch → handler → RCL wire → mock chain. Results are
 //! asserted as exact JSON shapes.
 //!
-//! Sessions are opened through the `connect` tool itself: the server's client
-//! slot is private, so that is the only in-process way to point a session at
-//! the mock's port. The server is built with [`T32Server::new`], which never
-//! connects on construction and (unlike the CLI entry point) never spawns the
-//! background autoconnect loop, so each test's explicit `connect` is the only
-//! session that can exist.
+//! Sessions are opened through the `connect` tool or through the `connect`
+//! action of `manage_instances`; the server's client slots are private, so
+//! those are the only in-process ways to point a session at the mock's port.
+//! The server is built with [`T32Server::new`], which never connects on
+//! construction and (unlike the CLI entry point) never spawns the background
+//! autoconnect loop, so a test's explicit connect is the only session that
+//! can exist.
 
 use std::path::PathBuf;
 use std::sync::Arc;

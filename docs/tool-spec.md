@@ -61,6 +61,9 @@
 - `connect` 的 `port` 在未提供 `instance` 时同时作为实例选择器（会话存入该端口
   的连接槽）；两者同时给出且不一致 → `ValueError`
   `Invalid arguments: connect instance and port must match when both are given`。
+  `port: 0` 在创建连接槽之前即被拒绝：`ValueError`
+  `Invalid arguments: invalid port: 0 (expected a port number 1-65535)`；
+  超出 `u16` 或类型不符仍按 §`connect` 参数表回落到配置端口。
 - `disconnect` 关闭所选实例的会话；省略 `instance` 时作用于默认实例。
 - `get_system_info.instance` 报告本次调用所选实例，见 §`get_system_info`。
 - `manage_instances` 不声明 `instance`；分派忽略该参数（不做校验、不创建连接槽），
@@ -231,7 +234,7 @@ CLI `--execution-policy` / 环境变量 `T32_EXECUTION_POLICY`，**默认
 
 | 类 | 判别标准 | 成员 |
 |---|---|---|
-| `Control` | 改变目标执行或管理连接 | `go` `break_` `step` `step_asm` `step_hll` `step_over` `go_up` `go_return` `reset_cpu` `run_until` `manage_instances` |
+| `Control` | 改变目标执行或管理实例注册表 | `go` `break_` `step` `step_asm` `step_hll` `step_over` `go_up` `go_return` `reset_cpu` `run_until` `manage_instances` |
 | `Write` | 写目标/调试器状态 | `write_memory` `write_memory_typed` `write_register` `write_variable` `set_breakpoint` `delete_breakpoint` `set_breakpoint_at_symbol` `set_practice_macro` `load_per_file` |
 | `Practice` | 执行任意 PRACTICE/代码 | `run_command` `run_practice_script` `stop_practice_script` `evaluate_function` `evaluate_expression` `run_lua_script` `run_skill_script` |
 | `Read` | 其余全部 | `connect` `disconnect` `ping` `get_state` `get_message` 及全部只读工具 |
@@ -333,7 +336,9 @@ Execution policy
 Instances
 - This server knows several TRACE32 instances on the same host, addressed by
   their Remote API port. Pass the optional integer `instance` argument to any
-  tool to target one; omitting it uses the configured default port.
+  tool except `manage_instances` to target one; omitting it uses the configured
+  default port. `manage_instances` addresses an instance with its `port`
+  argument instead.
 - Configured extra ports: 20001, 20002.
 - Non-default instances connect on first use. Use `manage_instances` with
   action "list" for connection state, "connect" or "disconnect" with a port
@@ -854,7 +859,7 @@ op0<<16 | op1<<12 | CRn<<8 | CRm<<4 | op2
 | 参数 | 类型 | 必填 | 默认 | 允许值 / 说明 |
 |---|---|---|---|---|
 | `node` | string | 否 | `"localhost"` | 任意主机名/IP；缺失或类型不符时回落到服务器 CLI 配置的 host |
-| `port` | integer | 否 | `20000` | 任意整数；不在 `u16` 范围或类型不符时回落到服务器 CLI 配置的 port；未提供 `instance` 时同时作为实例选择器 |
+| `port` | integer | 否 | `20000` | 任意整数；`0` → `ValueError`；不在 `u16` 范围或类型不符时回落到服务器 CLI 配置的 port；未提供 `instance` 时同时作为实例选择器 |
 | `protocol` | string | 否 | `"TCP"` | `TCP`、`UDP`（大小写不敏感）；非法值回落到服务器 CLI 配置的 protocol |
 | `timeout` | number | 否 | `60.0` | 任意数值；实际取值收窄到 `[0.1, 3600]` 秒，`NaN` 回落到服务器 CLI 配置的 timeout |
 | `instance` | integer | 否 | 配置的默认端口 | 本次调用选择的实例端口（`1..=65535`），见 §实例选择 |
