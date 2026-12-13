@@ -68,7 +68,12 @@ impl T32Server {
         let hints_path = config.hints.clone();
         let startup_hints = Hints::load(hints_path.as_deref());
         let policy = config.execution_policy;
-        let instructions = instructions(startup_hints.text(), policy, !config.skills.is_empty());
+        let instructions = instructions(
+            startup_hints.text(),
+            policy,
+            !config.skills.is_empty(),
+            &config.instances,
+        );
 
         let registry = Arc::new(Mutex::new(InstanceRegistry::new(&config)));
 

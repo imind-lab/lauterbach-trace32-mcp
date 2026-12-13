@@ -6,8 +6,9 @@
 //! it explains the connection model, target states, address syntax, when to
 //! prefer the composite tools, and how tool errors are reported. A
 //! non-default execution policy appends a short policy section, configured
-//! skill roots append the Skills section, and user-supplied hints are appended
-//! last and verbatim so project-specific guidance is never rewritten.
+//! skill roots append the Skills section, configured extra instance ports
+//! append the Instances section, and user-supplied hints are appended last
+//! and verbatim so project-specific guidance is never rewritten.
 
 use crate::tools::policy::ExecutionPolicy;
 
@@ -76,12 +77,15 @@ Symbols
 /// Build the full server instructions in a fixed order, with one blank line
 /// between sections: the baseline guidance (BASE), the policy section for
 /// non-default policies, the Skills section when at least one skill root is
-/// configured, then non-empty user hints. `unrestricted` appends no policy
-/// section, so the default text stays byte-for-byte stable.
+/// configured, the Instances section when at least one extra instance port is
+/// configured, then non-empty user hints. `unrestricted` with no skills and no
+/// extra instances appends no section, so the default text stays byte-for-byte
+/// stable.
 pub fn instructions(
     hints: Option<&str>,
     policy: ExecutionPolicy,
     skills_configured: bool,
+    instances: &[u16],
 ) -> String {
     let mut text = BASE.to_owned();
     if policy != ExecutionPolicy::Unrestricted {
@@ -92,11 +96,39 @@ pub fn instructions(
         text.push_str("\n\n");
         text.push_str(SKILLS_SECTION);
     }
+    if !instances.is_empty() {
+        text.push_str("\n\n");
+        text.push_str(&instances_section(instances));
+    }
     if let Some(hints) = hints.filter(|hints| !hints.is_empty()) {
         text.push_str("\n\n");
         text.push_str(hints);
     }
     text
+}
+
+/// Render the Instances section for the configured extra ports.
+///
+/// The surrounding text is frozen: `tests/mcp_contract.rs` renders the same
+/// template independently, and `docs/tool-spec.md` records the frozen text.
+/// `instances` is non-empty whenever this is called; the ports keep their
+/// configured order (first seen), joined with `", "`.
+fn instances_section(instances: &[u16]) -> String {
+    let ports = instances
+        .iter()
+        .map(u16::to_string)
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "Instances
+- This server knows several TRACE32 instances on the same host, addressed by
+  their Remote API port. Pass the optional integer `instance` argument to any
+  tool to target one; omitting it uses the configured default port.
+- Configured extra ports: {ports}.
+- Non-default instances connect on first use. Use `manage_instances` with
+  action \"list\" for connection state, \"connect\" or \"disconnect\" with a port
+  to manage a session explicitly."
+    )
 }
 
 /// How to discover and run skill scripts, appended when `--skills` configured

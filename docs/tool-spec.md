@@ -1,8 +1,8 @@
 # TRACE32 MCP 服务器工具行为规范
 
-本文件定义 60 个 MCP 工具的外部行为契约：入参、成功结果 JSON 形状、错误语义、副作用、依赖条件与复合工具的降级规则。工具名、参数名、参数类型、默认值与枚举值以 `docs/baseline/contract.json` 为冻结基线；结果形状、固定文本与错误类别以本文件为准。
+本文件定义 61 个 MCP 工具的外部行为契约：入参、成功结果 JSON 形状、错误语义、副作用、依赖条件与复合工具的降级规则。工具名、参数名、参数类型、默认值与枚举值以 `docs/baseline/contract.json` 为冻结基线；结果形状、固定文本与错误类别以本文件为准。
 
-不在本文件范围内：MCP resources（`trace32://docs/<filename>`、`trace32://hints`）、server instructions、CLI/环境变量、线协议字节格式。这些由独立文档或实现规范覆盖。
+不在本文件范围内：MCP resources（`trace32://docs/<filename>`、`trace32://hints`）、server instructions 的基础文本（§执行策略 的 policy 段与 §server instructions 的 Instances 段除外）、CLI/环境变量、线协议字节格式。这些由独立文档或实现规范覆盖。
 
 文中“T32”指 Lauterbach TRACE32 调试器；“RCL”指 TRACE32 Remote API（`RCL=NETASSIST`）。
 
@@ -43,9 +43,28 @@
 
 #### 连接前置条件
 
-- 除 `connect`、`disconnect` 外，所有工具都要求服务器持有活动连接；未连接时统一返回 `RuntimeError`（`isError=true`）。
-- `connect` 可在任意时刻调用；`disconnect` 未连接时也成功。
+- 除 `connect`、`disconnect`、`manage_instances` 外，所有工具都要求服务器持有活动连接；未连接时统一返回 `RuntimeError`（`isError=true`）。
+- `connect` 可在任意时刻调用；`disconnect` 未连接时也成功；`manage_instances` 自行管理连接槽，`list` 在无会话时也成功。
 - 文档工具（`list_trace32_docs`、`search_trace32_docs`）与 PER 文件工具虽只做本地文件操作，同样要求活动连接。
+
+#### 实例选择（`instance`）
+
+- 除 `manage_instances` 外，所有工具的 input schema 都声明可选的整数 `instance`：目标实例的 TRACE32 Remote API 端口（`1..=65535`）。未提供时使用启动配置的默认端口（`Config.port`，默认 `20000`）。它是每次调用的选择器，不是服务器全局状态。
+- 非法值 → `ValueError`，在发送任何 RCL 请求前返回；消息为
+  `Invalid arguments: invalid instance: <值> (expected a port number 1-65535)`。
+  非法值包括 `0`、负值、大于 `65535`、非整数数字（如 `1.5`）、字符串
+  （如 `"20001"`）、bool 与显式 `null`。省略该键才使用默认端口。
+- 非默认实例在首次调用时惰性连接；连接失败返回与 `connect` 同款结构化错误。
+  默认实例仍由启动后台任务自动连接，未连接时**不**触发惰性连接，返回
+  `RuntimeError`（行为与单实例版本一致）。`connect`/`disconnect`/
+  `manage_instances` 自行管理连接，不经过惰性连接路径。
+- `connect` 的 `port` 在未提供 `instance` 时同时作为实例选择器（会话存入该端口
+  的连接槽）；两者同时给出且不一致 → `ValueError`
+  `Invalid arguments: connect instance and port must match when both are given`。
+- `disconnect` 关闭所选实例的会话；省略 `instance` 时作用于默认实例。
+- `get_system_info.instance` 报告本次调用所选实例，见 §`get_system_info`。
+- `manage_instances` 不声明 `instance`；它用 `port` 指定被管理实例（见
+  §`manage_instances`）。
 
 #### 成功/失败判定的特殊工具
 
@@ -204,7 +223,7 @@ CLI `--execution-policy` / 环境变量 `T32_EXECUTION_POLICY`，**默认
 
 | 策略 | 允许的工具 | 用途 |
 |---|---|---|
-| `unrestricted`（默认） | 全部 60 个工具 | 与未配置策略时完全一致 |
+| `unrestricted`（默认） | 全部 61 个工具 | 与未配置策略时完全一致 |
 | `readonly` | 仅"读"类工具（见下） | 只读调查会话：禁止写目标/改执行/跑 PRACTICE |
 | `strict` | 仅被动白名单（见下） | 最高防护：只给状态与静态信息，不给目标内容读 |
 
@@ -212,7 +231,7 @@ CLI `--execution-policy` / 环境变量 `T32_EXECUTION_POLICY`，**默认
 
 | 类 | 判别标准 | 成员 |
 |---|---|---|
-| `Control` | 改变目标执行 | `go` `break_` `step` `step_asm` `step_hll` `step_over` `go_up` `go_return` `reset_cpu` `run_until` |
+| `Control` | 改变目标执行 | `go` `break_` `step` `step_asm` `step_hll` `step_over` `go_up` `go_return` `reset_cpu` `run_until` `manage_instances` |
 | `Write` | 写目标/调试器状态 | `write_memory` `write_memory_typed` `write_register` `write_variable` `set_breakpoint` `delete_breakpoint` `set_breakpoint_at_symbol` `set_practice_macro` `load_per_file` |
 | `Practice` | 执行任意 PRACTICE/代码 | `run_command` `run_practice_script` `stop_practice_script` `evaluate_function` `evaluate_expression` `run_lua_script` `run_skill_script` |
 | `Read` | 其余全部 | `connect` `disconnect` `ping` `get_state` `get_message` 及全部只读工具 |
@@ -231,11 +250,12 @@ CLI `--execution-policy` / 环境变量 `T32_EXECUTION_POLICY`，**默认
 - 直接调用不允许的工具 → 服务端返回结构化错误信封，`error` 类别
   `PolicyError`（`isError`），message 与 suggestion 见 §稳定文本；策略在
   运行期不可变更，须重启服务；
-- schema 契约（`docs/baseline/contract.json`）冻结**全量** 60 工具，与
+- schema 契约（`docs/baseline/contract.json`）冻结**全量** 61 工具，与
   策略无关（策略是运行时过滤，不改变声明面）；
 - server instructions 按固定顺序拼接：BASE → policy 段（仅非默认策略）→
-  Skills 段（配置了 skill 根时）→ hints，段间一个空行；默认 `unrestricted`
-  不追加 policy 段，基线文本逐字节稳定（冻结文本见下）；
+  Skills 段（配置了 skill 根时）→ Instances 段（配置了额外实例端口时）→
+  hints，段间一个空行；默认 `unrestricted` 且无 skills/额外实例时不追加
+  任何段，基线文本逐字节稳定（冻结文本见下）；
 - 策略只影响工具可用性，不影响资源（`trace32://docs` / `trace32://hints`）；
 - `strict` 与 skills 机制（P2-8）合并使用：`strict` 策略下
   `run_skill_script` 只运行头部声明 `"strict": true` 的 skill 脚本，
@@ -246,7 +266,7 @@ CLI `--execution-policy` / 环境变量 `T32_EXECUTION_POLICY`，**默认
 
 #### 工具注解（ToolAnnotations）
 
-`tools/list` 为全部 60 个工具声明 MCP `ToolAnnotations`（提示性元数据，不改变
+`tools/list` 为全部 61 个工具声明 MCP `ToolAnnotations`（提示性元数据，不改变
 行为），由 `src/tools/policy.rs::class_of` 的执行策略分类派生。四个提示位恒定
 全部输出，`title` 不设置：
 
@@ -257,8 +277,9 @@ CLI `--execution-policy` / 环境变量 `T32_EXECUTION_POLICY`，**默认
 
 `readOnlyHint` 描述对调试目标的读写；`connect`/`disconnect` 只管理会话，按
 `Read` 类注解。`destructiveHint` 对非只读类保守取 `true`，`idempotentHint`
-仅对只读类取 `true`；`openWorldHint` 恒为 `false`（工具只与单一 TRACE32 实例
-交互）。策略过滤只影响 `tools/list` 的成员集合，不改变注解。
+仅对只读类取 `true`；`openWorldHint` 恒为 `false`（工具只与配置的 TRACE32
+实例集合交互：同一主机、按 Remote API 端口选择）。策略过滤只影响 `tools/list`
+的成员集合，不改变注解。
 
 ### server instructions 的策略段（冻结）
 
@@ -300,6 +321,25 @@ Execution policy
   T32_EXECUTION_POLICY).
 ```
 
+### server instructions 的 Instances 段（冻结）
+
+配置了额外实例端口（`--instance` / `T32_INSTANCES`，即 `Config.instances` 非空）时，
+在 policy/Skills 段之后、hints 之前追加本段；未配置额外端口时不追加，默认文本
+逐字节不变（`tests/mcp_contract.rs` 以独立副本冻结）。`<comma-separated list>`
+由 `Config.instances` 按配置顺序以 `", "` 连接渲染，默认端口不重复列出。以下示例
+对应额外端口 `20001, 20002`：
+
+```text
+Instances
+- This server knows several TRACE32 instances on the same host, addressed by
+  their Remote API port. Pass the optional integer `instance` argument to any
+  tool to target one; omitting it uses the configured default port.
+- Configured extra ports: 20001, 20002.
+- Non-default instances connect on first use. Use `manage_instances` with
+  action "list" for connection state, "connect" or "disconnect" with a port
+  to manage a session explicitly.
+```
+
 ## 结果字段总表
 
 | 字段 | 类型 | 出现位置与含义 |
@@ -311,12 +351,15 @@ Execution policy
 | `big_endian` | bool/null | `get_system_info`：`SYSTEM.BIGENDIAN()` 原始结果 |
 | `breakpoint` | string | 断点 Display 文本（格式见 §稳定文本） |
 | `client_note` | string | `query_symbol_by_address`：name 为空时的说明 |
+| `configured` | bool | `manage_instances`：该端口是否为启动时配置的实例端口 |
+| `connected` | bool | `manage_instances`：该实例当前是否有活动会话（`connect`/`disconnect` 的结果亦为此字段） |
 | `context` | object/null | `snapshot`：`get_context` 结果 |
 | `core` | integer/null | `get_system_info`：`CORE()` 的 PowerView 核焦点（非数字/负值为 `null`） |
 | `count` | integer | `disassemble`：实际返回的 4 字节指令块数；`list_functions`/`list_global_variables`：`sYmbol.COUNT` 结果 |
 | `cpu` | string/null | `get_system_info`：`CPU()` 结果文本；`disassemble`：`CPU()` 的 JSON 文本表示 |
 | `cpu_family` | string/null | `get_system_info`：`CPUFAMILY()` 原始结果 |
 | `data_written` | string | `write_memory`：入参十六进制串原样 |
+| `default_port` | integer | `manage_instances`：启动配置的默认 Remote API 端口 |
 | `depth` | integer | `backtrace`：返回帧数 |
 | `docs` | array | `list_trace32_docs`：文档对象数组 |
 | `dump` | string | `dump_memory_formatted`：hexdump 文本 |
@@ -332,6 +375,7 @@ Execution policy
 | `hex` | string/null | 原始字节小写 hex 或 `0x…` 数值 hex |
 | `impl` | string | 断点实现枚举：`AUTO`/`SOFT`/`ONCHIP`/`HARD`/`MARK` |
 | `instance` | object | `get_system_info`：所选实例 `{name, host, port, protocol}`；`port` 为本次调用选中的 Remote API 端口，`name` 为 `default`（配置端口）或 `instance-<port>` |
+| `instances` | array | `manage_instances`：实例对象数组 `{port, configured, connected}`，按 `port` 升序 |
 | `instructions` | array | `disassemble`：`{address,hex,text?}` 数组；`text` 仅当 cpu 判定为 AArch64 且解码成功时出现 |
 | `items` | array | `list_functions`/`list_global_variables`：恒为 `[]` |
 | `length` | integer | 实际字节数/字符字节数 |
@@ -803,16 +847,19 @@ op0<<16 | op1<<12 | CRn<<8 | CRm<<4 | op2
 
 ### `connect`
 
-**用途**：建立到 TRACE32 Remote API 的连接，并在成功时以新连接替换已有连接。
+**用途**：建立到所选 TRACE32 实例的 Remote API 连接，并在成功时以新连接替换该实例的已有连接。
 
 **参数**
 
 | 参数 | 类型 | 必填 | 默认 | 允许值 / 说明 |
 |---|---|---|---|---|
 | `node` | string | 否 | `"localhost"` | 任意主机名/IP；缺失或类型不符时回落到服务器 CLI 配置的 host |
-| `port` | integer | 否 | `20000` | 任意整数；不在 `u16` 范围或类型不符时回落到服务器 CLI 配置的 port |
+| `port` | integer | 否 | `20000` | 任意整数；不在 `u16` 范围或类型不符时回落到服务器 CLI 配置的 port；未提供 `instance` 时同时作为实例选择器 |
 | `protocol` | string | 否 | `"TCP"` | `TCP`、`UDP`（大小写不敏感）；非法值回落到服务器 CLI 配置的 protocol |
 | `timeout` | number | 否 | `60.0` | 任意数值；实际取值收窄到 `[0.1, 3600]` 秒，`NaN` 回落到服务器 CLI 配置的 timeout |
+| `instance` | integer | 否 | 配置的默认端口 | 本次调用选择的实例端口（`1..=65535`），见 §实例选择 |
+
+`port` 在未提供 `instance` 时选择会话所属实例：与默认端口不同则存入该端口的连接槽。`instance` 与 `port` 同时给出且不一致 → `ValueError`（消息见 §实例选择）；一致时正常连接。
 
 **成功结果**
 
@@ -825,9 +872,10 @@ op0<<16 | op1<<12 | CRn<<8 | CRm<<4 | op2
 - 连接/传输失败 → `ApiConnectionError`
 - 连接超时 → `TimeoutError`
 - RCL 握手返回非零状态 → `ApiError`（状态 2/3/113/255 按映射表为 `FunctionError`）
-- 参数不会产生错误：非法/缺失值一律回落默认。
+- `instance` 非法或与 `port` 冲突 → `ValueError`（见 §实例选择）
+- `node`/`port`/`protocol`/`timeout` 自身不会产生错误：非法/缺失值一律回落默认。
 
-**副作用**：打开 TCP 或 UDP 连接；成功后关闭并替换旧连接。失败时保留原连接不变。
+**副作用**：打开 TCP 或 UDP 连接；成功后关闭并替换所选实例的旧连接。失败时保留该实例原连接不变。
 
 **依赖**：TRACE32 已启动并启用 `RCL=NETASSIST`，端口可达。
 
@@ -835,11 +883,11 @@ op0<<16 | op1<<12 | CRn<<8 | CRm<<4 | op2
 
 ### `disconnect`
 
-**用途**：关闭当前 TRACE32 连接并释放资源；无连接时也安全返回。
+**用途**：关闭所选实例的 TRACE32 连接并释放资源；无连接时也安全返回。
 
 **参数**
 
-无参数。
+无工具专属参数；接受通用 `instance` 选择器（见 §实例选择），省略时作用于默认实例。
 
 **成功结果**
 
@@ -850,11 +898,68 @@ op0<<16 | op1<<12 | CRn<<8 | CRm<<4 | op2
 
 **错误**
 
-无工具级错误（传输层异常不属于本工具返回值）。
+- `instance` 非法 → `ValueError`（见 §实例选择）。
+- 其余无工具级错误（传输层异常不属于本工具返回值）。
 
-**副作用**：丢弃并关闭共享连接。
+**副作用**：丢弃并关闭所选实例的连接槽。
 
 **依赖**：无。
+
+**降级**：无。
+
+### `manage_instances`
+
+**用途**：按 Remote API 端口列出、连接或断开 TRACE32 实例（多实例/AMP 设置）。
+
+**参数**
+
+| 参数 | 类型 | 必填 | 默认 | 允许值 / 说明 |
+|---|---|---|---|---|
+| `action` | string | 是 | — | `list`、`connect`、`disconnect` |
+| `port` | integer | 否 | 配置的默认端口 | `1..=65535`；仅 `connect`/`disconnect` 使用，`list` 忽略该参数 |
+
+`port` 仅对 `connect`/`disconnect` 有意义；`list` 完全忽略它（即使给出非法值也不报错）。
+
+**成功结果**
+
+`list`：
+
+```json
+{"default_port":20000,"instances":[{"port":20000,"configured":true,"connected":true},{"port":20001,"configured":true,"connected":false}]}
+```
+
+- `default_port`（integer）：启动配置的默认端口。
+- `instances`（array）：已知实例按 `port` 升序（默认端口 + `--instance` 端口 + 任意调用创建过槽的端口）。
+  - `port`（integer）：Remote API 端口。
+  - `configured`（boolean）：是否为启动时配置的端口（默认端口或 `--instance`）。
+  - `connected`（boolean）：该实例当前是否有活动会话；`list` 不建立连接。
+
+`connect`：
+
+```json
+{"port":20001,"connected":true}
+```
+
+已有会话时复用，不重复连接。
+
+`disconnect`：
+
+```json
+{"port":20001,"connected":false}
+```
+
+无会话时也成功。
+
+**错误**
+
+- `action` 缺失/不是字符串 → `ValueError`（`Invalid arguments: tool 'manage_instances' requires a string argument 'action'`）
+- `action` 不在枚举内 → `ValueError`：`Invalid arguments: unknown action '<值>' (expected one of: list, connect, disconnect)`
+- `connect`/`disconnect` 的 `port` 显式给出但不是 `1..=65535` 整数 → `ValueError`：`Invalid arguments: invalid port: <值> (expected a port number 1-65535)`
+- `connect` 连接失败 → 与 `connect` 相同的连接错误（`ApiConnectionError`/`TimeoutError`/`ApiError` 等）
+
+**副作用**：`connect` 建立会话；`disconnect` 关闭会话；`list` 无副作用。
+
+**依赖**：无活动连接要求（该工具管理连接本身）。
 
 **降级**：无。
 
@@ -2127,8 +2232,16 @@ PowerView 核焦点、目标状态与状态行，以及可选的寄存器快照�
 
 **成功结果**
 
+默认实例（省略 `instance`，或 `instance` 等于配置端口）：
+
 ```json
 {"big_endian":false,"cpu":"Cortex-A53","cpu_family":"ARM","instance":{"name":"default","host":"localhost","port":20000,"protocol":"TCP"},"core":0,"state":2,"state_name":"stopped","state_line":"stopped at main"}
+```
+
+非默认实例（例如调用参数 `"instance": 20001`，该端口由 `--instance` 配置或由调用动态创建）：
+
+```json
+{"big_endian":false,"cpu":"Cortex-A53","cpu_family":"ARM","instance":{"name":"instance-20001","host":"localhost","port":20001,"protocol":"TCP"},"core":0,"state":2,"state_name":"stopped","state_line":"stopped at main"}
 ```
 
 `include_registers=true` 时额外出现：
@@ -2141,7 +2254,8 @@ PowerView 核焦点、目标状态与状态行，以及可选的寄存器快照�
   `CPUFAMILY()` 的原始结果。
 - `instance`：本次调用所选实例的连接目标（`port` 为选中的 Remote API
   端口，`host`/`protocol` 来自 `Config`）；`name` 在选中配置端口时为
-  `"default"`，其他端口为 `"instance-<port>"`。
+  `"default"`，其他端口为 `"instance-<port>"`。两个示例仅因调用是否传
+  `"instance": 20001` 而不同。
 - `core`：`CORE()` 的 PowerView 核焦点；非数字/负值 → `null`。
 - `state`/`state_name`：`T32_GetState` 的状态码与状态名（同 `get_state`）。
 - `state_line`：`STATE.TARGET()` 的 PRACTICE 求值结果（原样）。

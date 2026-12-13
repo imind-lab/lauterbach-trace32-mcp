@@ -193,13 +193,14 @@ fn instructions_append_configured_hints_verbatim() {
     use lauterbach_trace32_mcp::mcp::instructions;
     use lauterbach_trace32_mcp::tools::policy::ExecutionPolicy;
 
-    let base = instructions(None, ExecutionPolicy::Unrestricted, false);
+    let base = instructions(None, ExecutionPolicy::Unrestricted, false, &[]);
     assert!(!base.is_empty());
 
     let with_hints = instructions(
         Some("Project hint: break at main."),
         ExecutionPolicy::Unrestricted,
         false,
+        &[],
     );
     assert_eq!(
         with_hints,
@@ -208,9 +209,160 @@ fn instructions_append_configured_hints_verbatim() {
 
     // Empty hints are ignored rather than producing a dangling separator.
     assert_eq!(
-        instructions(Some(""), ExecutionPolicy::Unrestricted, false),
+        instructions(Some(""), ExecutionPolicy::Unrestricted, false, &[]),
         base
     );
+}
+
+/// The default instructions text as frozen before the Instances section was
+/// added. Tests copy the text independently instead of reusing the private
+/// implementation constant, so any byte drift in the default surface fails.
+const BASE_FIXTURE: &str = r#"This server controls a Lauterbach TRACE32 debugger through its Remote API (RCL).
+
+Connection
+- Every debugger tool needs an active connection. After startup the server
+  attempts the initial connection automatically in the background, retrying
+  every 5 seconds until the first session is established, so the first
+  attempts may still be pending when a client starts. If a tool reports
+  RuntimeError (not connected) before that attempt completes, wait a few
+  seconds or call `connect` with explicit `node`/port/protocol/timeout
+  arguments.
+- `connect` may be called at any time and replaces an existing session.
+  `disconnect` also succeeds when no session is open, so it is safe in cleanup.
+- `list_trace32_docs` and `search_trace32_docs` only read local files but still
+  require a connection, matching the rest of the tool surface.
+
+Target state
+- `get_state` returns a numeric code and its name: 0 = down, 1 = bootstall
+  (x86 only), 2 = stopped, 3 = running, following the official
+  `T32_GetState` semantics. Any other value is returned as `state_<n>`.
+- Read or write memory and registers only while the target is stopped (state
+  2). If the state is running, call `break_` before inspecting the target;
+  stepping may change the state, so re-check with `get_state`.
+- `run_until` treats a timeout as a successful `reached=false` result, not an
+  error.
+
+Addresses and values
+- Address arguments accept an access class: `D:` selects data space (for
+  example `D:0x20000000`) and `P:` selects program space (for example
+  `P:0x8000`). A bare numeric literal (for example `0x20000000` or `4096`)
+  is also accepted and treated as a data-space address; symbol names are
+  accepted where a tool documents them.
+- `evaluate_expression` and `evaluate_function` evaluate PRACTICE syntax;
+  `run_command` executes an arbitrary PRACTICE command.
+- The target state is not implied by a previous call: check it with
+  `get_state` when the outcome depends on whether the core is running.
+
+Prefer composite tools
+- Use the composite tools before chaining primitive calls: `get_context`,
+  `snapshot`, `backtrace`, `get_source_location`, `evaluate_expression`,
+  `get_system_info`, `disassemble`, `dump_memory_formatted`, `read_string`,
+  `list_functions`, and `list_global_variables` collect related data in one
+  round trip.
+- Composite tools degrade gracefully: when a sub-query fails, the affected
+  field becomes null or an empty collection instead of failing the whole call.
+  Use `snapshot` for a broad first look and `get_context` around the current PC.
+
+Errors
+- A failed tool call sets `isError` and returns one text block containing
+  compact JSON: {"error": "<category>", "message": "<details>",
+  "suggestion": "<next step>"}. The `suggestion` field is omitted when no
+  advice applies.
+- Read the suggestion before retrying: it names the usual fix (halt the target,
+  load symbols, check the address access class, reconnect, ...). Category names
+  such as RuntimeError, ValueError, and MemoryReadAccessError are stable.
+
+Symbols
+- Debug symbols may be loaded with `Data.LOAD.ELF <file> /Nocode` when only
+  symbols are wanted; `/Nocode` avoids writing the ELF code to target memory.
+  Leave it out when the code itself should be loaded as well."#;
+
+/// The Instances section frozen by the task brief, with a `{PORTS}` slot for
+/// the configured extra-port list. Tests render it independently of the
+/// implementation.
+const INSTANCES_TEMPLATE: &str = "Instances
+- This server knows several TRACE32 instances on the same host, addressed by
+  their Remote API port. Pass the optional integer `instance` argument to any
+  tool to target one; omitting it uses the configured default port.
+- Configured extra ports: {PORTS}.
+- Non-default instances connect on first use. Use `manage_instances` with
+  action \"list\" for connection state, \"connect\" or \"disconnect\" with a port
+  to manage a session explicitly.";
+
+/// Render the frozen Instances section for a comma-separated port list.
+fn instances_section(ports: &str) -> String {
+    INSTANCES_TEMPLATE.replace("{PORTS}", ports)
+}
+
+#[test]
+fn default_instructions_without_instances_are_byte_identical() {
+    use lauterbach_trace32_mcp::mcp::instructions;
+    use lauterbach_trace32_mcp::tools::policy::ExecutionPolicy;
+
+    let base = instructions(None, ExecutionPolicy::Unrestricted, false, &[]);
+    assert_eq!(base, BASE_FIXTURE);
+    assert!(!base.contains("Instances"));
+}
+
+#[test]
+fn instructions_append_the_instances_section_only_when_configured() {
+    use lauterbach_trace32_mcp::mcp::instructions;
+    use lauterbach_trace32_mcp::tools::policy::ExecutionPolicy;
+
+    let base = instructions(None, ExecutionPolicy::Unrestricted, false, &[]);
+
+    let one = instructions(None, ExecutionPolicy::Unrestricted, false, &[20001]);
+    assert_eq!(one, format!("{base}\n\n{}", instances_section("20001")));
+
+    let several = instructions(None, ExecutionPolicy::Unrestricted, false, &[20001, 20002]);
+    assert_eq!(
+        several,
+        format!("{base}\n\n{}", instances_section("20001, 20002"))
+    );
+    assert!(several.ends_with(&instances_section("20001, 20002")));
+}
+
+#[tokio::test]
+async fn initialize_includes_the_instances_section_when_configured() {
+    let dir = TempDir::new("instructions-instances");
+    let mut config = test_config(dir.path().to_path_buf(), None);
+    config.instances = vec![20001, 20002];
+    let client = connect(config).await;
+
+    let info = client.peer_info().expect("server peer info");
+    let instructions = info.instructions.as_deref().expect("instructions");
+    assert!(
+        instructions.contains(&instances_section("20001, 20002")),
+        "the server must render the configured extra ports: {instructions}"
+    );
+
+    client.cancel().await.expect("cancel client");
+}
+
+#[test]
+fn instructions_order_is_base_policy_skills_instances_then_hints() {
+    use lauterbach_trace32_mcp::mcp::instructions;
+    use lauterbach_trace32_mcp::tools::policy::ExecutionPolicy;
+
+    let base = instructions(None, ExecutionPolicy::Unrestricted, false, &[]);
+    let text = instructions(
+        Some("hint text"),
+        ExecutionPolicy::Strict,
+        true,
+        &[20001, 20002],
+    );
+    assert!(text.starts_with(&base));
+
+    let policy_at = text.find("Execution policy").expect("policy section");
+    let skills_at = text.find(SKILLS_SECTION).expect("skills section");
+    let instances_at = text
+        .find(&instances_section("20001, 20002"))
+        .expect("instances section");
+    let hint_at = text.find("hint text").expect("hint text");
+    assert!(policy_at < skills_at, "policy must precede Skills");
+    assert!(skills_at < instances_at, "Skills must precede Instances");
+    assert!(instances_at < hint_at, "Instances must precede hints");
+    assert!(text.ends_with("\n\nhint text"));
 }
 
 /// The Skills section frozen by the task brief.
@@ -258,10 +410,10 @@ fn instructions_append_the_skills_section_only_when_configured() {
     use lauterbach_trace32_mcp::mcp::instructions;
     use lauterbach_trace32_mcp::tools::policy::ExecutionPolicy;
 
-    let base = instructions(None, ExecutionPolicy::Unrestricted, false);
+    let base = instructions(None, ExecutionPolicy::Unrestricted, false, &[]);
     assert!(!base.contains("Skills"));
 
-    let with_skills = instructions(None, ExecutionPolicy::Unrestricted, true);
+    let with_skills = instructions(None, ExecutionPolicy::Unrestricted, true, &[]);
     assert_eq!(with_skills, format!("{base}\n\n{SKILLS_SECTION}"));
     assert!(with_skills.ends_with(SKILLS_SECTION));
 }
@@ -271,8 +423,8 @@ fn instructions_order_is_base_policy_skills_then_hints() {
     use lauterbach_trace32_mcp::mcp::instructions;
     use lauterbach_trace32_mcp::tools::policy::ExecutionPolicy;
 
-    let base = instructions(None, ExecutionPolicy::Unrestricted, false);
-    let text = instructions(Some("hint text"), ExecutionPolicy::Strict, true);
+    let base = instructions(None, ExecutionPolicy::Unrestricted, false, &[]);
+    let text = instructions(Some("hint text"), ExecutionPolicy::Strict, true, &[]);
     assert!(text.starts_with(&base));
 
     let policy_at = text.find("Execution policy").expect("policy section");
@@ -289,11 +441,11 @@ fn instructions_name_a_non_default_execution_policy() {
     use lauterbach_trace32_mcp::tools::policy::ExecutionPolicy;
 
     // The default policy keeps the baseline text byte-for-byte stable.
-    let base = instructions(None, ExecutionPolicy::Unrestricted, false);
+    let base = instructions(None, ExecutionPolicy::Unrestricted, false, &[]);
     assert!(!base.contains("Execution policy"));
 
     for policy in [ExecutionPolicy::Readonly, ExecutionPolicy::Strict] {
-        let text = instructions(None, policy, false);
+        let text = instructions(None, policy, false, &[]);
         assert!(
             text.contains(&format!(
                 "runs with the '{}' execution policy",
@@ -309,7 +461,7 @@ fn instructions_name_a_non_default_execution_policy() {
     }
 
     // Hints still come last, verbatim.
-    let with_hints = instructions(Some("hint text"), ExecutionPolicy::Strict, false);
+    let with_hints = instructions(Some("hint text"), ExecutionPolicy::Strict, false, &[]);
     assert!(with_hints.ends_with("\n\nhint text"));
 }
 
@@ -318,9 +470,9 @@ fn readonly_instructions_append_the_frozen_policy_section() {
     use lauterbach_trace32_mcp::mcp::instructions;
     use lauterbach_trace32_mcp::tools::policy::ExecutionPolicy;
 
-    let base = instructions(None, ExecutionPolicy::Unrestricted, false);
+    let base = instructions(None, ExecutionPolicy::Unrestricted, false, &[]);
     assert_eq!(
-        instructions(None, ExecutionPolicy::Readonly, false),
+        instructions(None, ExecutionPolicy::Readonly, false, &[]),
         format!("{base}\n\n{READONLY_POLICY}")
     );
 }
@@ -330,9 +482,9 @@ fn strict_instructions_append_the_frozen_policy_section() {
     use lauterbach_trace32_mcp::mcp::instructions;
     use lauterbach_trace32_mcp::tools::policy::ExecutionPolicy;
 
-    let base = instructions(None, ExecutionPolicy::Unrestricted, false);
+    let base = instructions(None, ExecutionPolicy::Unrestricted, false, &[]);
     assert_eq!(
-        instructions(None, ExecutionPolicy::Strict, false),
+        instructions(None, ExecutionPolicy::Strict, false, &[]),
         format!("{base}\n\n{STRICT_POLICY}")
     );
 }
@@ -342,17 +494,17 @@ fn policy_sections_precede_skills_and_hints() {
     use lauterbach_trace32_mcp::mcp::instructions;
     use lauterbach_trace32_mcp::tools::policy::ExecutionPolicy;
 
-    let base = instructions(None, ExecutionPolicy::Unrestricted, false);
+    let base = instructions(None, ExecutionPolicy::Unrestricted, false, &[]);
     assert_eq!(
-        instructions(None, ExecutionPolicy::Strict, true),
+        instructions(None, ExecutionPolicy::Strict, true, &[]),
         format!("{base}\n\n{STRICT_POLICY}\n\n{SKILLS_SECTION}")
     );
     assert!(
-        instructions(Some("hint"), ExecutionPolicy::Readonly, false)
+        instructions(Some("hint"), ExecutionPolicy::Readonly, false, &[])
             .ends_with(&format!("\n\n{READONLY_POLICY}\n\nhint"))
     );
     assert!(
-        instructions(None, ExecutionPolicy::Unrestricted, false)
+        instructions(None, ExecutionPolicy::Unrestricted, false, &[])
             .find("Execution policy")
             .is_none()
     );

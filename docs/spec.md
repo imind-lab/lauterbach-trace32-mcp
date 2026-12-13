@@ -10,7 +10,7 @@
 
 ## 1. 目的与权威链
 
-用 Rust 实现 Lauterbach TRACE32 调试器的 MCP 服务器，对外提供 60 个工具与
+用 Rust 实现 Lauterbach TRACE32 调试器的 MCP 服务器，对外提供 61 个工具与
 MCP Resources（`trace32://docs`、`trace32://skills[/<name>]`、`trace32://hints`）。行为依据按优先级：
 
 1. `docs/tool-spec.md` —— 工具入参、成功结果 JSON、错误语义、固定文本、降级规则；
@@ -26,7 +26,7 @@ MCP Resources（`trace32://docs`、`trace32://skills[/<name>]`、`trace32://hint
 
 ## 2. 范围
 
-- **60 个 MCP 工具**，声明在 `src/schema/`，实现在 `src/tools/`；
+- **61 个 MCP 工具**，声明在 `src/schema/`，实现在 `src/tools/`；
 - **MCP Resources**：`trace32://docs/<filename>`、`trace32://skills`、
   `trace32://skills/<name>`、`trace32://hints`（`src/mcp/resources.rs`，
   技能发现与路径校验在 `src/skills.rs`）；
@@ -53,8 +53,8 @@ MCP Resources（`trace32://docs`、`trace32://skills[/<name>]`、`trace32://hint
 | `src/model/` | 与目标状态无关的模型与对象编解码 | `Address`, `Register`, `Breakpoint`, `Symbol`, `decode_eval_result`, SPR 表 |
 | `src/error/` | 错误层级、类别名、状态码映射、建议生成 | `Error`, `ApiFamily`, `ToolErrorPayload` |
 | `src/util/` | 纯函数与本地文件辅助 | `hex_dump`/`parse_int`, `encode_typed`/`decode_typed`, `PdfCache`, `expand_tilde` |
-| `src/schema/` | 60 个工具的 JSON Schema 声明（按类别分文件） | `schema::all()` |
-| `src/tools/` | 工具 handler、参数取值、分派注册表（按类别分文件） | `ToolContext`, `ToolOutput`, `ToolDef`, `registry()` |
+| `src/schema/` | 61 个工具的 JSON Schema 声明（按类别分文件；`instance` 选择器由 `schema::tool()` 统一注入） | `schema::all()` |
+| `src/tools/` | 工具 handler、参数取值、分派注册表（按类别分文件）与实例注册表 | `ToolContext`, `ToolOutput`, `ToolDef`, `registry()`, `InstanceRegistry`, `ClientSlot` |
 | `src/mcp/` | `ServerHandler`、资源（docs/skills/hints）、server instructions、Streamable HTTP 传输 | `T32Server`, `serve`, `http::serve_http`, `resources::read`, `instructions` |
 
 依赖方向自下而上：`wire → model/rcl → error/util → schema/tools → mcp → main`。
@@ -63,15 +63,21 @@ MCP Resources（`trace32://docs`、`trace32://skills[/<name>]`、`trace32://hint
 
 ## 4. 运行架构契约
 
-1. **单连接串行**：所有工具调用共享一个
-   `Arc<Mutex<Option<RclClient>>>`；处理器自行加锁，服务器不在等待 handler
-   期间持有锁。一次调用持锁期间串行使用协议流，不并发读写。
+1. **每实例单连接串行**：`InstanceRegistry` 为每个 Remote API 端口维护一个
+   `Arc<Mutex<Option<RclClient>>>` 连接槽；工具分派按可选的 `instance` 参数
+   （省略时为配置的默认端口）选择槽并构造 `ToolContext`。处理器自行加锁，
+   服务器不在等待 handler 期间持有锁。registry 锁只用于取/建槽与读取配置，
+   绝不跨槽锁或 RCL 交换持有。一次调用持槽锁期间串行使用该实例的协议流，
+   不同实例可并行。非默认实例在首次调用时惰性连接（槽锁跨连接等待以合并
+   并发首次调用）；默认实例仍由启动后台任务连接，未连接时返回
+   `RuntimeError`，不惰性连接。
 2. **启动不阻塞**：`main` 构建服务器后立即 `serve`；`spawn_autoconnect` 在后台
-   每 5 秒重试首次连接，成功后仅在连接槽仍为空时安装；失败不退出进程。
-   `connect` 工具可显式连接并替换旧会话（新连接成功后才替换）。
-3. **无连接行为**：除 `connect`/`disconnect` 外，任何工具在未连接时返回
-   `RuntimeError` 结构化错误，不 panic；`disconnect` 无连接时也成功，返回
-   `No active connection.`。
+   每 5 秒重试**默认实例**的首次连接，成功后仅在该实例连接槽仍为空时安装；失败
+   不退出进程。`connect` 工具可显式连接并替换所选实例的旧会话（新连接成功后
+   才替换）。
+3. **无连接行为**：除 `connect`/`disconnect`/`manage_instances` 外，任何工具在
+   所选实例未连接时返回 `RuntimeError` 结构化错误，不 panic；`disconnect` 无
+   连接时也成功，返回 `No active connection.`；`manage_instances` 自行管理槽。
 4. **错误契约**：失败调用置 `isError=true`，正文为单个
    `{"error","message","suggestion"}` JSON；`suggestion` 仅在无建议时省略。
    类别名（`RuntimeError`、`ValueError`、`MemoryReadAccessError` 等）是冻结的
@@ -85,8 +91,8 @@ MCP Resources（`trace32://docs`、`trace32://skills[/<name>]`、`trace32://hint
    不进日志/错误消息）；Origin 校验始终启用；非回环绑定要求非空 token + 至少一个
    allow-origin；具体 IP/回环绑定的 Host 白名单为绑定 IP 与回环名，
    `0.0.0.0`/`::` 关闭 Host 校验（由 token + Origin 承担防护）。rmcp 服务工厂
-   返回 `T32Server` 克隆，故所有 HTTP 会话共享同一
-   `Arc<Mutex<Option<RclClient>>>` 连接槽，单连接串行语义不变；项目不实现 TLS
+   返回 `T32Server` 克隆，故所有 HTTP 会话共享同一实例注册表（每端口一个连接槽），
+   每实例单连接串行语义不变；项目不实现 TLS
    （网络部署置于 TLS 反向代理之后）。
 
 ## 5. 工具与资源的分层
@@ -97,8 +103,9 @@ MCP Resources（`trace32://docs`、`trace32://skills[/<name>]`、`trace32://hint
 - **tools/实现层**：每个 handler 是 `fn(ToolContext, Value) -> ToolFuture`；
   `registry()` 在首次查找时组装全部分派项。参数经 `Args` 做冻结的类型化取值，
   不依赖 JSON Schema 校验。
-- **mcp/服务层**：`T32Server` 只负责按名查找 handler、构造 `ToolContext`、
-  把 `ToolOutput::{Text,Json}` 转成 MCP 内容块，并把错误包装成统一 JSON。
+- **mcp/服务层**：`T32Server` 只负责按名查找 handler、解析按调用的 `instance`
+  选择器（非默认实例首次调用时惰性连接）、构造 `ToolContext`、把
+  `ToolOutput::{Text,Json}` 转成 MCP 内容块，并把错误包装成统一 JSON。
 - **资源层**：`trace32://docs/<filename>` 只服务 `<t32_dir>/pdf` 下的普通 PDF，
   名称校验 + canonicalize 防止目录逃逸；`trace32://skills` 与
   `trace32://skills/<name>` 每次调用都从 `config.skills` 重新发现技能（名称白名单 +
@@ -123,8 +130,9 @@ MCP Resources（`trace32://docs`、`trace32://skills[/<name>]`、`trace32://hint
 | MCP 表面 | `tests/mcp_contract.rs`、`tests/resources_contract.rs` |
 | HTTP 传输 | `tests/mcp_http.rs`（Bearer 解析与 rmcp Origin/Host 配置映射）、`tests/http_transport.rs`（真实 rmcp 客户端：token/Origin/进程级 `--bind`） |
 | 工具 handler | `tests/tools_*.rs`（纯辅助 + 回环/空连接路径） |
+| 多实例 | `tests/tools_instances.rs`（注册表/按调用选择/惰性连接/`manage_instances` 回环与固定形状） |
 | 进程冒烟 | `tests/smoke.rs`、`tests/smoke_stdio.rs` |
-| 真机联调 | `tests/integration_t32.rs`（连接冒烟）、`tests/live_t32.rs`（60 工具全量 harness）、`tests/live_probe.rs`（硬件行为探针）——均 `#[ignore]`，需 `T32_INTEGRATION=1`；结果记录于 `docs/live-verification-report.md`（脚本消息通道审计见 `docs/message-channel-audit.md`，其探针记录位为该报告 §18，待执行） |
+| 真机联调 | `tests/integration_t32.rs`（连接冒烟）、`tests/live_t32.rs`（61 工具全量 harness）、`tests/live_probe.rs`（硬件行为探针）——均 `#[ignore]`，需 `T32_INTEGRATION=1`；结果记录于 `docs/live-verification-report.md`（脚本消息通道审计见 `docs/message-channel-audit.md`，其探针记录位为该报告 §18，待执行） |
 
 约束：
 

@@ -24,8 +24,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   可选的 `instance` 端口参数（非法值在请求发出前报 `ValueError`）；非默认实例
   在首次调用时惰性连接，并发首次调用共享同一条会话；`connect` 的 `port` 同时
   作为实例选择器，与 `instance` 同时给出且不一致时报 `ValueError`。
+- `manage_instances` 工具（Control 类，不进 strict 白名单）：按 Remote API 端口
+  列出实例的 `configured`/`connected` 状态（`list`，升序、不建立连接），或以
+  `connect`/`disconnect` 显式管理会话；`port` 仅对 connect/disconnect 有意义。
+- server instructions：配置了额外实例端口时，在 Skills 段之后、hints 之前追加
+  固定 Instances 段（列出额外端口与按调用 `instance`/`manage_instances` 用法）；
+  未配置额外端口时默认文本逐字节不变。
 
 ### Changed
+- 工具面由 60 增至 61（新增 `manage_instances`）；其余 60 个工具在未传
+  `instance` 时的结果形状、错误信封与默认 instructions 文本不变。
 - 默认传输仍为 stdio；`--bind` 切换为 Streamable HTTP。
 - 非回环绑定缺少 token 或 Origin 白名单时合并为单条启动错误，同时点名
   `--token`/`T32_TOKEN` 与 `--allow-origin`/`T32_ALLOW_ORIGINS`。

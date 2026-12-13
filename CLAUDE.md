@@ -5,7 +5,7 @@
 ## 项目概述
 
 用 **Rust** 实现 Lauterbach TRACE32 调试器的 **MCP (Model Context Protocol) 服务器**，
-提供 60 个工具与 4 类 MCP 资源（docs/skills 目录/skills 单项/hints）的完整调试能力。
+提供 61 个工具与 4 类 MCP 资源（docs/skills 目录/skills 单项/hints）的完整调试能力。
 
 - 唯一的 MCP SDK 依赖：**[modelcontextprotocol/rust-sdk](https://github.com/modelcontextprotocol/rust-sdk)**（crate 名 `rmcp`，当前使用 3.12.x）
 - TRACE32 侧通过 **Remote API**（`RCL=NETASSIST`，默认 TCP 20000 端口）通信；线协议按 Lauterbach 官方 Remote API 文档在 `src/wire/`、`src/rcl/` 中自行实现
@@ -14,11 +14,11 @@
 Remote API 资料，未复制第三方实现代码；来源声明见 `NOTICE`，洁净室流程与
 相似度审计记录见 `docs/provenance.md`。许可证为 Apache-2.0。
 
-## 功能清单（60 个工具，17 类）
+## 功能清单（61 个工具，17 类）
 
 | 类别 | 工具 |
 |---|---|
-| 连接 | `connect` `disconnect` `ping` `get_state` `get_message` |
+| 连接/实例 | `connect` `disconnect` `ping` `get_state` `get_message` `manage_instances`（按端口 list/connect/disconnect，多实例/AMP） |
 | 执行控制 | 运行/中断：`go` `break_`；步进：`step` `step_asm` `step_hll` `step_over`；返回：`go_up` `go_return`；复位：`reset_cpu` |
 | PRACTICE | `run_command` `evaluate_function` `run_practice_script` `stop_practice_script` `get_practice_state` |
 | Skill 脚本 | `run_skill_script`（从 `--skills` 根运行 `scripts/*.cmm`；`strict` 策略下要求脚本头声明 `"strict": true`） |
@@ -45,10 +45,11 @@ Remote API 资料，未复制第三方实现代码；来源声明见 `NOTICE`，
 `resources/list` 顺序固定：docs →（配置了 skills 根时）`trace32://skills` → 各 skill（按名字升序）→ hints（最后）；未配置 skills 根时列表与无 skills 版本逐字节一致。
 
 **其他关键行为：**
-- 服务器启动时**不**阻塞等待连接（后台每 5 秒自动尝试连接，失败不退出）；`connect` 工具可随时手动连接
-- **HTTP 传输安全模型**（`--bind`，端点固定 `/mcp`）：默认仍为 stdio；非回环绑定强制非空 token + 至少一个 allow-origin（缺失时合并为单条启动错误，同时点名两个选项与环境变量），`--token`/`--allow-origin` 无 `--bind` 也在启动期报错；token 常量时间比较、每个请求先经 Bearer 中间件（缺失/错误回 401 + `WWW-Authenticate: Bearer`）且不进日志/错误消息；Origin 校验**始终启用**（带 Origin 且不在白名单即拒绝，回环亦然；无 Origin 的 CLI 客户端放行）；allow-origin 只是请求准入校验而非 CORS（不发送 CORS 头、不响应预检，跨源浏览器客户端不可用，仅同源/代理托管页面可用）；具体 IP/回环绑定的 Host 白名单为绑定 IP + `localhost`/`127.0.0.1`/`::1`，`0.0.0.0`/`::` 关闭 Host 校验（公网主机名与部署相关，由 token + Origin 承担防护）；HTTP 会话共享同一 RCL 连接槽；不实现 TLS，公网部署置于 TLS 反向代理之后（保留公网 Host 的代理需改写上游 Host，否则 403）
+- 服务器启动时**不**阻塞等待连接（默认实例后台每 5 秒自动尝试连接，失败不退出）；`connect` 工具可随时手动连接
+- **多实例/AMP**：`--instance`/`T32_INSTANCES` 声明额外 Remote API 端口（`Config.instances`，默认端口自动排除并去重）；除 `manage_instances` 外每个工具接受可选整数 `instance`（端口 `1..=65535`，省略用默认端口）作为**每次调用**的实例选择器，非法值在发送 RCL 前返回 `ValueError`（`invalid instance: <值> (expected a port number 1-65535)`）；非默认实例首次调用时惰性连接（连接失败回 connect 同款错误），并发首次调用共享一条会话；默认实例未连接仍回 `RuntimeError(not connected)`，不惰性连接；`connect` 的 `port` 在无 `instance` 时兼作选择器，两者冲突 → `ValueError`；`disconnect` 作用于所选实例；`manage_instances` 归 Control 类、不进 strict 白名单，`port` 仅对 connect/disconnect 有意义（`list` 忽略）；`get_system_info.instance.name` 为 `default`（默认端口）或 `instance-<port>`
+- **HTTP 传输安全模型**（`--bind`，端点固定 `/mcp`）：默认仍为 stdio；非回环绑定强制非空 token + 至少一个 allow-origin（缺失时合并为单条启动错误，同时点名两个选项与环境变量），`--token`/`--allow-origin` 无 `--bind` 也在启动期报错；token 常量时间比较、每个请求先经 Bearer 中间件（缺失/错误回 401 + `WWW-Authenticate: Bearer`）且不进日志/错误消息；Origin 校验**始终启用**（带 Origin 且不在白名单即拒绝，回环亦然；无 Origin 的 CLI 客户端放行）；allow-origin 只是请求准入校验而非 CORS（不发送 CORS 头、不响应预检，跨源浏览器客户端不可用，仅同源/代理托管页面可用）；具体 IP/回环绑定的 Host 白名单为绑定 IP + `localhost`/`127.0.0.1`/`::1`，`0.0.0.0`/`::` 关闭 Host 校验（公网主机名与部署相关，由 token + Origin 承担防护）；HTTP 会话共享同一实例注册表（每端口一个 RCL 连接槽）；不实现 TLS，公网部署置于 TLS 反向代理之后（保留公网 Host 的代理需改写上游 Host，否则 403）
 - 每个工具的错误响应为**结构化 JSON**：`{error, message, suggestion}`，并通过 `isError` 标记返回
-- Server instructions 指导 LLM：目标状态码（官方 `T32_GetState` 语义：0=down 1=bootstall 2=stopped 3=running）、地址访问类（`D:`/`P:` 前缀）、复合工具优先等；配置了 skills 根时在 policy 段之后、hints 之前追加固定 Skills 段（指向 `trace32://skills` 与 `run_skill_script`）
+- Server instructions 指导 LLM：目标状态码（官方 `T32_GetState` 语义：0=down 1=bootstall 2=stopped 3=running）、地址访问类（`D:`/`P:` 前缀）、复合工具优先等；配置了 skills 根时在 policy 段之后、hints 之前追加固定 Skills 段（指向 `trace32://skills` 与 `run_skill_script`）；配置了额外实例端口时在 Skills 段之后、hints 之前追加固定 Instances 段（列出额外端口、按调用 `instance` 选择与 `manage_instances`）；未配置额外端口时默认文本逐字节不变
 - **skills 机制**：`--skills`/`T32_SKILLS` 配置技能根，`T32Server::new` 对每项做 `~/` 展开；资源与 `run_skill_script` 每次调用都用 `config.skills` 现构造 `SkillCatalog`，运营中途增删立即可见；技能名/脚本名仅限 `[A-Za-z0-9_-]`，目录与脚本经 canonicalize 保证不逃逸出根（`SKILL.md` 符号链接逃逸按不存在处理）；资源错误固定为 `no skills are configured` / `Unknown resource URI: <uri>` / `skill '<name>' is not configured` / `skill '<name>' is not readable: <error>`
 - 复合工具内部"优雅降级"：部分子操作失败时返回 `null`/空集合而非整调用失败
 - **PRACTICE 宏读取经生成脚本**：R.2023.02 单行命令通道不替换宏引用（真机验证），`get_practice_macro` 用临时 CRLF 读脚本轮询消息行；宏名仅限字母/数字/`_`（注入防护）
@@ -57,7 +58,7 @@ Remote API 资料，未复制第三方实现代码；来源声明见 `NOTICE`，
 - **跨核寄存器语义**（真机验证，双核 Cortex-A53）：窗口寄存器经 `CO` 标签按核读写（带 `ID` 标签反而回垃圾值 0，按名读不得携带）；SPR 访问类表达式 `d.l/d.q(spr:…)` 跟随 PowerView 焦点、`CO` 无效，显式 `core` 由 `switch_core_focus`/`restore_core_focus` 用 `CORE()`/`CORE <n>.` 切换并恢复；核号超范围回 FN2/status 91（`T32_ERR_READREGOBJ_MAXCORE`）→ 核范围建议；`get_context` 始终读焦点核（忽略 `core`）
 - **API 状态码 16 = `T32_ERR_STD_BUSERROR`**（真机验证）：读未映射地址回 code 16 空 detail 且连接健康，建议文案指明"勿重连、在映射区内读"，与 code 4（RESET）同为专用建议特例
 - **`break_` 有界重试 + 停机专属信封**（bug #11）：`Break` 被 "target running" 类拒绝（bug #8 真机观测的瞬态拒绝）时重试至多 3 次、间隔 100 ms（与 run_until 超时分支共用常量）；其他错误立即失败。持续拒绝（退化链路上核不响应停机）时 message 改写为 `halt was rejected while the target is running: …`，建议为断电重启/SYStem.Up——绝不命中"先调 break_"模式
-- `get_system_info` 为**结构化系统状态**：`instance`/`core`/`state`/`state_name`/`state_line`，可选 `include_registers` 全寄存器快照；`snapshot.system_info` 仍为三字段子集
+- `get_system_info` 为**结构化系统状态**：`instance`/`core`/`state`/`state_name`/`state_line`，可选 `include_registers` 全寄存器快照；`instance` 报告所选端口，`name` 为 `default`/`instance-<port>`；`snapshot.system_info` 仍为三字段子集
 - 工具注解：`tools/list` 按执行策略分类（`policy::class_of`）为全部工具声明
   `ToolAnnotations`——Read 类只读/幂等，Control/Write/Practice 类保守标记
   destructive；`openWorldHint` 恒为 false
@@ -113,10 +114,12 @@ src/
     hex.rs         #   hex dump、hex 编解码、ASCII 渲染、parse_int
     typed.rs       #   类型化内存读写（宽度、字节序、范围检查）
     pdf.rs         #   pdftotext 提取 + MD5 校验 + 原子写缓存
-  schema/          # 60 个工具的 JSON Schema 声明，按类别分文件
+  schema/          # 61 个工具的 JSON Schema 声明，按类别分文件
   tools/           # 工具 handler 与分派注册表，按类别分文件
     args.rs        #   Args 类型化取值
     mod.rs         #   ToolContext / ToolOutput / registry()
+    instance.rs    #   每端口 ClientSlot / InstanceRegistry（注册表、惰性连接）
+    manage.rs      #   manage_instances（按端口 list/connect/disconnect）
     policy.rs      #   执行策略分类与门控（unrestricted/readonly/strict）
     practice.rs    #   run_practice_script 与共享脚本运行器（含 LF→CRLF、中止清理）
     skills.rs      #   run_skill_script（技能解析 + strict 头部门控）
@@ -126,10 +129,10 @@ src/
     lua.rs         #   run_lua_script
     translate.rs   #   address_translate
   mcp/
-    server.rs      #   ServerHandler：工具分派、共享连接槽、错误包装
+    server.rs      #   ServerHandler：工具分派、实例注册表/连接槽、错误包装
     http.rs        #   Streamable HTTP 传输：rmcp 服务 + axum 监听、Bearer 中间件、Origin/Host 校验
     resources.rs   #   trace32://docs、trace32://skills[/<name>] 与 trace32://hints
-    instructions.rs #   server instructions 基础文本 + policy/Skills 段 + hints 追加
+    instructions.rs #   server instructions 基础文本 + policy/Skills/Instances 段 + hints 追加
 tests/
   cli.rs                    # CLI 默认值/覆盖/非法值
   wire_cursor.rs            # 字节游标边界
@@ -149,12 +152,13 @@ tests/
   util_typed.rs             # 类型化内存读写
   util_pdf.rs               # PDF 缓存（注入假 pdftotext）
   error_contract.rs         # 错误 JSON 形状、类别名、状态映射、建议
-  schema_contract.rs        # 60 个工具声明对照冻结契约
+  schema_contract.rs        # 61 个工具声明对照冻结契约
   compat_contract.rs        # 外部契约回归网（工具名/参数/资源/固定文本）
   mcp_contract.rs           # MCP 初始化握手、tools/list、分派错误、instructions
   resources_contract.rs     # docs/skills/hints 资源（真实进程内 MCP 客户端）
   mcp_http.rs               # HTTP 传输纯函数（Bearer 解析、rmcp Origin/Host 配置映射）
   http_transport.rs         # HTTP 端到端（真实 rmcp 客户端：token/Origin/进程级 --bind）
+  tools_instances.rs        # 多实例：注册表/按调用选择/惰性连接/manage_instances（回环）
   tools_connection.rs       # 连接/执行工具与 Args/registry
   tools_disasm.rs           # AArch64 解码辅助纯函数（is_aarch64_cpu/decode_block）
   tools_memory.rs           # 内存工具纯结果构造与类型化辅助
@@ -172,12 +176,12 @@ tests/
   tools_policy.rs           # 执行策略分类表/严格白名单/门控纯函数契约
   tools_docs.rs             # 文档工具（回环，验证不发 RCL 请求）
   tools_peripheral.rs       # PER 工具（回环，验证列表不发 RCL 请求）
-  e2e_tools.rs              # 60 工具全栈端到端（进程内 rmcp + 回环 mock T32）
+  e2e_tools.rs              # 61 工具全栈端到端（进程内 rmcp + 回环 mock T32）
   smoke.rs                  # 二进制帮助/EOF 干净退出/日志走 stderr
   smoke_stdio.rs            # 真实 stdio MCP 握手 + tools/resources 列表
   integration_t32.rs        # #[ignore] 真机/模拟器联调（需 T32_INTEGRATION=1）
   live_probe.rs             # #[ignore] 硬件行为探针：宏机制/符号加载/断点清理/skill 脚本等（需 T32_INTEGRATION=1）
-  live_t32.rs               # #[ignore] 60 工具全量真机 harness（T32_LIVE_WRITES=1 开启真实写入；T32_SETUP_CMM=<board.cmm> 先跑板级脚本）
+  live_t32.rs               # #[ignore] 61 工具全量真机 harness（T32_LIVE_WRITES=1 开启真实写入；T32_SETUP_CMM=<board.cmm> 先跑板级脚本）
 ```
 
 ## 配置（CLI / 环境变量）
@@ -186,9 +190,10 @@ tests/
 |---|---|---|---|
 | `--host`/`-H` | `T32_HOST` | `localhost` | TRACE32 主机 |
 | `--port`/`-p` | `T32_PORT` | `20000` | Remote API 端口 |
+| `--instance` | `T32_INSTANCES` | 无 | 额外实例 Remote API 端口（可重复；环境变量为逗号分隔；与默认端口合并去重，0 或非 u16 为配置错误） |
 | `--protocol` | `T32_PROTOCOL` | `TCP` | `TCP` 或 `UDP` |
 | `--timeout` | `T32_TIMEOUT` | `60.0` | 连接超时（秒，最小 0.1） |
-| `--execution-policy` | `T32_EXECUTION_POLICY` | `unrestricted` | `unrestricted`（全量 60 工具）/ `readonly`（仅读类）/ `strict`（被动白名单）；tools/list 过滤 + dispatch 门控，拒绝返回 `PolicyError`（见 §执行策略） |
+| `--execution-policy` | `T32_EXECUTION_POLICY` | `unrestricted` | `unrestricted`（全量 61 工具）/ `readonly`（仅读类）/ `strict`（被动白名单）；tools/list 过滤 + dispatch 门控，拒绝返回 `PolicyError`（见 §执行策略） |
 | `--t32-dir` | `T32SYS` | `~/t32` | TRACE32 安装目录（含 `pdf/`、`*.per`） |
 | `--hints` | `T32_HINTS` | 无 | 提示文件或目录（目录读取其中的 `AGENTS.md`） |
 | `--skills` | `T32_SKILLS` | 无 | 技能根目录（可重复；`T32_SKILLS` 为平台路径列表；每项在服务器构造时展开 `~/`） |
@@ -218,7 +223,7 @@ python3 scripts/generate_third_party_notices.py
 # 可选：真机/模拟器联调（默认 #[ignore]，常规 cargo test 不触碰硬件）
 T32_INTEGRATION=1 cargo test --test integration_t32 -- --ignored --nocapture
 
-# 可选：60 工具全量真机 harness（需运行中的 T32；真实写入与板级脚本可选）
+# 可选：61 工具全量真机 harness（需运行中的 T32；真实写入与板级脚本可选）
 T32_INTEGRATION=1 T32_LIVE_WRITES=1 T32_SETUP_CMM=D:/board.cmm \
   cargo test --test live_t32 -- --ignored --nocapture
 
@@ -276,7 +281,7 @@ claude mcp add --transport stdio lauterbach-trace32 \
 
 1. **类型化建模**：目标状态、断点类型/实现、内存类型、字节序等一律用 Rust `enum` + 显式 `FromStr`/`Display`，不做字符串散养
 2. **错误处理**：`thiserror` 定义层级化错误；`Error` 携带稳定的错误类别名，错误响应统一为 `{error, message, suggestion}` JSON，越界/缺参等用 `Error::InvalidArgument` 返回 `isError`
-3. **异步并发**：`tokio`；每个工具调用在独立 task 中执行；对阻塞型操作（`pdftotext`）用 `spawn_blocking`；共享连接用 `Arc<Mutex<Option<RclClient>>>` 做互斥（单连接天然串行）
+3. **异步并发**：`tokio`；每个工具调用在独立 task 中执行；对阻塞型操作（`pdftotext`）用 `spawn_blocking`；共享连接按实例端口放在 `InstanceRegistry` 的连接槽（`Arc<Mutex<Option<RclClient>>>`）中做互斥（每个实例单连接天然串行），registry 锁只用于取/建槽且不跨 RCL 等待
 4. **工具定义与分派解耦**：`src/schema/`（声明）与 `src/tools/`（实现）分离，新增工具只动这两处
 5. **优雅降级**：复合工具（`get_context`/`snapshot`/`backtrace` 等）子操作失败只置该字段为 null，不失败整个调用
 6. **测试**：协议编解码、hex/address 解析、dump 格式化等纯逻辑必须有单元测试；依赖真实硬件的路径（握手、轮询）不纳入自动化测试，需真实环境联调；项目未使用 trait/mock 抽象
@@ -288,5 +293,6 @@ claude mcp add --transport stdio lauterbach-trace32 \
 - 工具行为契约：`docs/tool-spec.md`（入参、结果形状、错误语义、固定文本）
 - 线协议契约：`docs/protocol-spec.md`（帧、请求信封、对象布局、状态码）
 - 架构索引与测试策略：`docs/spec.md`
+- 多实例行为：`docs/tool-spec.md` §实例选择与 §`manage_instances`（按调用端口、惰性连接、connect port/instance 对齐、结果形状）
 - 外部资料：Lauterbach 官方 `api_remote_c.pdf`、`app_remote_control.pdf`、`help.t32`、官方 C API 源码（仅行为参考）
 - TRACE32 端需启用：`RCL=NETASSIST`、`PACKLEN=1024`、`PORT=20000`（config.t32）

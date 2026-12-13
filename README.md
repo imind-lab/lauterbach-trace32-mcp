@@ -3,7 +3,7 @@
 This repository contains an independent, unofficial Rust implementation of an
 MCP server for the Lauterbach TRACE32 debugger. MCP — the
 [Model Context Protocol](https://modelcontextprotocol.io) — lets AI assistants
-call the server's 60 tools and read its MCP resources. The server speaks the
+call the server's 61 tools and read its MCP resources. The server speaks the
 TRACE32 Remote API (RCL) directly, so no extra language runtime is involved.
 
 With an active TRACE32 session, an assistant can set breakpoints, inspect
@@ -14,11 +14,11 @@ scripts, and browse peripheral registers without leaving the conversation.
 
 ## Features
 
-**The server exposes 60 tools:**
+**The server exposes 61 tools:**
 
 | Area | Tools |
 |---|---|
-| Connection and state | `connect`, `disconnect`, `ping`, `get_state`, `get_message` |
+| Connection and state | `connect`, `disconnect`, `ping`, `get_state`, `get_message`, `manage_instances` (list/connect/disconnect instances by port) |
 | Execution control | Run/halt/reset: `go`, `break_`, `reset_cpu`. Stepping: `step`, `step_asm`, `step_hll`, `step_over`. Return: `go_up`, `go_return` |
 | PRACTICE commands | `run_command`, `evaluate_function`, `run_practice_script`, `stop_practice_script`, `get_practice_state` |
 | Skill scripts | `run_skill_script` (runs `scripts/*.cmm` from a configured skill directory; header-gated under `strict`) |
@@ -47,9 +47,17 @@ scripts, and browse peripheral registers without leaving the conversation.
   the server instructions at startup.
 
 **Transport options.** The default transport is stdio. `--bind IP:PORT` serves
-the same 60 tools over MCP Streamable HTTP at the fixed `/mcp` endpoint, with
+the same 61 tools over MCP Streamable HTTP at the fixed `/mcp` endpoint, with
 an optional Bearer token and an Origin allowlist (see
 [HTTP transport](#http-transport)).
+
+**Multiple instances (AMP).** One server can address several TRACE32 PowerView
+instances on the same host. Extra Remote API ports are declared with
+`--instance` / `T32_INSTANCES`; every tool then accepts an optional `instance`
+argument that selects the target port for that call, and non-default instances
+connect lazily on first use. `manage_instances` lists instance state and opens
+or closes sessions explicitly (see
+[Multiple instances](#multiple-instances-amp)).
 
 **Structured failures.** Every failed tool call returns an `isError` result
 whose text is `{error, message, suggestion}` JSON. Suggestions are derived from
@@ -64,7 +72,9 @@ reports that the requested `core` exceeds the target's core count.
 **LLM-oriented instructions.** The server instructions explain target states,
 address access classes, when debug symbols are required, which composite tools
 to prefer, and how errors are shaped. When skill roots are configured they also
-explain how to discover and run skill scripts.
+explain how to discover and run skill scripts; when extra instance ports are
+configured they also list those ports and explain per-call `instance` selection
+and `manage_instances`.
 
 **Non-blocking startup.** The MCP client is served immediately. A background
 task tries to reach TRACE32 every 5 seconds; if the debugger is unavailable the
@@ -157,6 +167,56 @@ cargo run --release -- --host localhost --port 20000
 
 Diagnostics go to **stderr**; stdout carries only the MCP JSON-RPC stream.
 
+### Multiple instances (AMP)
+
+One server can address several TRACE32 PowerView instances on the same host,
+each with its own Remote API port. Declare the extra ports at startup; the
+default port (`--port`, otherwise `20000`) is always included, extra ports are
+deduplicated and the default port never repeats:
+
+```bash
+# stdio server with three instances: 20000 (default), 20001 and 20002
+lauterbach-trace32-mcp --port 20000 --instance 20001 --instance 20002
+
+# same set through the environment (comma-separated)
+T32_INSTANCES=20001,20002 lauterbach-trace32-mcp
+```
+
+Each value must be an integer in 1–65535; anything else is a startup error
+naming `--instance` or `T32_INSTANCES`. Command-line values replace the
+environment variable entirely. Omitting `--instance`/`T32_INSTANCES` keeps the
+single-instance behavior unchanged.
+
+Every tool except `manage_instances` accepts an optional `instance` argument
+that selects the target port for that call. For example, `get_state` with
+`{"instance": 20001}`, or `read_memory` with
+`{"instance": 20002, "address": "D:0x20000000", "length": 16}`. Omitting
+`instance` uses the configured default port. Invalid values (`0`, negative or
+above 65535, non-integers such as `1.5`, strings, explicit `null`) fail with a
+`ValueError` before any Remote API request is sent.
+
+The default instance still connects in the background at startup, and an
+unconnected default instance still reports `RuntimeError (not connected)`.
+Non-default instances connect lazily on their first tool call; a failed first
+connection is reported exactly like `connect`. `get_system_info` reports the
+selected target as `instance.name` = `default` or `instance-<port>`.
+
+`manage_instances` manages sessions across the registry. Its `port` argument
+defaults to the configured port and is only meaningful for `connect` and
+`disconnect`; `list` ignores it:
+
+```json
+{"action": "list"}
+{"action": "connect", "port": 20001}
+{"action": "disconnect", "port": 20001}
+```
+
+`list` returns `{"default_port": <port>, "instances": [{"port", "configured",
+"connected"}, ...]}` in ascending port order without opening connections.
+`connect` returns `{"port": <port>, "connected": true}` (reusing an existing
+session) and `disconnect` returns `{"port": <port>, "connected": false}` even
+when nothing was open.
+
 ### HTTP transport
 
 Passing `--bind IP:PORT` switches the server from stdio to the MCP Streamable
@@ -232,6 +292,7 @@ validation.
 | `--host` | `-H` | `T32_HOST` | `localhost` | TRACE32 host name or IP address |
 | `--protocol` | | `T32_PROTOCOL` | `TCP` | Transport selection (`TCP`/`UDP`) |
 | `--port` | `-p` | `T32_PORT` | `20000` | Port exposed by the Remote API |
+| `--instance` | | `T32_INSTANCES` | none | Additional TRACE32 instance ports (repeatable; comma-separated in the environment; see [Multiple instances](#multiple-instances-amp)) |
 | `--timeout` | | `T32_TIMEOUT` | `60.0` | Connect timeout, in seconds |
 | `--t32-dir` | | `T32SYS` | `~/t32` | TRACE32 installation root (holds `pdf/` and `*.per`; usually `C:\T32` on Windows) |
 | `--hints` | | `T32_HINTS` | none | Hints file or directory (see [User hints](#user-hints)) |
@@ -244,7 +305,8 @@ validation.
 
 Command-line values take precedence over environment variables, which take
 precedence over defaults. The `connect` tool can override host, port, protocol,
-and timeout for one call.
+and timeout for one call; every tool can select a configured instance with the
+`instance` argument.
 
 ---
 
@@ -353,14 +415,34 @@ connection succeeds.
 | `port` | integer | configured port | Remote API port |
 | `protocol` | `TCP`\|`UDP` | configured protocol | Transport |
 | `timeout` | number | configured timeout | Connect timeout; clamped to 0.1–3600 seconds |
+| `instance` | integer | configured port | Instance port to store the session in (`1`–`65535`; see [Multiple instances](#multiple-instances-amp)) |
 
-Invalid or missing values fall back to the server configuration instead of
-failing the call.
+Invalid or missing `node`/`port`/`protocol`/`timeout` values fall back to the
+server configuration instead of failing the call. When both `instance` and
+`port` are given and differ, the call fails with a `ValueError`; when `instance`
+is omitted, a non-default `port` also selects the instance slot.
 
 #### `disconnect`
 
-Close the active session. Returns `"Disconnected from TRACE32 debugger."`, or
-`"No active connection."` when nothing was open; both are success results.
+Close the selected instance's session. Returns
+`"Disconnected from TRACE32 debugger."`, or `"No active connection."` when
+nothing was open; both are success results. The optional `instance` argument
+selects the instance (default: the configured port).
+
+#### `manage_instances`
+
+List, connect, or disconnect TRACE32 instances by Remote API port.
+
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `action` | `list`\|`connect`\|`disconnect` | required | Operation to perform |
+| `port` | integer | configured port | Instance port for `connect`/`disconnect`; `list` ignores it |
+
+`list` returns `default_port` and the known `instances` (`port`, `configured`,
+`connected`) in ascending port order without connecting anything. `connect`
+returns `{"port", "connected": true}` and reuses an existing session;
+`disconnect` returns `{"port", "connected": false}` even when no session was
+open. An unknown `action` or an out-of-range `port` is a `ValueError`.
 
 #### `ping`
 
@@ -712,8 +794,9 @@ field with the underlying TRACE32 failure.
 
 Return a structured system status: `{cpu, cpu_family, big_endian, instance,
 core, state, state_name, state_line}` plus `registers` when
-`include_registers=true`. Every queried field is null when its query fails; `instance` always reports
-the configured host, port and protocol.
+`include_registers=true`. Every queried field is null when its query fails;
+`instance` reports the **selected** instance's host, port and protocol, with
+`name` = `default` for the configured port and `instance-<port>` otherwise.
 
 #### `read_string`
 
@@ -1055,7 +1138,7 @@ After changing dependencies, regenerate `THIRD_PARTY_NOTICES.md` with
 `python3 scripts/generate_third_party_notices.py`.
 
 The automated suite covers the wire codecs, RCL loopback behavior, model
-codecs, argument parsing, error mapping, the frozen 60-tool contract, the MCP
+codecs, argument parsing, error mapping, the frozen 61-tool contract, the MCP
 server/resources surface, all tool handlers (through pure helpers and loopback
 peers), and binary/stdio smoke tests. Code paths that need a real TRACE32
 (connection handshake against hardware, live register/memory access) are not
@@ -1067,7 +1150,7 @@ part of the default suite; the `#[ignore]` live tests additionally require
 T32_INTEGRATION=1 T32_HOST=localhost T32_PORT=20000 \
   cargo test --test integration_t32 -- --ignored --nocapture
 
-# Full 60-tool live harness: every tool against a running TRACE32.
+# Full 61-tool live harness: every tool against a running TRACE32.
 # T32_LIVE_WRITES=1 enables the real memory/register writes;
 # T32_SETUP_CMM=<board.cmm> brings the target up first (SYStem.Up + ELF load).
 T32_INTEGRATION=1 T32_LIVE_WRITES=1 T32_SETUP_CMM=D:/board.cmm \
@@ -1092,10 +1175,10 @@ later `run_skill_script` probe has not been executed yet).
 | `src/model/` | Address, register, breakpoint, symbol, variable, PRACTICE result, and AArch64 SPR models |
 | `src/error/` | Typed `Error` hierarchy, status mapping, and actionable suggestions |
 | `src/util/` | Hex/ASCII helpers, typed memory conversion, cached PDF extraction |
-| `src/schema/` | JSON declarations for all 60 tools, grouped by category |
+| `src/schema/` | JSON declarations for all 61 tools, grouped by category |
 | `src/tools/` | Tool handlers and the dispatch registry, grouped by category |
 | `src/mcp/` | `ServerHandler`, resources (docs, skills, hints), hints loading, server instructions, and the Streamable HTTP transport |
-| `tests/` | Wire/RCL/model/util contract tests, skill discovery and tool tests, tool and MCP contract tests, CLI and stdio smoke tests; opt-in live tests (`integration_t32` connectivity, `live_t32` full 60-tool harness, `live_probe` hardware-behavior probes) |
+| `tests/` | Wire/RCL/model/util contract tests, skill discovery and tool tests, tool and MCP contract tests, CLI and stdio smoke tests; opt-in live tests (`integration_t32` connectivity, `live_t32` full 61-tool harness, `live_probe` hardware-behavior probes) |
 | `scripts/` | `check_licenses.py` (license gate), `generate_third_party_notices.py`, `release_verify.py` (release-binary end-to-end verification) |
 | `docs/protocol-spec.md` | Remote API wire protocol specification |
 | `docs/tool-spec.md` | Tool behavior contract (inputs, result shapes, errors, fixed texts) |
