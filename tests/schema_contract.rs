@@ -195,3 +195,69 @@ fn capability_guidance_is_present_in_descriptions() {
         );
     }
 }
+
+#[test]
+fn tool_annotations_follow_the_policy_class() {
+    use lauterbach_trace32_mcp::tools::policy::{PolicyClass, class_of};
+
+    let tools = tools_by_name();
+    for (name, tool) in &tools {
+        let annotations = tool
+            .annotations
+            .as_ref()
+            .unwrap_or_else(|| panic!("{name}: missing annotations"));
+        let read_only = class_of(name) == PolicyClass::Read;
+        assert_eq!(
+            annotations.read_only_hint,
+            Some(read_only),
+            "{name}: readOnlyHint"
+        );
+        assert_eq!(
+            annotations.destructive_hint,
+            Some(!read_only),
+            "{name}: destructiveHint"
+        );
+        assert_eq!(
+            annotations.idempotent_hint,
+            Some(read_only),
+            "{name}: idempotentHint"
+        );
+        assert_eq!(
+            annotations.open_world_hint,
+            Some(false),
+            "{name}: openWorldHint"
+        );
+        assert_eq!(annotations.title, None, "{name}: title must stay unset");
+    }
+
+    // Pin the four class shapes independently of `class_of`.
+    let four = |name: &str| {
+        let annotations = tools[name].annotations.as_ref().expect("annotations");
+        (
+            annotations.read_only_hint,
+            annotations.destructive_hint,
+            annotations.idempotent_hint,
+            annotations.open_world_hint,
+        )
+    };
+    assert_eq!(
+        four("read_memory"),
+        (Some(true), Some(false), Some(true), Some(false))
+    );
+    assert_eq!(
+        four("connect"),
+        (Some(true), Some(false), Some(true), Some(false))
+    );
+    assert_eq!(
+        four("go"),
+        (Some(false), Some(true), Some(false), Some(false))
+    );
+    assert_eq!(
+        four("write_memory"),
+        (Some(false), Some(true), Some(false), Some(false))
+    );
+    assert_eq!(
+        four("run_command"),
+        (Some(false), Some(true), Some(false), Some(false))
+    );
+}

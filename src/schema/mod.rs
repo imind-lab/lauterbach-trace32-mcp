@@ -26,8 +26,10 @@ pub mod window;
 
 use std::sync::Arc;
 
-use rmcp::model::{JsonObject, Tool};
+use rmcp::model::{JsonObject, Tool, ToolAnnotations};
 use serde_json::{Map, Value};
+
+use crate::tools::policy::{PolicyClass, class_of};
 
 /// Build a tool input schema from an argument property map.
 ///
@@ -53,14 +55,30 @@ pub(crate) fn input_schema(properties: Value, required: &[&str]) -> Arc<JsonObje
     Arc::new(schema)
 }
 
-/// Declare one MCP tool with its JSON input schema.
+/// Tool annotations derived from the execution-policy class: read-only
+/// tools are non-destructive and idempotent; control/write/PRACTICE tools
+/// are conservatively destructive and non-idempotent. The debugging domain
+/// is closed (`openWorldHint=false`), and no display title is set.
+fn annotations(name: &str) -> ToolAnnotations {
+    let read_only = class_of(name) == PolicyClass::Read;
+    let mut annotations = ToolAnnotations::new();
+    annotations.read_only_hint = Some(read_only);
+    annotations.destructive_hint = Some(!read_only);
+    annotations.idempotent_hint = Some(read_only);
+    annotations.open_world_hint = Some(false);
+    annotations
+}
+
+/// Declare one MCP tool with its JSON input schema and behavior hints.
 pub(crate) fn tool(
     name: &'static str,
     description: &'static str,
     properties: Value,
     required: &[&str],
 ) -> Tool {
-    Tool::new(name, description, input_schema(properties, required))
+    let mut tool = Tool::new(name, description, input_schema(properties, required));
+    tool.annotations = Some(annotations(name));
+    tool
 }
 
 /// Every tool exposed by the server, in dispatch order.

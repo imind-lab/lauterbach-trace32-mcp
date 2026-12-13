@@ -27,7 +27,7 @@
   携带 `structuredContent`，值为同一 JSON 对象；`text` 解析结果与
   `structuredContent` 相等，客户端可任选其一。
 - 非对象 JSON 结果（数组/标量/null）不携带 `structuredContent`，仅 text 块；
-  当前 60 个工具均返回 JSON 对象，此分支为防御性定义。
+  当前返回 JSON 的工具均返回对象（其余工具为纯文本结果），此分支为防御性定义。
 - 纯文本结果与错误结果不携带 `structuredContent`。
 
 #### JSON 键序与数值表示
@@ -242,6 +242,22 @@ CLI `--execution-policy` / 环境变量 `T32_EXECUTION_POLICY`，**默认
   §`run_skill_script`）；
 - `strict` 下 `get_system_info.include_registers` 被参数级拒绝（JSON
   `true` → `PolicyError`，且不发送任何 RCL 请求）。
+
+#### 工具注解（ToolAnnotations）
+
+`tools/list` 为全部 60 个工具声明 MCP `ToolAnnotations`（提示性元数据，不改变
+行为），由 `src/tools/policy.rs::class_of` 的执行策略分类派生。四个提示位恒定
+全部输出，`title` 不设置：
+
+| 类别 | readOnlyHint | destructiveHint | idempotentHint | openWorldHint |
+|---|---|---|---|---|
+| `Read`（含 `connect`/`disconnect`） | `true` | `false` | `true` | `false` |
+| `Control` / `Write` / `Practice` | `false` | `true` | `false` | `false` |
+
+`readOnlyHint` 描述对调试目标的读写；`connect`/`disconnect` 只管理会话，按
+`Read` 类注解。`destructiveHint` 对非只读类保守取 `true`，`idempotentHint`
+仅对只读类取 `true`；`openWorldHint` 恒为 `false`（工具只与单一 TRACE32 实例
+交互）。策略过滤只影响 `tools/list` 的成员集合，不改变注解。
 
 ### server instructions 的策略段（冻结）
 

@@ -104,6 +104,16 @@ async fn list_tools_returns_the_full_schema() {
         assert!(names.contains(&expected), "missing tool {expected}");
     }
 
+    for tool in &result.tools {
+        let annotations = tool
+            .annotations
+            .as_ref()
+            .unwrap_or_else(|| panic!("{}: annotations missing from tools/list", tool.name));
+        let read_only = lauterbach_trace32_mcp::tools::policy::class_of(tool.name.as_ref())
+            == lauterbach_trace32_mcp::tools::policy::PolicyClass::Read;
+        assert_eq!(annotations.read_only_hint, Some(read_only), "{}", tool.name);
+    }
+
     client.cancel().await.expect("cancel client");
 }
 
@@ -385,6 +395,10 @@ async fn readonly_policy_filters_tools_list_and_dispatch() {
     ] {
         assert!(!names.contains(&denied), "denied tool listed: {denied}");
     }
+    assert!(
+        result.tools.iter().all(|tool| tool.annotations.is_some()),
+        "policy filtering must not drop annotations"
+    );
 
     // Dispatch is gated before the handler runs: the target is not
     // connected, yet the rejection is a PolicyError, not a RuntimeError.

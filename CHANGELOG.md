@@ -10,6 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - JSON 对象工具结果同时携带 MCP `structuredContent`（`text` 内容逐字节不变，
   非对象结果与错误结果保持 text-only）。
+- 工具注解（`ToolAnnotations`）：60 个工具按执行策略分类声明
+  `readOnlyHint`/`destructiveHint`/`idempotentHint`/`openWorldHint`。
 
 ### Changed
 

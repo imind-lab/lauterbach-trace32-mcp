@@ -57,6 +57,9 @@ Remote API 资料，未复制第三方实现代码；来源声明见 `NOTICE`，
 - **API 状态码 16 = `T32_ERR_STD_BUSERROR`**（真机验证）：读未映射地址回 code 16 空 detail 且连接健康，建议文案指明"勿重连、在映射区内读"，与 code 4（RESET）同为专用建议特例
 - **`break_` 有界重试 + 停机专属信封**（bug #11）：`Break` 被 "target running" 类拒绝（bug #8 真机观测的瞬态拒绝）时重试至多 3 次、间隔 100 ms（与 run_until 超时分支共用常量）；其他错误立即失败。持续拒绝（退化链路上核不响应停机）时 message 改写为 `halt was rejected while the target is running: …`，建议为断电重启/SYStem.Up——绝不命中"先调 break_"模式
 - `get_system_info` 为**结构化系统状态**：`instance`/`core`/`state`/`state_name`/`state_line`，可选 `include_registers` 全寄存器快照；`snapshot.system_info` 仍为三字段子集
+- 工具注解：`tools/list` 按执行策略分类（`policy::class_of`）为全部工具声明
+  `ToolAnnotations`——Read 类只读/幂等，Control/Write/Practice 类保守标记
+  destructive；`openWorldHint` 恒为 false
 - 真机验证方法与结论（2026-12-05 记录：当时 59 个工具中 58 个通过，`run_lua_script` 受无 Lua 的 T32 构建限制；后加的 `run_skill_script` 探针尚未执行）见 `docs/live-verification-report.md`
 - 工具结果：JSON 对象结果在 text 块之外同时携带 MCP `structuredContent`
   （两者同源，text 逐字节不变；非对象 JSON、纯文本与错误结果不带）
