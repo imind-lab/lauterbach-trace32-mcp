@@ -95,6 +95,12 @@ fn prepare_skill_script(
             .chars()
             .any(|character| character.is_ascii_control())
     {
+        // The CRLF copy (if one was just written) belongs to a call that is
+        // now rejected; remove it here because the caller's `TempScript`
+        // guard is only built after this function returns successfully.
+        if let Some(path) = &prepared.temp_copy {
+            let _ = std::fs::remove_file(path);
+        }
         return Err(Error::InvalidArgument(UNSUPPORTED_PATH_MESSAGE.to_owned()));
     }
     Ok(PreparedScript {

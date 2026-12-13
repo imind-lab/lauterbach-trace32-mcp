@@ -65,6 +65,17 @@ const UDP_HANDSHAKE_WAIT: Duration = Duration::from_millis(500);
 /// `--timeout` only ever applied to the receive phase before.
 const SEND_GRACE: Duration = Duration::from_secs(10);
 
+/// Whether `status` is a status code the client can interpret.
+///
+/// `Response::decode` accepts any 2+ byte buffer, so an unverified UDP
+/// adaptation prefix can shift a payload into a coincidental id match with
+/// an arbitrary status byte. Only documented codes (success, the standard
+/// errors, the FN families, and the fatal code) make a candidate trustworthy;
+/// anything else is still usable when no better candidate exists.
+fn known_status(status: u8) -> bool {
+    matches!(status, 0 | 2 | 3 | 6 | 90..=93 | 113 | 255)
+}
+
 /// Minimum spacing between duplicate-triggered request replays, so a peer
 /// bouncing our own message back cannot drive the calls into a resend
 /// livelock at network speed.
@@ -641,19 +652,32 @@ impl UdpTransport {
                     }
                     // The 3-byte adaptation prefix on the wire is
                     // unverified (protocol-spec §4.2/§4.8): try the stripped
-                    // form and the raw datagram. Prefer whichever decodes to
-                    // a response for this request; a stripped form that
+                    // form and the raw datagram. A stripped form that
                     // decodes to a wrong id or a keepalive must not be
                     // trusted over the raw bytes, so both candidates get a
-                    // chance before the message is discarded.
+                    // chance before the message is discarded. `Response`
+                    // accepts almost any 2+ byte buffer, and a shifted
+                    // payload can coincidentally carry the requested id; a
+                    // candidate whose status is a documented code therefore
+                    // wins over one with an undecodable status byte, and the
+                    // stripped (protocol-default) form breaks ties.
                     let stripped = udp::split_response(&message)
                         .ok()
-                        .and_then(|stripped| Response::decode(stripped).ok());
-                    let mut candidates =
-                        stripped.into_iter().chain(Response::decode(&message).ok());
-                    if let Some(response) = candidates
-                        .find(|response| response.status != KEEPALIVE_STATUS && response.id == id)
-                    {
+                        .and_then(|stripped| Response::decode(stripped).ok())
+                        .filter(|response| {
+                            response.status != KEEPALIVE_STATUS && response.id == id
+                        });
+                    let raw = Response::decode(&message).ok().filter(|response| {
+                        response.status != KEEPALIVE_STATUS && response.id == id
+                    });
+                    let mut candidates: Vec<Response> =
+                        [stripped, raw].into_iter().flatten().collect();
+                    let chosen = candidates
+                        .iter()
+                        .position(|response| known_status(response.status))
+                        .map(|index| candidates.swap_remove(index))
+                        .or_else(|| candidates.into_iter().next());
+                    if let Some(response) = chosen {
                         return Ok(response);
                     }
                     // Reassembly artifacts — tail fragments of a message

@@ -569,6 +569,49 @@ async fn document_names_may_contain_dot_dot_within_one_entry() {
 
 #[cfg(unix)]
 #[tokio::test]
+async fn listing_omits_document_names_the_reader_rejects() {
+    // A colon is legal in a Unix file name but is a drive/stream qualifier
+    // for the reader. Advertising it would hand clients a documented
+    // resource whose read always fails.
+    let dir = TempDir::new("docs-colon-name");
+    let pdf_dir = dir.path().join("pdf");
+    fs::create_dir_all(&pdf_dir).expect("create pdf dir");
+    fs::write(pdf_dir.join("debug:v1.pdf"), b"%PDF-1.4 fake").expect("write colon pdf");
+    fs::write(pdf_dir.join("plain.pdf"), b"%PDF-1.4 fake").expect("write plain pdf");
+
+    let server = T32Server::new(test_config(dir.path().to_path_buf(), None));
+    let client = connect_server(server).await;
+
+    let listing = client.list_resources(None).await.expect("list resources");
+    let uris: Vec<&str> = listing
+        .resources
+        .iter()
+        .map(|resource| resource.uri.as_str())
+        .collect();
+    assert!(
+        uris.contains(&"trace32://docs/plain.pdf"),
+        "the readable entry stays listed: {uris:?}"
+    );
+    assert!(
+        !uris.contains(&"trace32://docs/debug:v1.pdf"),
+        "the unreadable entry is omitted: {uris:?}"
+    );
+
+    let result = client
+        .read_resource(ReadResourceRequestParams::new(
+            "trace32://docs/debug:v1.pdf",
+        ))
+        .await;
+    assert!(
+        matches!(result, Err(ServiceError::McpError(_))),
+        "the reader still rejects the name, got {result:?}"
+    );
+
+    client.cancel().await.expect("cancel client");
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn document_read_extracts_text_through_the_pdf_cache_seam() {
     use std::os::unix::fs::PermissionsExt;
 

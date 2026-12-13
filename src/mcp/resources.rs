@@ -131,7 +131,14 @@ pub fn list(config: &Config) -> Vec<Resource> {
                 continue;
             }
             if let Some(name) = path.file_name().and_then(|name| name.to_str()) {
-                names.push(name.to_owned());
+                // Advertise only names the reader will serve: a Unix file
+                // named `debug:v1.pdf` is a legal directory entry but
+                // `validate_document_name` rejects it (drive/stream
+                // qualifier), and a listed resource that cannot be read is a
+                // hard error for clients that iterate the listing.
+                if validate_document_name(name).is_ok() {
+                    names.push(name.to_owned());
+                }
             }
         }
     }

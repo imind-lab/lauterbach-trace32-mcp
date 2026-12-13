@@ -139,12 +139,19 @@ fn type_regex() -> &'static [Regex; 5] {
 /// that are blank or start with `;` or `//` (after leading whitespace). The
 /// first complete JSON object inside it is the header:
 ///
-/// * no `{` in the block, or a block that is not a JSON value at all →
-///   `Ok(None)` (no header; callers skip validation and argument passing);
-/// * a malformed or non-object JSON value → `Err` with the frozen message.
+/// * no complete object in the block → `Ok(None)` (no header; callers skip
+///   validation and argument passing). Prose may contain brackets
+///   ("see [README] for usage") or brace placeholders ("{name}") without
+///   being mistaken for a header;
+/// * object-looking JSON (`{` followed by optional whitespace and `"` or
+///   `}`) that never parses into an object → `Err` with the frozen message;
+/// * a complete object with a non-object JSON value elsewhere in the block
+///   (`[1, 2]`, `"text"`) → `Err` "expected a JSON object".
 ///
-/// A prose prefix before the first `{` is tolerated ("meta: {...}"), so
-/// scripts may decorate their header block with human-readable lines.
+/// Text after a complete object in the same comment block (an explanatory
+/// line, a trailing note) is ignored, and a prose prefix before the first
+/// `{` is tolerated ("meta: {...}"), so scripts may decorate their header
+/// block with human-readable lines.
 pub fn parse_header(bytes: &[u8]) -> Result<Option<ScriptHeader>, String> {
     let text = std::str::from_utf8(bytes)
         .map_err(|error| format!("script header is not valid JSON: {error}"))?;
@@ -168,26 +175,59 @@ pub fn parse_header(bytes: &[u8]) -> Result<Option<ScriptHeader>, String> {
         }
     }
 
-    // A JSON value may start with `{` (object) or `[`/`"` (non-object
-    // headers, which are rejected); a block with no JSON opener at all is
-    // plain prose and means "no header".
-    let candidate = match block.find('{').or_else(|| block.find('[')) {
-        Some(start) => &block[start..],
-        None => match trimmed_nonempty(&block) {
-            // A block that parses as a JSON value but has no brace is a
-            // non-object header (for example `[1, 2]`); reject it. A block
-            // that does not parse is prose.
-            Some(candidate) => candidate,
-            None => return Ok(None),
-        },
-    };
+    // Try every `{` in the block, left to right; the first one that parses
+    // into a complete JSON object is the header. Only object-looking braces
+    // (`{` then optional whitespace then `"` or `}`) count as header
+    // attempts, so a prose placeholder such as `{name}` is skipped instead
+    // of failing the whole script. A `{` in the same block before the header
+    // that looks like JSON but does not parse keeps the frozen malformed
+    // message when no later candidate succeeds.
+    let mut saw_json_attempt = false;
+    let mut first_error: Option<String> = None;
+    for (start, _) in block.match_indices('{') {
+        let candidate = &block[start..];
+        if !looks_like_json_object(candidate) {
+            continue;
+        }
+        saw_json_attempt = true;
+        let mut values = serde_json::Deserializer::from_str(candidate).into_iter::<Value>();
+        match values.next() {
+            Some(Ok(value)) if value.is_object() => {
+                return Ok(Some(header_from_value(value)?));
+            }
+            Some(Ok(_)) => {}
+            Some(Err(error)) => {
+                first_error.get_or_insert_with(|| error.to_string());
+            }
+            None => {}
+        }
+    }
+    if let Some(error) = first_error {
+        return Err(format!("script header is not valid JSON: {error}"));
+    }
+    debug_assert!(!saw_json_attempt, "a parsed object returns above");
 
-    let value: Value = serde_json::from_str(candidate)
-        .map_err(|error| format!("script header is not valid JSON: {error}"))?;
-    if !value.is_object() {
+    // A block without any object-looking brace may still be a non-object
+    // JSON header (`[1, 2]`, `"text"`); a block that does not parse as one
+    // single JSON value is plain prose and means "no header".
+    if trimmed_nonempty(&block).is_some() {
         return Err("script header is not valid JSON: expected a JSON object".to_owned());
     }
-    Ok(Some(header_from_value(value)?))
+    Ok(None)
+}
+
+/// Whether text starting with `{` looks like the beginning of a JSON object
+/// (`{`, optional whitespace, then `"` for a member or `}` for an empty
+/// object). Used to tell a malformed intended header from a prose brace.
+fn looks_like_json_object(text: &str) -> bool {
+    let mut characters = text.chars();
+    if characters.next() != Some('{') {
+        return false;
+    }
+    matches!(
+        characters.find(|character| !character.is_whitespace()),
+        Some('"') | Some('}')
+    )
 }
 
 /// Trim a comment block and keep it only when it is in fact a single JSON

@@ -292,6 +292,37 @@ async fn get_window_content_returns_text_and_truncation() {
 }
 
 #[tokio::test]
+async fn get_window_content_reports_the_server_byte_count_not_the_lossy_length() {
+    // A non-UTF-8 window byte decodes to a 3-byte U+FFFD; `bytes_read` must
+    // stay the server's actual byte count so offset paging does not skip raw
+    // bytes, and `truncated` must not flip because the decoded text grew.
+    let (listener, port) = bind_tcp().await;
+    let server = run_server(listener, |_| {
+        let mut payload = (2u32).to_le_bytes().to_vec();
+        payload.extend_from_slice(&[0xB0, b'A']);
+        Some((0, payload))
+    })
+    .await;
+
+    let context = connected_context(port).await;
+    let output = call(
+        "get_window_content",
+        &context,
+        json!({"command": "List", "requested": 4}),
+    )
+    .await
+    .expect("a window read with non-UTF-8 bytes must succeed");
+    let value = json_output(output);
+    assert_eq!(value["bytes_read"], json!(2));
+    assert_eq!(value["truncated"], json!(false));
+    assert_eq!(value["text"], json!("\u{FFFD}A"));
+
+    let mut client = disconnect(&context).await;
+    client.disconnect().await.unwrap();
+    server.await.unwrap();
+}
+
+#[tokio::test]
 async fn get_window_content_clamps_a_reply_count_at_requested_minus_one() {
     // The official client clamps the server's reported count at
     // `requested - 1` when it is `>= requested`; mirror that defense so an

@@ -698,11 +698,31 @@ pub fn run_practice_script(context: ToolContext, arguments: Value) -> ToolFuture
             prepared.temp_copy.clone()
         });
 
+        // The caller's path is sent exactly as given (frozen behavior), but
+        // the server-generated CRLF copy is quoted: a Windows %TEMP% path can
+        // contain spaces, and T32 would split `DO C:\Users\John Smith\...`
+        // at the first space. The copy name cannot contain a quote or a
+        // control character and still be representable as a DO argument.
+        let do_path = match &prepared.temp_copy {
+            Some(path) => {
+                if prepared.do_path.contains('"')
+                    || prepared.do_path.chars().any(|ch| ch.is_ascii_control())
+                {
+                    let _ = std::fs::remove_file(path);
+                    return Err(Error::InvalidArgument(
+                        "script path contains an unsupported character".to_owned(),
+                    ));
+                }
+                format!("\"{}\"", prepared.do_path)
+            }
+            None => prepared.do_path.clone(),
+        };
+
         let mut slot = context.client.lock().await;
         let client = slot.as_mut().ok_or(Error::NotConnected)?;
         run_script_file(
             client,
-            &prepared.do_path,
+            &do_path,
             &prepared.args_suffix,
             &script_path,
             timeout,

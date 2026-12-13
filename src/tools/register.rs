@@ -563,11 +563,16 @@ pub(crate) async fn all_registers_value(
     for name in names {
         // A register that cannot be read keeps its slot as `null`, so a
         // partial enumeration is distinguishable from a complete one
-        // (docs/tool-spec.md: the failed element is `null`).
+        // (docs/tool-spec.md: the failed element is `null`). With a unit
+        // filter active the failed read's unit is unknown, so it cannot be
+        // attributed to the requested unit and is omitted instead; a
+        // filtered result therefore contains register objects only.
         let object = match read_register_object(client, &name, core, raw_core).await {
             Ok(object) => object,
             Err(_) => {
-                registers.push(Value::Null);
+                if unit_filter.is_none() {
+                    registers.push(Value::Null);
+                }
                 continue;
             }
         };

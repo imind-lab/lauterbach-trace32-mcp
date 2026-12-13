@@ -32,6 +32,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - server instructions：配置了额外实例端口时，在 Skills 段之后、hints 之前追加
   固定 Instances 段（列出额外端口与按调用 `instance`/`manage_instances` 用法）；
   未配置额外端口时默认文本逐字节不变。
+- `run_command` 新增可选 `device_prompt` 前缀（如 `B::`、`::`）：仅接受 ASCII
+  字母/数字与成对 `::`、最长 10 字节，`{command}` 渲染位置显示实际执行文本
+  `{device_prompt}{command}`。
 
 ### Changed
 - 工具面由 60 增至 61（新增 `manage_instances`）；其余 60 个工具在未传
@@ -90,6 +93,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `--port 0` / `T32_PORT=0` 在启动期报配置错误（端口 0 是哨兵值，不是 Remote
   API 端点），与其他端口选择器一致。
 - `scripts/release_verify.py` 的工具数期望由 60 更新为 61。
+- `get_source_location` 的 `address` 在拼入 `sYmbol.FUNCTION(...)` 前经字符集
+  校验（ASCII 字母/数字与 `_ . : * ? - + < > $ \ / [ ]`）；`readonly` 下该
+  Read 类工具不再能被注入任意 PRACTICE 表达式，非法值在发出请求前报
+  `ValueError`。
+- `break_` 的有界重试只针对 "target running" 类瞬态拒绝；超时等其他错误立即
+  失败，不再为每次重试各等一个客户端超时。
+- LF→CRLF 临时副本路径在 `DO` 命令中加引号（Windows `%TEMP%` 含空格时可用）；
+  `run_practice_script`/`run_skill_script` 因 DO 路径含引号或控制字符而拒绝时
+  删除已创建的临时副本。
+- 脚本头解析接受前后散文（如 `[README]`、`{name}` 占位符）与完整 JSON 对象
+  之后的说明文字；对象形（`{` 后为 `"` 或 `}`）但 JSON 非法的头部仍按规则 3
+  报错。
+- `get_window_content.bytes_read` 报告 T32 实际返回的字节数（经
+  `requested - 1` 钳制）；非 UTF-8 字节经有损解码后不再因文本变长而误报
+  截断或偏移。
+- UDP 响应解码在同一请求 id 的剥离/原始候选之间优先选择状态码可识别的
+  响应，未知状态不再抢占可信响应。
+- `trace32://docs` 列表只公布资源读取器接受的文档名（含 `:`/`\` 等不可读
+  名称不再广告）。
+- 带 `unit` 过滤的 `read_all_registers` 省略读取失败的寄存器项，结果不再混入
+  裸 `null`；未过滤时保留 `null` 槽位以显示部分枚举。
+- `list_trace32_docs`/`search_trace32_docs` 的列表按缓存文件名形状定位，不再
+  逐个哈希 PDF；PDF 校验和在进程内按路径+长度+修改时间记忆，重复检索不再
+  整读未变化的 PDF。
+- `disassemble` 在 capstone 解码前释放实例连接锁，解码不再阻塞同实例的其他
+  调用。
+- `docs/tool-spec.md` 与实现对齐：状态码 6/90–93 按操作族映射、PRACTICE 结果
+  `0x0002`/`0x0004` 的 u64 回退、JSON 键序不是跨工具契约、`get_context`
+  示例按键插入序排列。
 
 ## [0.1.0] - 2026-12-13
 

@@ -33,7 +33,7 @@
 
 #### JSON 键序与数值表示
 
-- 所有成功 JSON 对象按**键名字典序**（ASCII 升序）输出。本文件每个条目的字段都按该顺序列出。
+- JSON 对象键序**不构成跨工具契约**：实现按字段插入序输出（`serde_json` 的 `preserve_order`）；客户端不得依赖字典序，需要逐字节匹配时以契约测试冻结的文本为准（例如 `tests/e2e_tools.rs` 对 `get_system_info` 的键序断言）。
 - JSON 数组保持业务顺序（如寄存器枚举序、调用栈帧序、文档文件名升序）。
 - 整数以 JSON integer 表示；浮点以 JSON number 表示；`NaN`/`±Inf` 无法用 JSON 表示，落入 `json!` 时变为 `null`。
 - 字符串中的十六进制：
@@ -87,7 +87,7 @@
 | `ApiConnectionError` | 连接/传输失败、文档检索任务失败 | `TRACE32 connection error: {0}` | 固定文本 |
 | `CommandError` | PRACTICE 命令失败 | `{0}` | 固定文本 |
 | `FunctionError` | PRACTICE 函数求值失败；状态码 2/3/113/255 | `TRACE32 function evaluation failed: {0}` | 固定文本 |
-| `MemoryReadAccessError` | 内存读失败；状态码 6 | `TRACE32 memory read failed: {0}` | 固定文本 |
+| `MemoryReadAccessError` | 内存读失败；内存读操作的状态码 6 | `TRACE32 memory read failed: {0}` | 固定文本 |
 | `MemoryWriteAccessError` | 内存写失败 | `TRACE32 memory write failed: {0}` | 固定文本 |
 | `RegisterError` | 寄存器访问失败/未找到/参数错（三种变体统一为该类别） | `TRACE32 register access failed: {0}` / `Register not found: {0}` / `Register parameter error: {0}` | 固定文本 |
 | `BreakpointError` | 断点操作失败、断点地址错 | `TRACE32 breakpoint operation failed: {0}` / `Breakpoint address error: {0}` | 固定文本 |
@@ -104,14 +104,14 @@
 
 #### T32 状态码映射
 
-客户端把每次 RCL 调用的状态字节转为上述类别；状态码优先于操作族：
+客户端把每次 RCL 调用的状态字节转为上述类别。`90`–`93`（FN1–FN4）与 `6`（访问超时）按操作族解析——任何操作都可能超时，类别应指明实际受害的操作；其余状态码优先于操作族：
 
 | 状态码 | 结果 |
 |---|---|
 | `0` | 成功 |
 | `2` | `FunctionError`，默认消息 `target running (T32_ERR_STD_RUNNING)` |
 | `3` | `FunctionError`，默认消息 `target not running (T32_ERR_STD_NOTRUNNING)` |
-| `6` | `MemoryReadAccessError`，默认消息 `access timeout, target running` |
+| `6` | 按操作族映射（内存读 → `MemoryReadAccessError`、内存写 → `MemoryWriteAccessError`、寄存器 → `RegisterError` 等），默认消息 `access timeout, target running` |
 | `90`–`93` | 按操作族（FN1–FN4）映射，见下表 |
 | `113` | `FunctionError`，默认消息 `T32_ERR_STD_FAILED` |
 | `255` | `FunctionError`，默认消息 `T32_ERR_STD_FATAL` |
@@ -1362,8 +1362,8 @@ running"类拒绝（瞬态拒绝，bug #8 真机观测）时**有界重试**—�
 | 类型码 | 结果文本处理 | JSON |
 |---:|---|---|
 | `0x0001` | 去空白后为 `TRUE()` / `FALSE()` | bool；其他文本 → 去空白后的字符串 |
-| `0x0002` | 可带 `0b` 前缀，按二进制解析为 i64 | 整数；解析失败 → 原始文本字符串 |
-| `0x0004` | 可带 `0x` 前缀，按十六进制解析为 i64 | 整数；解析失败 → 原始文本字符串 |
+| `0x0002` | 可带 `0b` 前缀，按二进制解析为 i64（再试 u64） | 整数；解析失败 → 原始文本字符串 |
+| `0x0004` | 可带 `0x` 前缀，按十六进制解析为 i64（再试 u64） | 整数；解析失败 → 原始文本字符串 |
 | `0x0008` | 去掉末尾 `.`，按十进制解析为 i64（再试 u64） | 整数；解析失败 → 原始文本字符串 |
 | `0x0010` | 去空白后按 f64 解析 | 有限值 → 浮点；NaN/inf → `null`；`SNAN`/`-SNAN`/`NAN`/`NaN` → `null`；其他失败 → 去空白后的字符串 |
 | `0x0400` | 去掉最后一个字符（时间单位，按 UTF-8 字符边界），按 f64 解析 | 浮点；解析失败 → 原始文本字符串 |
@@ -1425,13 +1425,13 @@ AArch64 SPR 回退：
 - 读数达到上限仍未见到哨兵行 → 无法归因，按成功返回（文档化限制）；
 - 消息区同一行会被 T32 重复返回多次（每个打开的 AREA 窗口一份），去重依赖文本比较而非读数。
 
-**LF 行尾兼容**：T32（R.2023.02 真机验证）对 **LF-only** 脚本文件解析错乱（例如 `GLOBAL &g1=4711` 报 "illegal macro name"，宏赋值失效、脚本文本错位执行——实测一块来自 Linux 环境的 LF 板级脚本因此从未加载 ELF）。工具在 `DO` 前读取脚本文件字节：检测到裸 `\n`（前一字节非 `\r`）时，把全部行尾归一为 CRLF 写入唯一的临时副本（`%TEMP%/t32-mcp-script-<pid>-<n>-<nonce>-<attempt>.cmm`，以 `create_new`/O_EXCL 创建——绝不跟随或覆盖已存在的文件/符号链接）并 `DO` 该副本；否则直接 `DO` 原路径。等待模式在 `DO` 完成后删除副本；fire-and-forget 模式保留副本（T32 可能仍在读取）。文件不可打开（缺失/权限）或副本写入失败 → 回退 `DO` 原路径（由 T32 报告其自身错误，保持既有行为）。真实存在的**非常规文件**（FIFO、目录、设备）与超过 `MAX_SCRIPT_BYTES = 16 MiB` 的文件在读取前即拒绝（`ValueError`，不会阻塞 worker）。成功文本仍报**原始** `script_path`。等待与 fire-and-forget 两种模式同样处理。
+**LF 行尾兼容**：T32（R.2023.02 真机验证）对 **LF-only** 脚本文件解析错乱（例如 `GLOBAL &g1=4711` 报 "illegal macro name"，宏赋值失效、脚本文本错位执行——实测一块来自 Linux 环境的 LF 板级脚本因此从未加载 ELF）。工具在 `DO` 前读取脚本文件字节：检测到裸 `\n`（前一字节非 `\r`）时，把全部行尾归一为 CRLF 写入唯一的临时副本（`%TEMP%/t32-mcp-script-<pid>-<n>-<nonce>-<attempt>.cmm`，以 `create_new`/O_EXCL 创建——绝不跟随或覆盖已存在的文件/符号链接）并 `DO` 该副本（副本路径以双引号包裹：Windows `%TEMP%` 可能含空格，未加引号会被 T32 截断；调用方原始路径仍按原样发送）；否则直接 `DO` 原路径。等待模式在 `DO` 完成后删除副本；fire-and-forget 模式保留副本（T32 可能仍在读取）。文件不可打开（缺失/权限）或副本写入失败 → 回退 `DO` 原路径（由 T32 报告其自身错误，保持既有行为）。真实存在的**非常规文件**（FIFO、目录、设备）与超过 `MAX_SCRIPT_BYTES = 16 MiB` 的文件在读取前即拒绝（`ValueError`，不会阻塞 worker）。成功文本仍报**原始** `script_path`。等待与 fire-and-forget 两种模式同样处理。
 
 文件读取在 `spawn_blocking` 中、且在持有实例连接锁之前完成；头部校验与 CRLF 副本同样不占用连接锁。
 
 **脚本头部声明式校验（`script_args` 提供时）**：借鉴官方 t32mcp 的 PRACTICE 脚本头部契约（见 `docs/official-t32mcp-review.md` P0-2）。工具首先读取 `script_path` 引用的本地文件（**server 与脚本同机部署时**；读取失败 → 校验与传参整体跳过，行为与未提供 `script_args` 一致）：
 
-1. 解析文件**起始注释块**（`;` 或 `//` 前缀行，含空行）中的首个完整 JSON 对象——脚本头部。头部声明：
+1. 解析文件**起始注释块**（`;` 或 `//` 前缀行，含空行）中的首个完整 JSON 对象——脚本头部。注释放文本中的方括号（`see [README]`）与非 JSON 的 `{name}` 占位符视为散文，不构成头部；完整对象之后的同块文本（补充说明行）忽略；形如 JSON 对象（`{` 后接可选空白与 `"` 或 `}`）却无法解析为对象 → 规则 3 的错误。头部声明：
    - `interface`（可选）：脚本接口版本；`> 1`（`SCRIPT_INTERFACE_VERSION`）→ 拒绝；`0` 或其他 ≠ 1 → 拒绝；
    - `strict`（可选，布尔）：由 `run_skill_script` 在 `strict` 执行策略下强制（脚本须声明 `"strict": true`，否则拒绝且不发送 RCL 请求），`run_practice_script` 只解析不强制；
    - `arguments`（可选，对象）：每个参数名 → `{type|pattern|enum}`（**三选一**，多填或未知键 → 拒绝）+ `optional`（布尔，默认 false）；
@@ -1781,6 +1781,8 @@ JSON 数组，每项为 `read_register` 的寄存器对象（字段可省略）�
 [{"core":0,"name":"PC","unit":"CPU","value":389504},{"fvalue":1.5,"name":"F0","unit":"FPU"}]
 ```
 
+未指定 `unit` 时，单个寄存器读取失败的元素为 `null`（保留槽位，使部分枚举可与完整枚举区分）；指定 `unit` 时，读取失败的寄存器单元未知，无法证明属于所请求单元，因此**省略**而不放入 `null`——过滤结果只含寄存器对象。
+
 **错误**
 
 - 未连接 → `RuntimeError`
@@ -1791,7 +1793,7 @@ JSON 数组，每项为 `read_register` 的寄存器对象（字段可省略）�
 
 **依赖**：活动连接；目标 halted。
 
-**降级**：无（单个寄存器序列化失败时该元素为 `null`，实际不会发生）。
+**降级**：单个寄存器读取失败时，未过滤结果中该元素为 `null`；指定 `unit` 时该元素省略（见 §成功结果）。
 
 ### `write_register`
 
@@ -2153,7 +2155,7 @@ JSON 数组；每项：
 **成功结果**
 
 ```json
-{"cpu":"Cortex-A53","function":"main","lr":"0x5f100","pc":"0x5f180","source_file":"main.c","source_line":42,"sp":"0x8000","state":2,"state_name":"stopped"}
+{"cpu":"Cortex-A53","lr":"0x5f100","sp":"0x8000","state":2,"state_name":"stopped","pc":"0x5f180","function":"main","source_file":"main.c","source_line":42}
 ```
 
 - `state`/`state_name`：同 `get_state`；失败为 `null`。
@@ -2179,7 +2181,7 @@ JSON 数组；每项：
 
 | 参数 | 类型 | 必填 | 默认 | 允许值 / 说明 |
 |---|---|---|---|---|
-| `address` | string | 否 | 当前 PC | 地址文本；可解析的地址归一化为 `D:0x…`（避免访问类形式双重加前缀），符号名原样拼入 `D:` 前缀 |
+| `address` | string | 否 | 当前 PC | 地址文本；可解析的地址归一化为 `D:0x…`（避免访问类形式双重加前缀），符号名经字符集校验（ASCII 字母、数字与 `_` `.` `:` `*` `?` `-` `+` `<` `>` `$` `\` `/` `[` `]`）后拼入 `D:` 前缀；括号、引号、逗号、空白与赋值/运算符 → `ValueError`（防止经由 `sYmbol.FUNCTION(...)` 执行 PRACTICE 表达式） |
 
 **成功结果**
 
@@ -2192,7 +2194,10 @@ JSON 数组；每项：
 
 **错误**
 
-- 仅未连接 → `RuntimeError`。地址不解析、不校验；无效地址只导致符号字段为 `null`。
+- 仅未连接 → `RuntimeError`。
+- `address` 含不允许字符 → `ValueError`：
+  `Invalid arguments: invalid source address: "<address>" (allowed: ASCII letters, digits, and '_ . : * ? - + < > $ \ / [ ]' characters)`，在发送任何 RCL 请求前返回。
+- 语法合法但目标侧无法解析的地址只导致符号字段为 `null`。
 
 **副作用**：无。
 
@@ -2525,9 +2530,11 @@ PowerView 核焦点、目标状态与状态行，以及可选的寄存器快照�
 
 - `reached=true` 的条件：轮询 `get_state` 观测到状态码 2（halted）。
 - 零超时时不轮询，直接进入超时分支（即使目标已 halted）。
-- 超时分支总会尝试 `break_`，**有界重试**：最多 3 次、间隔 100 ms（单次
-  `Break` 被拒不应把目标留在 running）；任一次成功即 halt 并附 PC/符号
-  字段，全部失败才只附失败说明。
+- 超时分支总会尝试 `break_`，**仅对 `target running` 类瞬态拒绝有界重试**：
+  最多 3 次、间隔 100 ms（单次 `Break` 被拒不应把目标留在 running）；任一次
+  成功即 halt 并附 PC/符号字段，全部失败才只附失败说明。其他错误（超时、传输
+  失败、其他原因的拒绝）立即停止，不再重试——否则会把实例锁多占用数个客户端
+  超时。
 
 **错误**
 
@@ -2980,7 +2987,7 @@ PowerView 核焦点、目标状态与状态行，以及可选的寄存器快照�
 ```
 
 - `text`：窗口文本（lossy UTF-8，截止到 T32 报告的 actual 字节数）。
-- `bytes_read`：实际字节数。
+- `bytes_read`：T32 报告的实际字节数（经 `requested - 1` 上限钳制）。即使非 UTF-8 字节在 lossy 解码后使 `text` 的 UTF-8 长度变长，也报该原始字节数，供 `offset + bytes_read` 分页。
 - `truncated`：`bytes_read > 0 && bytes_read >= requested - 1` 时 true（空窗口恒为 false），提示调用方用 `offset` 分页。
 
 **错误**

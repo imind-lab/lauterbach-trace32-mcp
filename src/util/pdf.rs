@@ -13,6 +13,7 @@
 //! yields [`Error::Unsupported`], a deadline breach yields [`Error::Timeout`],
 //! and a non-zero exit yields [`Error::Command`] with captured stderr.
 
+use std::collections::HashMap;
 use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::fs;
@@ -20,7 +21,8 @@ use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, Instant};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant, SystemTime};
 
 use md5::{Digest, Md5};
 
@@ -127,17 +129,50 @@ impl PdfCache {
         Ok(text)
     }
 
-    /// The cache file the extracted text of `pdf` lives in, whether it
-    /// exists yet or not (`<root>/<stem>.<md5>.txt`).
+    /// An existing cache file for `pdf`, found without hashing the PDF.
     ///
-    /// Returns `None` when the PDF has no file name to cache under or its
-    /// checksum cannot be read. Callers that advertise the path (the
-    /// documentation tools' `txt_path` field) ask `PdfCache` itself so the
-    /// reported name can never drift from the real cache addressing.
-    pub fn cache_path_for(&self, pdf: &Path) -> Option<PathBuf> {
-        let checksum = file_md5(pdf).ok()?;
-        let stem = pdf.file_stem()?;
-        Some(content_path(&self.root, stem, &checksum))
+    /// Cache entries are content-addressed (`<root>/<stem>.<md5>.txt`), so
+    /// their shape identifies them from the name alone. Listing callers
+    /// (the documentation tools' `txt_path` field) use this instead of
+    /// [`Self::extract`]'s checksum path, which would read every PDF in the
+    /// installation in full on every request. When several versions of one
+    /// document exist, the most recently modified entry wins.
+    ///
+    /// Returns `None` when the PDF has no UTF-8 file name to cache under or
+    /// no cache entry currently exists.
+    pub fn existing_cache_path(&self, pdf: &Path) -> Option<PathBuf> {
+        let stem = pdf.file_stem()?.to_str()?;
+        let prefix = format!("{stem}.");
+        let mut newest: Option<(SystemTime, PathBuf)> = None;
+        for entry in fs::read_dir(&self.root).ok()?.flatten() {
+            let Ok(file_name) = entry.file_name().into_string() else {
+                continue;
+            };
+            let Some(rest) = file_name.strip_prefix(&prefix) else {
+                continue;
+            };
+            // `<md5>.txt` is exactly 36 characters; anything else under the
+            // stem prefix is not a cache version.
+            if rest.len() != 36 || !rest.ends_with(".txt") {
+                continue;
+            }
+            // The first 32 bytes are the checksum; test bytes (not a str
+            // slice) so a non-ASCII file name cannot split a character.
+            if !rest.as_bytes()[..32].iter().all(u8::is_ascii_hexdigit) {
+                continue;
+            }
+            let Ok(metadata) = entry.metadata() else {
+                continue;
+            };
+            if !metadata.is_file() {
+                continue;
+            }
+            let modified = metadata.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+            if newest.as_ref().is_none_or(|(time, _)| modified > *time) {
+                newest = Some((modified, entry.path()));
+            }
+        }
+        newest.map(|(_, path)| path)
     }
 
     fn cache_path(&self, stem: &std::ffi::OsStr, checksum: &str) -> PathBuf {
@@ -230,7 +265,42 @@ fn cached_text(root: &Path, stem: &std::ffi::OsStr, checksum: &str) -> Option<St
     Some(String::from_utf8_lossy(&bytes).into_owned())
 }
 
+/// One memoized PDF checksum.
+struct ChecksumEntry {
+    len: u64,
+    modified: Option<SystemTime>,
+    checksum: String,
+}
+
+/// Process-wide checksum memo keyed by path.
+///
+/// Listing and searching the documentation scans every PDF; a search then
+/// extracts each one, asking for the same checksum again. Without the memo
+/// every request re-reads whole PDFs even when all extractions are cached.
+/// Entries are invalidated by length and modification time, so a rewritten
+/// PDF is re-hashed; a same-length rewrite that also keeps the old mtime
+/// (filesystem timestamp granularity) would stay cached until it changes
+/// again.
+fn checksum_cache() -> &'static Mutex<HashMap<PathBuf, ChecksumEntry>> {
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, ChecksumEntry>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
 fn file_md5(path: &Path) -> Result<String> {
+    // A metadata probe lets a memo hit avoid opening (and reading) the PDF;
+    // when metadata itself fails, the open below still reports the usual
+    // error.
+    let probe = fs::metadata(path).ok();
+    let len = probe.as_ref().map(std::fs::Metadata::len);
+    let modified = probe.as_ref().and_then(|metadata| metadata.modified().ok());
+    if let (Some(len), Ok(cache)) = (len, checksum_cache().lock())
+        && let Some(entry) = cache.get(path)
+        && entry.len == len
+        && entry.modified == modified
+    {
+        return Ok(entry.checksum.clone());
+    }
+
     let mut file = fs::File::open(path).map_err(|error| {
         Error::Command(format!("failed to open PDF '{}': {error}", path.display()))
     })?;
@@ -249,6 +319,16 @@ fn file_md5(path: &Path) -> Result<String> {
     let mut hex = String::with_capacity(32);
     for byte in hasher.finalize() {
         let _ = write!(hex, "{byte:02x}");
+    }
+    if let (Some(len), Ok(mut cache)) = (len, checksum_cache().lock()) {
+        cache.insert(
+            path.to_path_buf(),
+            ChecksumEntry {
+                len,
+                modified,
+                checksum: hex.clone(),
+            },
+        );
     }
     Ok(hex)
 }
@@ -407,4 +487,56 @@ fn read_pipe(mut pipe: impl Read) -> io::Result<Vec<u8>> {
 fn terminate(child: &mut Child) {
     let _ = child.kill();
     let _ = child.wait();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn temp_pdf(label: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or_default();
+        std::env::temp_dir().join(format!(
+            "t32-mcp-pdf-md5-{label}-{}-{nanos}.pdf",
+            std::process::id()
+        ))
+    }
+
+    #[test]
+    fn checksums_are_memoized_by_length_and_modification_time() {
+        let path = temp_pdf("memo");
+        fs::write(&path, b"%PDF-1.4 first").expect("write pdf");
+        let first = file_md5(&path).expect("hash first version");
+
+        // A same-size rewrite may keep the timestamp (coarse granularity);
+        // force a different length so invalidation is observable.
+        fs::write(&path, b"%PDF-1.4 second version").expect("rewrite pdf");
+        let second = file_md5(&path).expect("hash second version");
+        assert_ne!(first, second, "a changed PDF must be re-hashed");
+        assert_eq!(second, file_md5(&path).expect("hash cached version"));
+
+        let _ = fs::remove_file(&path);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_unchanged_pdf_is_not_reopened_on_a_memo_hit() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let path = temp_pdf("unreadable");
+        fs::write(&path, b"%PDF-1.4 memo").expect("write pdf");
+        let first = file_md5(&path).expect("hash pdf");
+
+        // Metadata still succeeds, but opening for read does not. A memo hit
+        // must return the recorded checksum without opening the file.
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).expect("chmod pdf");
+        let cached = file_md5(&path).expect("memo hit must not reopen the file");
+        assert_eq!(first, cached);
+
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).expect("restore chmod");
+        let _ = fs::remove_file(&path);
+    }
 }

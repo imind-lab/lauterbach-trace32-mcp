@@ -1335,8 +1335,9 @@ async fn window_content_round_trip() {
     });
 
     let mut client = connect_client(port).await;
-    let text = client.window_content("List", 4096, 0, 0x41).await.unwrap();
+    let (text, bytes_read) = client.window_content("List", 4096, 0, 0x41).await.unwrap();
     assert_eq!(text, "Hello, World!");
+    assert_eq!(bytes_read, 13);
 
     client.disconnect().await.unwrap();
     server.await.unwrap();
@@ -1453,8 +1454,9 @@ async fn window_content_tolerates_a_payload_shorter_than_four_bytes() {
         });
 
         let mut client = connect_client(port).await;
-        let text = client.window_content("List", 4096, 0, 0x41).await.unwrap();
+        let (text, bytes_read) = client.window_content("List", 4096, 0, 0x41).await.unwrap();
         assert_eq!(text, "", "payload {payload:02x?}");
+        assert_eq!(bytes_read, 0, "payload {payload:02x?}");
         client.disconnect().await.unwrap();
         server.await.unwrap();
     }

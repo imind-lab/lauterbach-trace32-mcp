@@ -1113,6 +1113,49 @@ async fn udp_raw_response_is_used_when_the_stripped_form_is_a_keepalive() {
 }
 
 #[tokio::test]
+async fn udp_raw_response_is_used_when_the_stripped_status_is_unknown() {
+    // `Response::decode` accepts almost any buffer, so a stripped decode can
+    // coincidentally carry the requested id with a payload-shifted status
+    // byte. A candidate with a documented status (here the raw layout's
+    // success) must win over one whose status the client cannot interpret.
+    let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let server_port = socket.local_addr().unwrap().port();
+    let server = tokio::spawn(async move {
+        let client = udp_handshake(&socket).await;
+        udp_recv_message(&socket).await;
+
+        // message[0..3] is the (unverified) prefix. The stripped form is
+        // [0x99][0x07][...]: matching id 0x07 with an undocumented status.
+        // The raw form is [0x00][0x07][0x11][0x99][0x07]...: status 0,
+        // id 0x07, and a text payload.
+        let message = [0x00u8, 0x07, 0x11, 0x99, 0x07, b'o', b'k'];
+        let mut datagram = vec![0x01, 0x00, 0x00, 0x00];
+        datagram[2..4].copy_from_slice(&1u16.to_le_bytes());
+        datagram.extend_from_slice(&message);
+        socket.send_to(&datagram, client).await.unwrap();
+    });
+
+    let mut transport = Transport::open(
+        "127.0.0.1",
+        server_port,
+        Protocol::Udp,
+        Duration::from_secs(2),
+    )
+    .await
+    .unwrap();
+    transport.send_request(&ping(0x07)).await.unwrap();
+    let response = transport
+        .recv_response(0x07, Instant::now() + Duration::from_secs(2))
+        .await
+        .unwrap();
+    assert_eq!(response.status, 0);
+    assert_eq!(response.id, 0x07);
+    assert_eq!(response.payload, vec![0x11, 0x99, 0x07, b'o', b'k']);
+    transport.close().await;
+    server.await.unwrap();
+}
+
+#[tokio::test]
 async fn udp_duplicate_replays_are_throttled_and_recover() {
     // A peer that bounces our own message start back at us must not drive a
     // resend livelock: a burst of duplicates triggers at most one replay,

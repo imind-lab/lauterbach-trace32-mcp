@@ -22,9 +22,10 @@ use lauterbach_trace32_mcp::error::Error;
 use lauterbach_trace32_mcp::rcl::RclClient;
 use lauterbach_trace32_mcp::tools::composite::{
     DISASSEMBLE_NOTE, PC_FALLBACK_WARNING, RUN_UNTIL_BREAK_FAILED_NOTE, RUN_UNTIL_TIMEOUT_NOTE,
-    check_search_span, dump_result, find_subslice, instruction_blocks, invalid_symbol_filter,
-    resolve_backtrace_depth, run_until_timeout, search_address, string_result,
-    symbol_count_expression, symbol_count_note, symbol_count_result, valid_symbol_filter,
+    check_search_span, dump_result, find_subslice, instruction_blocks, invalid_source_address,
+    invalid_symbol_filter, resolve_backtrace_depth, run_until_timeout, search_address,
+    string_result, symbol_count_expression, symbol_count_note, symbol_count_result,
+    valid_source_address, valid_symbol_filter,
 };
 use lauterbach_trace32_mcp::tools::instance::ClientSlot;
 use lauterbach_trace32_mcp::tools::policy::ExecutionPolicy;
@@ -261,6 +262,62 @@ fn symbol_filters_allow_scope_paths_and_wildcards_only() {
     );
     assert!(
         message.contains("'_ . : * ? - < > $ \\ /' characters"),
+        "{message}"
+    );
+}
+
+#[test]
+fn source_addresses_allow_symbols_offsets_and_indexes_only() {
+    for allowed in [
+        "main",
+        "main+0x10",
+        "main-4",
+        "module\\func",
+        "ns::name",
+        "arr[3]",
+        "0x1000",
+        "D:0x1000",
+        "a.b.c",
+        "a*b",
+        "a?b",
+        "a<b>",
+        "$sym",
+        "a/b",
+    ] {
+        assert!(valid_source_address(allowed), "{allowed:?} must be allowed");
+    }
+    for rejected in [
+        "0)+SomeSideEffectFn()+(0",
+        "main)",
+        "f(1)",
+        "a,b",
+        "a b",
+        "\"x\"",
+        "a;b",
+        "a=b",
+        "a&b",
+        "a|b",
+        "a!b",
+        "a%b",
+        "a^b",
+        "a~b",
+        "a@b",
+        "a#b",
+        "",
+    ] {
+        assert!(
+            !valid_source_address(rejected),
+            "{rejected:?} must be rejected"
+        );
+    }
+    let error = invalid_source_address("0)+SomeSideEffectFn()+(0");
+    let message = error.to_string();
+    assert!(
+        message.contains("invalid source address: \"0)+SomeSideEffectFn()+(0\""),
+        "{message}"
+    );
+    assert!(
+        message.contains("'_ . : * ? - + < > $ \\ / [ ]' characters"),
         "{message}"
     );
 }
@@ -1068,6 +1125,71 @@ async fn run_until_retries_a_transiently_rejected_initial_break() {
 }
 
 #[tokio::test]
+async fn run_until_does_not_retry_a_non_transient_initial_break() {
+    // A `Break` that fails for a reason other than the transient
+    // "target running" rejection (here a generic command failure) is
+    // reported after one attempt: retrying it would hold the instance lock
+    // for several client timeouts with no chance of succeeding.
+    let log = Arc::new(StdMutex::new(Vec::new()));
+    let server_log = Arc::clone(&log);
+    let (listener, port) = bind_tcp().await;
+    let server = run_server(listener, move |request| {
+        note_requests(&server_log, request.text.clone());
+        if let Some(response) = location_responses(request) {
+            return response;
+        }
+        match (request.command, request.option) {
+            (0x72, _) => match request.text.as_str() {
+                "Go.direct main" => (90, function_payload(0, "target running")),
+                "Break" => (90, function_payload(0, "cannot halt")),
+                _ => (90, function_payload(0, "unexpected request")),
+            },
+            (0x74, 0x10) => (0, vec![2]),
+            _ => (90, b"unexpected request".to_vec()),
+        }
+    })
+    .await;
+
+    let context = ToolContext {
+        client: ClientSlot::with_client(port, Some(connect_client(port).await)),
+        config: Arc::new(test_config()),
+        pdf_program: None,
+    };
+    match call(
+        "run_until",
+        &context,
+        json!({"target": "main", "timeout": 1.0}),
+    )
+    .await
+    {
+        Err(Error::Command(message)) => {
+            assert!(message.contains("cannot halt"), "{message}");
+        }
+        Err(other) => panic!("expected CommandError, got {other:?}"),
+        Ok(_) => panic!("a refused halt must fail the call"),
+    }
+
+    let texts = log.lock().unwrap().clone();
+    assert_eq!(
+        texts.iter().filter(|text| text.as_str() == "Break").count(),
+        1,
+        "a non-transient Break failure is not retried: {texts:?}"
+    );
+    assert_eq!(
+        texts
+            .iter()
+            .filter(|text| text.as_str() == "Go.direct main")
+            .count(),
+        1,
+        "Go.direct is not retried after a non-transient Break failure: {texts:?}"
+    );
+
+    let mut client = disconnect(&context).await;
+    client.disconnect().await.unwrap();
+    server.await.unwrap();
+}
+
+#[tokio::test]
 async fn run_until_falls_back_to_go_for_other_start_failures() {
     let log = Arc::new(StdMutex::new(Vec::new()));
     let server_log = Arc::clone(&log);
@@ -1155,15 +1277,17 @@ async fn run_until_notes_a_failed_follow_up_break() {
             "target": "main",
         })
     );
-    // The follow-up Break is retried with a bound before giving up.
+    // "cannot halt" has no transient-rejection marker: a non-transient
+    // failure is reported immediately instead of holding the instance lock
+    // for several more client timeouts.
     assert_eq!(
         log.lock()
             .unwrap()
             .iter()
             .filter(|text| text.as_str() == "Break")
             .count(),
-        3,
-        "the timeout branch retries Break before reporting failure"
+        1,
+        "a non-transient Break failure is not retried"
     );
 
     let mut client = disconnect(&context).await;
@@ -1186,12 +1310,12 @@ async fn run_until_retries_the_follow_up_break_until_it_halts() {
         match (request.command, request.option) {
             (0x72, _) => match request.text.as_str() {
                 "Go.direct main" => (0, Vec::new()),
-                // Fail the first two attempts (transient rejection, as
-                // observed with a busy/degraded debugger), succeed on the
-                // third.
+                // Fail the first two attempts with the transient
+                // "target running" rejection (as observed with a
+                // busy/degraded debugger), succeed on the third.
                 "Break" => {
                     if server_break.fetch_add(1, Ordering::SeqCst) < 2 {
-                        (90, function_payload(0, "cannot halt"))
+                        (90, function_payload(0, "target running"))
                     } else {
                         (0, Vec::new())
                     }
@@ -1675,6 +1799,47 @@ async fn get_source_location_defaults_to_pc_and_reports_zero_when_pc_fails() {
             "source_line": null,
         })
     );
+
+    let mut client = disconnect(&context).await;
+    client.disconnect().await.unwrap();
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn get_source_location_rejects_an_expression_address_before_any_request() {
+    // The address is spliced into `sYmbol.FUNCTION(...)` on the expression
+    // channel; this Read-class tool must not let a `)` append a PRACTICE
+    // call under the readonly policy. The rejection happens before any RCL
+    // request (the mock expects none after the handshake).
+    let (listener, port) = bind_tcp().await;
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        tcp_handshake(&mut stream).await;
+        stream.shutdown().await.ok();
+    });
+
+    let context = ToolContext {
+        client: ClientSlot::with_client(port, Some(connect_client(port).await)),
+        config: Arc::new(test_config()),
+        pdf_program: None,
+    };
+    match call(
+        "get_source_location",
+        &context,
+        json!({"address": "0)+SomeSideEffectFn()+(0"}),
+    )
+    .await
+    {
+        Err(Error::InvalidArgument(message)) => {
+            assert_eq!(
+                message,
+                "invalid source address: \"0)+SomeSideEffectFn()+(0\" (allowed: ASCII letters, \
+                 digits, and '_ . : * ? - + < > $ \\ / [ ]' characters)"
+            );
+        }
+        Err(other) => panic!("expected InvalidArgument, got {other:?}"),
+        Ok(_) => panic!("an expression-breaking address must be rejected"),
+    }
 
     let mut client = disconnect(&context).await;
     client.disconnect().await.unwrap();

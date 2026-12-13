@@ -85,6 +85,40 @@ fn missing_or_empty_comment_block_means_no_header() {
 }
 
 #[test]
+fn prose_brackets_and_brace_placeholders_are_not_headers() {
+    // The header is the first complete JSON *object*; prose may contain
+    // square brackets or a non-JSON brace placeholder without making the
+    // header malformed.
+    assert!(
+        parse_header(b"; see [README] for usage\r\nPRINT \"x\"\r\n")
+            .expect("brackets are prose")
+            .is_none()
+    );
+    assert!(
+        parse_header(b"; usage: {name} [optional]\r\nPRINT \"x\"\r\n")
+            .expect("a brace placeholder is prose")
+            .is_none()
+    );
+}
+
+#[test]
+fn text_after_a_complete_header_object_is_ignored() {
+    // A trailing explanatory comment line after the object must not turn the
+    // header into "trailing characters".
+    let script = "\
+; {\"interface\": 1}
+; the header above is followed by one more note
+PRINT \"x\"
+";
+    let header = expect_header(script);
+    assert_eq!(header.interface, Some(1.0));
+
+    let trailing_on_same_line = "; {\"interface\": 1} see the manual\nPRINT \"x\"\n";
+    let header = expect_header(trailing_on_same_line);
+    assert_eq!(header.interface, Some(1.0));
+}
+
+#[test]
 fn parses_a_full_header_with_all_argument_kinds() {
     let header = expect_header(HEADER_SCRIPT);
     assert_eq!(header.interface, Some(1.0));

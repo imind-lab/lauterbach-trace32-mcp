@@ -580,14 +580,17 @@ impl RclClient {
     /// ASCII with prompt, `0x44` CSV, `0x45` XML) and a NUL-terminated
     /// window-opening PRACTICE command. The response leads with the actual
     /// byte count (clamped to `requested - 1` by the server); the text is
-    /// decoded lossily and truncated to that count.
+    /// decoded lossily and truncated to that count. Returns the decoded text
+    /// together with the actual (clamped) byte count: the lossy conversion
+    /// can change the string's byte length, so callers must report the
+    /// server's count, not `text.len()`.
     pub async fn window_content(
         &mut self,
         command: &str,
         requested: u32,
         offset: u32,
         print_code: u32,
-    ) -> Result<String> {
+    ) -> Result<(String, u32)> {
         let length = (15 + command.len()) as u8; // handler guarantees ≤ 240
         let mut payload = Vec::with_capacity(12 + command.len() + 1);
         payload.extend_from_slice(&requested.to_le_bytes());
@@ -624,7 +627,10 @@ impl RclClient {
         // slicing unconditionally at offset 4 would panic.
         let text_bytes = response.payload.get(4..).unwrap_or(&[]);
         let end = (actual as usize).min(text_bytes.len());
-        Ok(String::from_utf8_lossy(&text_bytes[..end]).into_owned())
+        Ok((
+            String::from_utf8_lossy(&text_bytes[..end]).into_owned(),
+            actual,
+        ))
     }
 
     /// Execute a Lua script inside TRACE32.

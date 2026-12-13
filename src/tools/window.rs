@@ -77,10 +77,9 @@ pub fn get_window_content(context: ToolContext, arguments: Value) -> ToolFuture 
             ));
         };
 
-        let text = client
+        let (text, bytes_read) = client
             .window_content(&command, requested_value as u32, offset as u32, print_code)
             .await?;
-        let bytes_read = text.len() as u32;
         // Truncation needs at least one byte read: an empty window must not
         // report truncation just because requested=1 makes the bare
         // comparison `bytes_read >= requested - 1` trivially true.

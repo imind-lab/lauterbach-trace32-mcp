@@ -233,6 +233,44 @@ pub fn invalid_symbol_filter(filter: &str) -> Error {
     ))
 }
 
+/// Whether `text` is safe to splice into a `sYmbol.*(...)` expression.
+///
+/// A `)` would close the helper call and let a Read-class tool append
+/// arbitrary PRACTICE expression terms; quotes, commas, whitespace and
+/// assignment/operator characters are likewise excluded. The allowed set
+/// covers symbol names, scope paths, offsets and index forms (`main`,
+/// `main+0x10`, `module\func`, `ns::var`, `arr[3]`).
+pub fn valid_source_address(text: &str) -> bool {
+    !text.is_empty()
+        && text.chars().all(|character| {
+            character.is_ascii_alphanumeric()
+                || matches!(
+                    character,
+                    '_' | '.'
+                        | ':'
+                        | '*'
+                        | '?'
+                        | '-'
+                        | '+'
+                        | '<'
+                        | '>'
+                        | '$'
+                        | '\\'
+                        | '/'
+                        | '['
+                        | ']'
+                )
+        })
+}
+
+/// The frozen `ValueError` message for a rejected source address.
+pub fn invalid_source_address(text: &str) -> Error {
+    Error::InvalidArgument(format!(
+        "invalid source address: {text:?} (allowed: ASCII letters, digits, and \
+         '_ . : * ? - + < > $ \\ / [ ]' characters)"
+    ))
+}
+
 /// Build the `sYmbol.COUNT` PRACTICE expression.
 pub fn symbol_count_expression(filter: &str) -> String {
     format!("sYmbol.COUNT('{filter}')")
@@ -531,9 +569,13 @@ pub fn get_source_location(context: ToolContext, arguments: Value) -> ToolFuture
                 // Normalize parsed addresses so an access-class form
                 // (`D:0x1000` / `P:0x1000`) does not produce the double
                 // prefix `D:D:0x1000`; symbol names pass through unchanged.
+                // The raw text is spliced into `sYmbol.FUNCTION(...)` on the
+                // expression channel, so a `)` or operator must not reach it:
+                // this tool is Read-class and allowed under `readonly`.
                 let expression = match Address::parse(&raw) {
                     Ok(address) => format!("D:0x{:x}", address.value),
-                    Err(_) => format!("D:{raw}"),
+                    Err(_) if valid_source_address(&raw) => format!("D:{raw}"),
+                    Err(_) => return Err(invalid_source_address(&raw)),
                 };
                 (raw.clone(), expression)
             }
@@ -686,33 +728,40 @@ pub fn backtrace(context: ToolContext, arguments: Value) -> ToolFuture {
 /// Read raw instruction bytes at an address (or the current PC).
 pub fn disassemble(context: ToolContext, arguments: Value) -> ToolFuture {
     Box::pin(async move {
-        let mut slot = context.client.lock().await;
-        let client = slot.as_mut().ok_or(Error::NotConnected)?;
+        // All RCL exchanges happen inside this scope; the slot guard is
+        // released before capstone decodes the bytes, so an idle connection
+        // never stays locked for a purely local CPU-bound step.
+        let (start_address, address_value, pc_fallback, cpu, data) = {
+            let mut slot = context.client.lock().await;
+            let client = slot.as_mut().ok_or(Error::NotConnected)?;
 
-        let args = Args::new(arguments);
-        let count = args.u64("count").unwrap_or(10);
-        let byte_len = count
-            .checked_mul(4)
-            .and_then(|bytes| u32::try_from(bytes).ok())
-            .ok_or_else(|| Error::InvalidArgument("count too large".to_owned()))?;
+            let args = Args::new(arguments);
+            let count = args.u64("count").unwrap_or(10);
+            let byte_len = count
+                .checked_mul(4)
+                .and_then(|bytes| u32::try_from(bytes).ok())
+                .ok_or_else(|| Error::InvalidArgument("count too large".to_owned()))?;
 
-        let (start_address, address, pc_fallback) = match args.s("address") {
-            Some(raw) => {
-                let address = Address::parse(&raw)?;
-                (raw, address, false)
-            }
-            None => match register_pc(client).await {
-                Some(pc) => (hex_value(pc), plain_address(pc), false),
-                None => ("0x0".to_owned(), plain_address(0), true),
-            },
+            let (start_address, address, pc_fallback) = match args.s("address") {
+                Some(raw) => {
+                    let address = Address::parse(&raw)?;
+                    (raw, address, false)
+                }
+                None => match register_pc(client).await {
+                    Some(pc) => (hex_value(pc), plain_address(pc), false),
+                    None => ("0x0".to_owned(), plain_address(0), true),
+                },
+            };
+
+            let cpu = client
+                .evaluate("CPU()")
+                .await
+                .ok()
+                .and_then(|value| serde_json::to_string(&value).ok());
+            let data = client.read_memory(&address, byte_len).await?;
+            (start_address, address.value, pc_fallback, cpu, data)
         };
 
-        let cpu = client
-            .evaluate("CPU()")
-            .await
-            .ok()
-            .and_then(|value| serde_json::to_string(&value).ok());
-        let data = client.read_memory(&address, byte_len).await?;
         let decode_text = cpu
             .as_deref()
             .filter(|text| disasm::is_aarch64_cpu(text))
@@ -721,14 +770,14 @@ pub fn disassemble(context: ToolContext, arguments: Value) -> ToolFuture {
         let mut output = Map::new();
         output.insert("count".to_owned(), Value::from((data.len() / 4) as u64));
         output.insert("cpu".to_owned(), option_string(cpu));
-        let mut instructions = instruction_blocks(address.value, &data);
+        let mut instructions = instruction_blocks(address_value, &data);
         if decode_text {
             // Capstone decoding is CPU-bound and can cover up to four
             // million instructions; run it off the async worker with one
             // shared decoder instance (disasm::decode_blocks) instead of
             // building a decoder per instruction inline.
             let data = data.clone();
-            let base = address.value;
+            let base = address_value;
             let texts = tokio::task::spawn_blocking(move || disasm::decode_blocks(&data, base))
                 .await
                 .unwrap_or_default();
@@ -755,12 +804,14 @@ pub fn disassemble(context: ToolContext, arguments: Value) -> ToolFuture {
     })
 }
 
-/// Send `Break`, retrying a bounded number of times.
+/// Send `Break`, retrying only transient "target running" rejections.
 ///
 /// A single halt request can be transiently rejected on a degraded debug
 /// link (live-observed after a session left the target running); every
-/// `run_until` halt path uses the same bounded retry. Returns the last error
-/// when every attempt failed.
+/// `run_until` halt path uses the same bounded retry. Any other error (a
+/// timeout, a transport failure, or a refusal with a different cause) is
+/// returned immediately: retrying it would hold the instance lock for
+/// several client timeouts without a chance of succeeding.
 async fn break_with_retries(client: &mut RclClient) -> Result<()> {
     let mut last_error = None;
     for attempt in 0..BREAK_ATTEMPTS {
@@ -769,7 +820,13 @@ async fn break_with_retries(client: &mut RclClient) -> Result<()> {
         }
         match client.execute("Break").await {
             Ok(_) => return Ok(()),
-            Err(error) => last_error = Some(error),
+            Err(error) => {
+                let transient = target_running_message(&error.to_string());
+                last_error = Some(error);
+                if !transient {
+                    break;
+                }
+            }
         }
     }
     Err(last_error.expect("BREAK_ATTEMPTS is non-zero"))
@@ -778,13 +835,13 @@ async fn break_with_retries(client: &mut RclClient) -> Result<()> {
 /// Run until the target reaches a symbol/address or the timeout expires.
 ///
 /// The temporary breakpoint is managed by TRACE32 through `Go.direct`. A
-/// target-running rejection is handled by a bounded `Break` retry (up to
-/// [`BREAK_ATTEMPTS`] times with [`BREAK_RETRY_DELAY`] between attempts) and
-/// then retrying `Go.direct`; any other rejection falls back to `Go`, and a
-/// second failure propagates. Polling observes the raw halted state `2`; a
-/// timeout is not an error and always attempts a follow-up `Break` with the
-/// same bounded retry, so a transiently rejected halt does not leave the
-/// target running.
+/// target-running rejection is handled by a bounded retry of transient
+/// `Break` rejections (up to [`BREAK_ATTEMPTS`] times with
+/// [`BREAK_RETRY_DELAY`] between attempts) and then retrying `Go.direct`;
+/// any other rejection falls back to `Go`, and a second failure propagates.
+/// Polling observes the raw halted state `2`; a timeout is not an error and
+/// always attempts a follow-up `Break` with the same bounded retry, so a
+/// transiently rejected halt does not leave the target running.
 pub fn run_until(context: ToolContext, arguments: Value) -> ToolFuture {
     Box::pin(async move {
         let mut slot = context.client.lock().await;

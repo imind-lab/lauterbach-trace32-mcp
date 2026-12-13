@@ -1271,7 +1271,13 @@ async fn run_practice_script_converts_lf_scripts_to_a_crlf_copy() {
         .unwrap()
         .clone()
         .expect("the DO must name the CRLF copy");
-    let copied_path = std::path::PathBuf::from(&copied);
+    // The server-generated copy is quoted: a Windows %TEMP% path can contain
+    // spaces, and T32 would otherwise split the DO argument.
+    assert!(
+        copied.starts_with('"') && copied.ends_with('"'),
+        "the CRLF copy path must be quoted: {copied}"
+    );
+    let copied_path = std::path::PathBuf::from(copied.trim_matches('"'));
     assert_ne!(copied_path, original, "the copy must not be the original");
     assert!(
         !copied_path.exists(),
@@ -1344,7 +1350,11 @@ async fn run_practice_script_fire_and_forget_keeps_the_crlf_copy() {
         .unwrap()
         .clone()
         .expect("the DO must name the CRLF copy");
-    let copied_path = std::path::PathBuf::from(&copied);
+    assert!(
+        copied.starts_with('"') && copied.ends_with('"'),
+        "the CRLF copy path must be quoted: {copied}"
+    );
+    let copied_path = std::path::PathBuf::from(copied.trim_matches('"'));
     assert!(
         copied_path.exists(),
         "fire-and-forget keeps the uniquely named CRLF copy: {copied}"

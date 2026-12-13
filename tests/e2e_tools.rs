@@ -1186,6 +1186,48 @@ async fn read_all_registers_keeps_a_failed_entry_as_null() {
 }
 
 #[tokio::test]
+async fn read_all_registers_omits_failed_entries_when_filtering_by_unit() {
+    // A failed read's unit is unknown, so it cannot be attributed to the
+    // requested unit: a filtered result contains register objects only,
+    // while the unfiltered result keeps the null slot for partial
+    // enumeration (see the test above).
+    let (client, server, _connected) =
+        setup(move |request| match (request.command, request.option) {
+            (0x72, 0x05) if request.text == r#"Register.LIST("")"# => {
+                (0, function_payload(0, "R0"))
+            }
+            (0x72, 0x05) if request.text == r#"Register.LIST("R0")"# => {
+                (0, function_payload(0, "R1"))
+            }
+            (0x72, 0x05) if request.text == r#"Register.LIST("R1")"# => {
+                (0, function_payload(0x8000, ""))
+            }
+            (0x74, 0x25) => {
+                if request.register_name == "R1" {
+                    (92, b"register not found\0".to_vec())
+                } else if request.width == 3 {
+                    (92, b"not found\0".to_vec())
+                } else {
+                    (0, register_object_payload(b"R0", &[1, 2, 3, 4]))
+                }
+            }
+            _ => (90, b"unexpected request".to_vec()),
+        })
+        .await;
+
+    let value = call(&client, "read_all_registers", json!({"unit": "CPU"})).await;
+    assert_eq!(
+        value,
+        json!([
+            {"name": "R0", "unit": "CPU", "value": 0x04030201},
+        ])
+    );
+
+    client.cancel().await.expect("cancel client");
+    server.await.unwrap();
+}
+
+#[tokio::test]
 async fn read_register_echoes_negative_core_without_sending_it() {
     // A negative core means "no explicit core": the wire carries no `CO`
     // tag, but the argument is still echoed by the result.
