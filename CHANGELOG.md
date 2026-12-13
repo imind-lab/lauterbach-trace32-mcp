@@ -12,6 +12,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   非对象结果与错误结果保持 text-only）。
 - 工具注解（`ToolAnnotations`）：60 个工具按执行策略分类声明
   `readOnlyHint`/`destructiveHint`/`idempotentHint`/`openWorldHint`。
+- HTTP 传输配置（`--bind` / `--token` / `--allow-origin`，环境变量
+  `T32_BIND` / `T32_TOKEN` / `T32_ALLOW_ORIGINS`）：非回环绑定强制 token 与
+  Origin 白名单；未配置 `--bind` 时保持 stdio。
 
 ### Changed
 

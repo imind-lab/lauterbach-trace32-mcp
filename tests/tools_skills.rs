@@ -159,6 +159,9 @@ fn test_config(skills: Vec<PathBuf>, policy: ExecutionPolicy) -> Config {
         hints: None,
         cache_dir: "~/.cache/lauterbach-trace32-mcp".into(),
         skills,
+        bind: None,
+        token: None,
+        allow_origins: Vec::new(),
         verbose: 0,
     }
 }

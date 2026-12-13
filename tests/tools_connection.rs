@@ -35,6 +35,9 @@ fn test_config() -> Config {
         hints: None,
         cache_dir: "~/.cache/lauterbach-trace32-mcp".into(),
         skills: Vec::new(),
+        bind: None,
+        token: None,
+        allow_origins: Vec::new(),
         verbose: 0,
     }
 }

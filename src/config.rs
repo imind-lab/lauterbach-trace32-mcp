@@ -2,6 +2,7 @@
 
 //! Server configuration: command line, environment variables, defaults.
 
+use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::str::FromStr;
 use std::time::Duration;
@@ -85,6 +86,18 @@ pub struct Cli {
     #[arg(long, value_name = "DIR")]
     pub skills: Vec<PathBuf>,
 
+    /// Bind address (`IP:PORT`) for the Streamable HTTP transport; omit for stdio.
+    #[arg(long, value_name = "ADDR")]
+    pub bind: Option<String>,
+
+    /// Bearer token required on every HTTP request.
+    #[arg(long, value_name = "TOKEN")]
+    pub token: Option<String>,
+
+    /// Browser origin allowed to call the HTTP endpoint (repeatable).
+    #[arg(long = "allow-origin", value_name = "ORIGIN")]
+    pub allow_origin: Vec<String>,
+
     /// Increase logging detail (repeat for more: -vv).
     #[arg(short, long, action = ArgAction::Count)]
     pub verbose: u8,
@@ -102,6 +115,9 @@ pub struct Config {
     pub hints: Option<PathBuf>,
     pub cache_dir: PathBuf,
     pub skills: Vec<PathBuf>,
+    pub bind: Option<SocketAddr>,
+    pub token: Option<String>,
+    pub allow_origins: Vec<String>,
     pub verbose: u8,
 }
 
@@ -111,6 +127,8 @@ pub enum ConfigError {
     Cli(#[from] clap::Error),
     #[error("invalid value for {name}: {value}")]
     Env { name: &'static str, value: String },
+    #[error("{0}")]
+    Settings(String),
 }
 
 const DEFAULT_TIMEOUT_SECS: f64 = 60.0;
@@ -242,6 +260,77 @@ impl Config {
             }
         };
 
+        let bind = match cli.bind {
+            Some(raw) => Some(raw.parse::<SocketAddr>().map_err(|_| ConfigError::Env {
+                name: "--bind",
+                value: raw,
+            })?),
+            None => match env("T32_BIND") {
+                Some(raw) => Some(raw.parse::<SocketAddr>().map_err(|_| ConfigError::Env {
+                    name: "T32_BIND",
+                    value: raw,
+                })?),
+                None => None,
+            },
+        };
+
+        // A token that trims to nothing is treated as absent: an empty bearer
+        // token would otherwise satisfy the non-loopback requirement while
+        // authenticating nothing.
+        let token = cli
+            .token
+            .or_else(|| env("T32_TOKEN"))
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty());
+
+        let normalize_origins = |origins: Vec<String>| -> Vec<String> {
+            origins
+                .into_iter()
+                .map(|origin| origin.trim().to_owned())
+                .filter(|origin| !origin.is_empty())
+                .collect()
+        };
+
+        // CLI values replace the environment entirely. `T32_ALLOW_ORIGINS` is
+        // a comma-separated list; whitespace and empty entries are dropped.
+        let allow_origins = if !cli.allow_origin.is_empty() {
+            normalize_origins(cli.allow_origin)
+        } else {
+            match env("T32_ALLOW_ORIGINS") {
+                Some(raw) => normalize_origins(raw.split(',').map(str::to_owned).collect()),
+                None => Vec::new(),
+            }
+        };
+
+        // Startup-time security gates: the HTTP-only options must never be
+        // silently ignored, and a non-loopback bind exposes the debugger
+        // beyond this machine, so it requires both a bearer token and an
+        // explicit origin allowlist. Error text never echoes the token value.
+        match bind {
+            None => {
+                if token.is_some() || !allow_origins.is_empty() {
+                    return Err(ConfigError::Settings(
+                        "--token and --allow-origin require --bind (they only apply to the HTTP transport)"
+                            .to_owned(),
+                    ));
+                }
+            }
+            Some(address) if !address.ip().is_loopback() => {
+                if token.is_none() {
+                    return Err(ConfigError::Settings(
+                        "binding a non-loopback address requires a non-empty --token".to_owned(),
+                    ));
+                }
+                if allow_origins.is_empty() {
+                    return Err(ConfigError::Settings(
+                        "binding a non-loopback address requires at least one --allow-origin"
+                            .to_owned(),
+                    ));
+                }
+            }
+            Some(_) => {}
+        }
+
         Ok(Self {
             host,
             port,
@@ -252,6 +341,9 @@ impl Config {
             hints,
             cache_dir,
             skills,
+            bind,
+            token,
+            allow_origins,
             verbose: cli.verbose,
         })
     }

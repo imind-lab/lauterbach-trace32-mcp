@@ -244,6 +244,9 @@ fn e2e_config(port: u16, t32_dir: PathBuf) -> Config {
         hints: None,
         cache_dir: t32_dir,
         skills: Vec::new(),
+        bind: None,
+        token: None,
+        allow_origins: Vec::new(),
         verbose: 0,
     }
 }

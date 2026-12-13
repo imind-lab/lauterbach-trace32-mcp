@@ -29,6 +29,9 @@ fn defaults_match_contract() {
     // The execution policy defaults to unrestricted so existing deployments
     // keep the full 60-tool surface.
     assert_eq!(c.execution_policy, ExecutionPolicy::Unrestricted);
+    assert_eq!(c.bind, None);
+    assert_eq!(c.token, None);
+    assert!(c.allow_origins.is_empty());
     assert_eq!(c.verbose, 0);
 }
 
@@ -199,4 +202,125 @@ fn nan_timeout_falls_back_to_the_default() {
         .expect("cli parses");
     let c = Config::resolve(cli, env).expect("config resolves");
     assert_eq!(c.timeout, Duration::from_secs(60));
+}
+
+#[test]
+fn http_defaults_are_off() {
+    let c = parse(&[]);
+    assert_eq!(c.bind, None);
+    assert_eq!(c.token, None);
+    assert!(c.allow_origins.is_empty());
+}
+
+#[test]
+fn http_bind_accepts_loopback_without_security_options() {
+    let c = parse(&["--bind", "127.0.0.1:8123"]);
+    assert_eq!(c.bind, Some("127.0.0.1:8123".parse().unwrap()));
+    assert_eq!(c.token, None);
+    assert!(c.allow_origins.is_empty());
+}
+
+#[test]
+fn non_loopback_bind_requires_token_and_allow_origin() {
+    let base = ["lauterbach-trace32-mcp", "--bind", "0.0.0.0:8123"];
+    assert!(Config::from_iter(base).is_err());
+
+    let only_token = [
+        "lauterbach-trace32-mcp",
+        "--bind",
+        "0.0.0.0:8123",
+        "--token",
+        "secret",
+    ];
+    assert!(Config::from_iter(only_token).is_err());
+
+    let only_origin = [
+        "lauterbach-trace32-mcp",
+        "--bind",
+        "0.0.0.0:8123",
+        "--allow-origin",
+        "https://app.example",
+    ];
+    assert!(Config::from_iter(only_origin).is_err());
+
+    let complete = [
+        "lauterbach-trace32-mcp",
+        "--bind",
+        "0.0.0.0:8123",
+        "--token",
+        "secret",
+        "--allow-origin",
+        "https://app.example",
+    ];
+    let c = Config::from_iter(complete).expect("complete non-loopback config");
+    assert_eq!(c.token.as_deref(), Some("secret"));
+    assert_eq!(c.allow_origins, vec!["https://app.example".to_owned()]);
+}
+
+#[test]
+fn http_options_read_the_environment_and_cli_wins() {
+    let cli = Cli::try_parse_from(["lauterbach-trace32-mcp"]).expect("parse");
+    let c = Config::resolve(cli, |name| match name {
+        "T32_BIND" => Some("127.0.0.1:9000".to_owned()),
+        "T32_TOKEN" => Some("env-token".to_owned()),
+        "T32_ALLOW_ORIGINS" => Some("https://a.example, https://b.example".to_owned()),
+        _ => None,
+    })
+    .expect("resolve");
+    assert_eq!(c.bind, Some("127.0.0.1:9000".parse().unwrap()));
+    assert_eq!(c.token.as_deref(), Some("env-token"));
+    assert_eq!(
+        c.allow_origins,
+        vec![
+            "https://a.example".to_owned(),
+            "https://b.example".to_owned()
+        ]
+    );
+
+    let cli = Cli::try_parse_from([
+        "lauterbach-trace32-mcp",
+        "--bind",
+        "127.0.0.1:9001",
+        "--allow-origin",
+        "https://cli.example",
+    ])
+    .expect("parse");
+    let c = Config::resolve(cli, |name| match name {
+        "T32_BIND" => Some("127.0.0.1:9000".to_owned()),
+        "T32_ALLOW_ORIGINS" => Some("https://env.example".to_owned()),
+        _ => None,
+    })
+    .expect("resolve");
+    assert_eq!(c.bind, Some("127.0.0.1:9001".parse().unwrap()));
+    assert_eq!(c.allow_origins, vec!["https://cli.example".to_owned()]);
+}
+
+#[test]
+fn http_options_without_bind_are_rejected() {
+    assert!(Config::from_iter(["lauterbach-trace32-mcp", "--token", "secret"]).is_err());
+    assert!(
+        Config::from_iter([
+            "lauterbach-trace32-mcp",
+            "--allow-origin",
+            "https://app.example"
+        ])
+        .is_err()
+    );
+}
+
+#[test]
+fn invalid_bind_and_empty_token_are_rejected() {
+    assert!(Config::from_iter(["lauterbach-trace32-mcp", "--bind", "nope"]).is_err());
+    assert!(
+        Config::from_iter([
+            "lauterbach-trace32-mcp",
+            "--bind",
+            "0.0.0.0:8123",
+            "--token",
+            "  ",
+            "--allow-origin",
+            "https://app.example"
+        ])
+        .is_err()
+    );
 }
