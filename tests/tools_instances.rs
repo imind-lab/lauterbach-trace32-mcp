@@ -426,6 +426,57 @@ async fn connect_instance_selects_the_dial_target() {
 }
 
 #[tokio::test]
+async fn failed_reconnect_keeps_the_live_session() {
+    // `connect` dials before touching the slot ("replace only on success"), so
+    // a failed attempt must leave the previous session usable. The mock drops
+    // its listener as soon as the first connection is accepted, keeping only
+    // that connection alive, so the second dial is refused deterministically.
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let accepts = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&accepts);
+    let mock = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        seen.fetch_add(1, Ordering::SeqCst);
+        // Stop listening before serving: every later dial is refused.
+        drop(listener);
+        tcp_handshake(&mut stream).await;
+        while let Some((_, body)) = try_read_tcp_frame(&mut stream).await {
+            let request = parse_request(&body);
+            let (status, payload) = state_responder(&request);
+            stream
+                .write_all(&response_frame(request.id, status, &payload))
+                .await
+                .ok();
+        }
+    });
+
+    let default_port = unused_port().await;
+    let client = connect_server(test_config(default_port, vec![port])).await;
+
+    let value = call(&client, "get_state", json!({"instance": port})).await;
+    assert_eq!(value, json!({"state": 2, "state_name": "stopped"}));
+    assert_eq!(accepts.load(Ordering::SeqCst), 1);
+
+    // The reconnect is refused before the slot is touched.
+    let payload = call_err(&client, "connect", json!({"port": port})).await;
+    assert_eq!(payload["error"], json!("ApiConnectionError"), "{payload}");
+
+    // The live session survived: it still answers and no second accept
+    // happened (a replace would also have closed the old transport).
+    let value = call(&client, "get_state", json!({"instance": port})).await;
+    assert_eq!(value, json!({"state": 2, "state_name": "stopped"}));
+    assert_eq!(
+        accepts.load(Ordering::SeqCst),
+        1,
+        "a failed reconnect must not replace or close the live session"
+    );
+
+    client.cancel().await.expect("cancel client");
+    mock.abort();
+}
+
+#[tokio::test]
 async fn instance_rejects_zero_and_non_integer() {
     let default_port = unused_port().await;
     let client = connect_server(test_config(default_port, Vec::new())).await;

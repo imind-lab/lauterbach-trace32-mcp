@@ -157,8 +157,8 @@ tests/
   mcp_contract.rs           # MCP 初始化握手、tools/list、分派错误、instructions
   resources_contract.rs     # docs/skills/hints 资源（真实进程内 MCP 客户端）
   mcp_http.rs               # HTTP 传输纯函数（Bearer 解析、rmcp Origin/Host 配置映射）
-  http_transport.rs         # HTTP 端到端（真实 rmcp 客户端：token/Origin/进程级 --bind）
-  tools_instances.rs        # 多实例：注册表/按调用选择/惰性连接/manage_instances（回环）
+  http_transport.rs         # HTTP 端到端（真实 rmcp 客户端：token/Origin/进程级 --bind、多会话共享实例注册表、--instance）
+  tools_instances.rs        # 多实例：注册表/按调用选择/惰性连接/失败重连保留会话/manage_instances（回环）
   tools_connection.rs       # 连接/执行工具与 Args/registry
   tools_disasm.rs           # AArch64 解码辅助纯函数（is_aarch64_cpu/decode_block）
   tools_memory.rs           # 内存工具纯结果构造与类型化辅助
@@ -176,7 +176,7 @@ tests/
   tools_policy.rs           # 执行策略分类表/严格白名单/门控纯函数契约
   tools_docs.rs             # 文档工具（回环，验证不发 RCL 请求）
   tools_peripheral.rs       # PER 工具（回环，验证列表不发 RCL 请求）
-  e2e_tools.rs              # 复合/连接工具全栈端到端（进程内 rmcp + 回环 mock T32；manage_instances 由 tools_instances.rs 覆盖）
+  e2e_tools.rs              # 复合/连接工具全栈端到端（进程内 rmcp + 回环 mock T32；含 manage_instances 生命周期）
   smoke.rs                  # 二进制帮助/EOF 干净退出/日志走 stderr
   smoke_stdio.rs            # 真实 stdio MCP 握手 + tools/resources 列表
   integration_t32.rs        # #[ignore] 真机/模拟器联调（需 T32_INTEGRATION=1）

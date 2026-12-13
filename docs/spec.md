@@ -128,9 +128,9 @@ MCP Resources（`trace32://docs`、`trace32://skills[/<name>]`、`trace32://hint
 | 错误 | `tests/error_contract.rs` |
 | 冻结契约 | `tests/schema_contract.rs`、`tests/compat_contract.rs` |
 | MCP 表面 | `tests/mcp_contract.rs`、`tests/resources_contract.rs` |
-| HTTP 传输 | `tests/mcp_http.rs`（Bearer 解析与 rmcp Origin/Host 配置映射）、`tests/http_transport.rs`（真实 rmcp 客户端：token/Origin/进程级 `--bind`） |
+| HTTP 传输 | `tests/mcp_http.rs`（Bearer 解析与 rmcp Origin/Host 配置映射）、`tests/http_transport.rs`（真实 rmcp 客户端：token/Origin/进程级 `--bind`、多 MCP 会话共享实例注册表、进程级 `--instance`） |
 | 工具 handler | `tests/tools_*.rs`（纯辅助 + 回环/空连接路径） |
-| 多实例 | `tests/tools_instances.rs`（注册表/按调用选择/惰性连接/`manage_instances` 回环与固定形状） |
+| 多实例 | `tests/tools_instances.rs`（注册表/按调用选择/惰性连接/失败重连保留会话/`manage_instances` 回环与固定形状）、`tests/e2e_tools.rs`（`manage_instances` 生命周期全栈） |
 | 进程冒烟 | `tests/smoke.rs`、`tests/smoke_stdio.rs` |
 | 真机联调 | `tests/integration_t32.rs`（连接冒烟）、`tests/live_t32.rs`（61 工具全量 harness）、`tests/live_probe.rs`（硬件行为探针）——均 `#[ignore]`，需 `T32_INTEGRATION=1`；结果记录于 `docs/live-verification-report.md`（脚本消息通道审计见 `docs/message-channel-audit.md`，其探针记录位为该报告 §18，待执行） |
 

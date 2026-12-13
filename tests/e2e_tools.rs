@@ -1799,6 +1799,79 @@ async fn connect_replaces_a_session_in_the_same_instance_slot() {
     server.await.unwrap();
 }
 
+#[tokio::test]
+async fn manage_instances_lifecycle_end_to_end() {
+    // `manage_instances` through the full MCP path: list, connect, reuse via
+    // per-call selection, disconnect. The second port is deliberately not part
+    // of `Config.instances`, so it is listed with `configured: false`.
+    let (client, server_one, port_one) =
+        setup_with_port(|request| match (request.command, request.option) {
+            (0x74, 0x10) => (0, vec![2]), // get_state: stopped
+            _ => (90, b"unexpected request".to_vec()),
+        })
+        .await;
+
+    let (listener_two, port_two) = bind_mock().await;
+    let server_two = spawn_mock(listener_two, |request| {
+        match (request.command, request.option) {
+            (0x74, 0x10) => (0, vec![2]),
+            _ => (90, b"unexpected request".to_vec()),
+        }
+    })
+    .await;
+
+    let list = call(&client, "manage_instances", json!({"action": "list"})).await;
+    assert_eq!(list["default_port"], json!(port_one));
+    assert_eq!(
+        list["instances"],
+        json!([{"port": port_one, "configured": true, "connected": true}]),
+        "only the connected default instance is registered before the connect"
+    );
+
+    let value = call(
+        &client,
+        "manage_instances",
+        json!({"action": "connect", "port": port_two}),
+    )
+    .await;
+    assert_eq!(value, json!({"port": port_two, "connected": true}));
+
+    let list = call(&client, "manage_instances", json!({"action": "list"})).await;
+    let mut instances = vec![
+        json!({"port": port_one, "configured": true, "connected": true}),
+        json!({"port": port_two, "configured": false, "connected": true}),
+    ];
+    instances.sort_by_key(|entry| entry["port"].as_u64().expect("port"));
+    assert_eq!(list["instances"], json!(instances));
+
+    // The session opened by `manage_instances` serves per-call selection; a
+    // second dial would never handshake because `spawn_mock` accepts once.
+    let state = call(&client, "get_state", json!({"instance": port_two})).await;
+    assert_eq!(state, json!({"state": 2, "state_name": "stopped"}));
+
+    let value = call(
+        &client,
+        "manage_instances",
+        json!({"action": "disconnect", "port": port_two}),
+    )
+    .await;
+    assert_eq!(value, json!({"port": port_two, "connected": false}));
+
+    let list = call(&client, "manage_instances", json!({"action": "list"})).await;
+    let entry = list["instances"]
+        .as_array()
+        .expect("instances")
+        .iter()
+        .find(|entry| entry["port"] == json!(port_two))
+        .expect("the disconnected port stays listed");
+    assert_eq!(entry["configured"], json!(false));
+    assert_eq!(entry["connected"], json!(false));
+
+    client.cancel().await.expect("cancel client");
+    server_one.await.unwrap();
+    server_two.await.unwrap();
+}
+
 /// The frozen breakpoint display text for the tests' PROGRAM/AUTO objects.
 fn expected_breakpoint_display(address: &str) -> String {
     format!(
