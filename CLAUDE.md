@@ -176,7 +176,7 @@ tests/
   tools_policy.rs           # 执行策略分类表/严格白名单/门控纯函数契约
   tools_docs.rs             # 文档工具（回环，验证不发 RCL 请求）
   tools_peripheral.rs       # PER 工具（回环，验证列表不发 RCL 请求）
-  e2e_tools.rs              # 61 工具全栈端到端（进程内 rmcp + 回环 mock T32）
+  e2e_tools.rs              # 复合/连接工具全栈端到端（进程内 rmcp + 回环 mock T32；manage_instances 由 tools_instances.rs 覆盖）
   smoke.rs                  # 二进制帮助/EOF 干净退出/日志走 stderr
   smoke_stdio.rs            # 真实 stdio MCP 握手 + tools/resources 列表
   integration_t32.rs        # #[ignore] 真机/模拟器联调（需 T32_INTEGRATION=1）

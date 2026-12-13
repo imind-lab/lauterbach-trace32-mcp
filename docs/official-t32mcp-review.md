@@ -29,7 +29,7 @@
 | T32 访问 | FFI 绑定官方 `t32api64`（每平台预编译库） | 洁净室自实现 RCL 线协议（`src/wire/`、`src/rcl/`） |
 | MCP 协议 | 自研 ~45K 行（typify 生成，双规范 2025-03-26 / 2025-11-25），弃 rmcp | `rmcp` 3.12 |
 | 传输 | stdio + HTTP（Bearer token + CORS + `--bind`） | stdio only |
-| 实例 | 多实例/AMP（懒连接，按 port 寻址，`trace32_manage_instances`） | 单连接槽 |
+| 实例 | 多实例/AMP（懒连接，按 port 寻址，`trace32_manage_instances`） | 按 port 的实例注册表（逐调用 `instance` 选择、`manage_instances`、非默认实例惰性连接） |
 | 安全 | 执行策略（unrestricted/scripts/strict）裁剪工具集 | 无策略门控 |
 | 脚本输出 | AREA A000 管道（命名管道/FIFO，O_NONBLOCK、drain ≤64 MiB、退出 detach） | `T32_GetMessage`(0x76) 当前行语义（真机验证） |
 | 脚本入参 | 头部 JSON 声明（type/pattern/enum/optional）+ 未知参数拒绝 | 仅宏名注入防护 |
@@ -113,6 +113,7 @@
 - [x] P1-4 Streamable HTTP 传输（`--bind`/Bearer token/Origin 白名单；stdio 默认不变）
 - [x] P1-7 run_command device_prompt 受限校验
 - [x] P1-5 结构化系统状态（`get_system_info` 增量字段 + `include_registers`）
+- [x] P1-6 多实例/AMP（按 port 的实例注册表、逐调用 instance 选择、manage_instances、非默认实例惰性连接）
 - [x] P2-8 Skills 目录机制（`--skills` 可重复、`run_skill_script`、
       `trace32://skills` 资源、strict 脚本声明门控）
 - [x] P2-9 脚本输出管道加固细节对照审计（`docs/message-channel-audit.md`、

@@ -10,13 +10,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - JSON 对象工具结果同时携带 MCP `structuredContent`（`text` 内容逐字节不变，
   非对象结果与错误结果保持 text-only）。
-- 工具注解（`ToolAnnotations`）：60 个工具按执行策略分类声明
+- 工具注解（`ToolAnnotations`）：61 个工具按执行策略分类声明
   `readOnlyHint`/`destructiveHint`/`idempotentHint`/`openWorldHint`。
 - HTTP 传输配置（`--bind` / `--token` / `--allow-origin`，环境变量
   `T32_BIND` / `T32_TOKEN` / `T32_ALLOW_ORIGINS`）：非回环绑定强制 token 与
   Origin 白名单；未配置 `--bind` 时保持 stdio。
 - MCP Streamable HTTP 传输（`/mcp`）：rmcp 服务 + axum 监听；Bearer 认证中间件
-  与始终启用的 Origin 白名单校验；HTTP 会话共享同一 TRACE32 连接槽。
+  与始终启用的 Origin 白名单校验；HTTP 会话共享同一实例注册表与按端口的
+  TRACE32 连接槽。
 - 多实例配置：`--instance PORT`（可重复）/ `T32_INSTANCES`（逗号分隔）声明额外
   TRACE32 实例端口；默认端口自动排除，去重并保留首次出现顺序，0 或非 u16 值
   为配置错误（错误点名来源选项）。
@@ -26,7 +27,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   作为实例选择器，与 `instance` 同时给出且不一致时报 `ValueError`。
 - `manage_instances` 工具（Control 类，不进 strict 白名单）：按 Remote API 端口
   列出实例的 `configured`/`connected` 状态（`list`，升序、不建立连接），或以
-  `connect`/`disconnect` 显式管理会话；`port` 仅对 connect/disconnect 有意义。
+  `connect`/`disconnect` 显式管理会话；`port` 仅对 connect/disconnect 有意义；
+  未声明的 `instance` 参数被忽略（不校验、不创建连接槽）。
 - server instructions：配置了额外实例端口时，在 Skills 段之后、hints 之前追加
   固定 Instances 段（列出额外端口与按调用 `instance`/`manage_instances` 用法）；
   未配置额外端口时默认文本逐字节不变。
@@ -34,6 +36,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - 工具面由 60 增至 61（新增 `manage_instances`）；其余 60 个工具在未传
   `instance` 时的结果形状、错误信封与默认 instructions 文本不变。
+- `connect` 的 `port` 在未传 `instance` 时现在同时作为实例选择器；此前
+  `connect {port:P}` 之后省略 `instance` 的调用需改为传 `instance:P`（或在
+  启动配置中指定端口）。
 - 默认传输仍为 stdio；`--bind` 切换为 Streamable HTTP。
 - 非回环绑定缺少 token 或 Origin 白名单时合并为单条启动错误，同时点名
   `--token`/`T32_TOKEN` 与 `--allow-origin`/`T32_ALLOW_ORIGINS`。

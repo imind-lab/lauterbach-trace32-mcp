@@ -63,8 +63,8 @@
   `Invalid arguments: connect instance and port must match when both are given`。
 - `disconnect` 关闭所选实例的会话；省略 `instance` 时作用于默认实例。
 - `get_system_info.instance` 报告本次调用所选实例，见 §`get_system_info`。
-- `manage_instances` 不声明 `instance`；它用 `port` 指定被管理实例（见
-  §`manage_instances`）。
+- `manage_instances` 不声明 `instance`；分派忽略该参数（不做校验、不创建连接槽），
+  它用 `port` 指定被管理实例（见 §`manage_instances`）。
 
 #### 成功/失败判定的特殊工具
 
@@ -231,7 +231,7 @@ CLI `--execution-policy` / 环境变量 `T32_EXECUTION_POLICY`，**默认
 
 | 类 | 判别标准 | 成员 |
 |---|---|---|
-| `Control` | 改变目标执行 | `go` `break_` `step` `step_asm` `step_hll` `step_over` `go_up` `go_return` `reset_cpu` `run_until` `manage_instances` |
+| `Control` | 改变目标执行或管理连接 | `go` `break_` `step` `step_asm` `step_hll` `step_over` `go_up` `go_return` `reset_cpu` `run_until` `manage_instances` |
 | `Write` | 写目标/调试器状态 | `write_memory` `write_memory_typed` `write_register` `write_variable` `set_breakpoint` `delete_breakpoint` `set_breakpoint_at_symbol` `set_practice_macro` `load_per_file` |
 | `Practice` | 执行任意 PRACTICE/代码 | `run_command` `run_practice_script` `stop_practice_script` `evaluate_function` `evaluate_expression` `run_lua_script` `run_skill_script` |
 | `Read` | 其余全部 | `connect` `disconnect` `ping` `get_state` `get_message` 及全部只读工具 |
@@ -952,7 +952,7 @@ op0<<16 | op1<<12 | CRn<<8 | CRm<<4 | op2
 
 **错误**
 
-- `action` 缺失/不是字符串 → `ValueError`（`Invalid arguments: tool 'manage_instances' requires a string argument 'action'`）
+- `action` 缺失、`null`、对象或数组 → `ValueError`（`Invalid arguments: tool 'manage_instances' requires a string argument 'action'`）；数字/布尔按字符串参数强制转换（`5` → `"5"`、`true` → `"true"`），随后落入未知 action 错误
 - `action` 不在枚举内 → `ValueError`：`Invalid arguments: unknown action '<值>' (expected one of: list, connect, disconnect)`
 - `connect`/`disconnect` 的 `port` 显式给出但不是 `1..=65535` 整数 → `ValueError`：`Invalid arguments: invalid port: <值> (expected a port number 1-65535)`
 - `connect` 连接失败 → 与 `connect` 相同的连接错误（`ApiConnectionError`/`TimeoutError`/`ApiError` 等）

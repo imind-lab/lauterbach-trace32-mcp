@@ -2,12 +2,13 @@
 
 //! Connection lifecycle, diagnostics, and target-state tools.
 //!
-//! `connect` is the only tool that may run without an existing session; it
-//! resolves its optional arguments against the server configuration and opens
-//! the new session *before* taking the shared slot, so a failed attempt leaves
-//! the previous connection untouched. `disconnect` always succeeds. Every
-//! other handler checks the shared slot first and reports
-//! [`Error::NotConnected`] before looking at its arguments.
+//! `connect`, `disconnect`, and `manage_instances` may run without an
+//! existing session: `connect` resolves its optional arguments against the
+//! server configuration and opens the new session *before* taking the
+//! selected slot, so a failed attempt leaves the previous connection
+//! untouched. `disconnect` always succeeds. Every other handler checks its
+//! selected slot first and reports [`Error::NotConnected`] before looking at
+//! its arguments.
 
 use std::str::FromStr;
 use std::time::Duration;

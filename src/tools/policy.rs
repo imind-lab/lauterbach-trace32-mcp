@@ -56,7 +56,8 @@ impl ExecutionPolicy {
 /// tables is a [`PolicyClass::Read`] tool.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PolicyClass {
-    /// Changes target execution (`go`, stepping, resets, ...).
+    /// Changes target execution (`go`, stepping, resets, ...) or manages
+    /// connections (`manage_instances`).
     Control,
     /// Writes target or debugger state (memory, registers, breakpoints,
     /// macros, per files).

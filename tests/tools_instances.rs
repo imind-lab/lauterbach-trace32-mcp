@@ -434,6 +434,7 @@ async fn instance_rejects_zero_and_non_integer() {
         (json!(0), "0"),
         (json!(70000), "70000"),
         (json!("20001"), "\"20001\""),
+        (json!(null), "null"),
     ] {
         let payload = call_err(&client, "get_state", json!({"instance": value})).await;
         assert_eq!(payload["error"], json!("ValueError"), "instance {rendered}");
@@ -620,6 +621,88 @@ async fn manage_instances_connect_and_disconnect_target_a_port() {
         2,
         "a fresh lazy session after disconnect"
     );
+
+    client.cancel().await.expect("cancel client");
+}
+
+#[tokio::test]
+async fn manage_instances_ignores_an_undeclared_instance_argument() {
+    // `manage_instances` declares no `instance` argument and addresses
+    // instances through `port`; dispatch must ignore a stray `instance`
+    // instead of rejecting an invalid one before the handler runs.
+    let default_mock = spawn_mock(state_responder).await;
+    let client = connect_server(test_config(default_mock.port, Vec::new())).await;
+
+    let value = call(
+        &client,
+        "manage_instances",
+        json!({"action": "list", "instance": 0}),
+    )
+    .await;
+    assert_eq!(value["default_port"], json!(default_mock.port));
+    assert_eq!(
+        value["instances"],
+        json!([{"port": default_mock.port, "configured": true, "connected": false}])
+    );
+
+    client.cancel().await.expect("cancel client");
+}
+
+#[tokio::test]
+async fn manage_instances_list_does_not_create_a_slot_for_instance() {
+    // An ignored `instance` selector must not create a phantom registry slot:
+    // the list contains only the configured ports.
+    let default_port = unused_port().await;
+    let client = connect_server(test_config(default_port, Vec::new())).await;
+    let phantom = 20005u16;
+    assert_ne!(phantom, default_port);
+
+    let value = call(
+        &client,
+        "manage_instances",
+        json!({"action": "list", "instance": phantom}),
+    )
+    .await;
+    let ports: Vec<u64> = value["instances"]
+        .as_array()
+        .expect("instances")
+        .iter()
+        .map(|entry| entry["port"].as_u64().expect("port"))
+        .collect();
+    assert_eq!(ports, vec![u64::from(default_port)]);
+    assert!(
+        !ports.contains(&u64::from(phantom)),
+        "the ignored instance must not create a phantom entry"
+    );
+
+    client.cancel().await.expect("cancel client");
+}
+
+#[tokio::test]
+async fn manage_instances_list_marks_dynamically_created_ports_unconfigured() {
+    // A port first seen through a per-call slot (here `disconnect`, which
+    // creates the slot without dialing) is listed with `configured: false`.
+    let default_mock = spawn_mock(state_responder).await;
+    let client = connect_server(test_config(default_mock.port, Vec::new())).await;
+
+    let dynamic = unused_port().await;
+    let value = call(
+        &client,
+        "manage_instances",
+        json!({"action": "disconnect", "port": dynamic}),
+    )
+    .await;
+    assert_eq!(value, json!({"port": dynamic, "connected": false}));
+
+    let value = call(&client, "manage_instances", json!({"action": "list"})).await;
+    let entry = value["instances"]
+        .as_array()
+        .expect("instances")
+        .iter()
+        .find(|entry| entry["port"] == json!(dynamic))
+        .expect("the dynamically created port must be listed");
+    assert_eq!(entry["configured"], json!(false));
+    assert_eq!(entry["connected"], json!(false));
 
     client.cancel().await.expect("cancel client");
 }

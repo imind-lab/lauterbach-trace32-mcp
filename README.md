@@ -271,8 +271,9 @@ address (`0.0.0.0`/`::`) disables `Host` validation because the public host
 name is deployment-specific; the Bearer token and Origin allowlist then carry
 the security boundary.
 
-All HTTP sessions share the single TRACE32 RCL connection slot, so one debugger
-session serves every client.
+All HTTP sessions share the same instance registry and per-port TRACE32 RCL
+connection slots, so one debugger session per selected instance serves every
+client.
 
 The server does not implement TLS. For network deployments, terminate TLS in a
 reverse proxy (for example nginx or Caddy) that forwards to a loopback bind
@@ -406,8 +407,8 @@ and, when symbols are loaded, the function and source location.
 
 #### `connect`
 
-Open a Remote API session, replacing any existing one only after the new
-connection succeeds.
+Open a Remote API session, replacing the selected instance's session only
+after the new connection succeeds.
 
 | Parameter | Type | Default | Description |
 |---|---|---|---|

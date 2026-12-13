@@ -2,9 +2,10 @@
 
 //! [`ServerHandler`] implementation: initialization, tool dispatch, resources.
 //!
-//! The server holds the shared configuration, the (single) RCL connection slot,
-//! the expanded hints path, and the pre-built instructions text. Tool handlers
-//! live in [`crate::tools`]; this module only resolves a name to a handler and
+//! The server holds the shared configuration, the per-port instance registry
+//! (one RCL connection slot per TRACE32 instance), the expanded hints path,
+//! and the pre-built instructions text. Tool handlers live in
+//! [`crate::tools`]; this module only resolves a name to a handler and
 //! converts its output into MCP content.
 
 use std::path::{Path, PathBuf};
@@ -279,15 +280,23 @@ impl ServerHandler for T32Server {
 
         // Resolve the instance this call targets before any handler runs:
         // `instance` is the per-call selector; `connect` additionally treats
-        // its existing `port` argument as the selector.
-        let port = if name == "connect" {
-            resolve_connect_instance(&arguments, &self.config)
+        // its existing `port` argument as the selector. `manage_instances`
+        // declares no `instance` argument and addresses instances through its
+        // own `port`, so dispatch ignores a stray `instance` (no validation,
+        // no slot creation) and attaches the default-port slot; the handler
+        // only reads `registry()`.
+        let port = if name == "manage_instances" {
+            self.config.port
         } else {
-            resolve_instance(&arguments, &self.config)
-        };
-        let port = match port {
-            Ok(port) => port,
-            Err(error) => return Ok(error_result(&error).into()),
+            let resolved = if name == "connect" {
+                resolve_connect_instance(&arguments, &self.config)
+            } else {
+                resolve_instance(&arguments, &self.config)
+            };
+            match resolved {
+                Ok(port) => port,
+                Err(error) => return Ok(error_result(&error).into()),
+            }
         };
 
         let client = {
