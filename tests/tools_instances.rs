@@ -1,0 +1,555 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Multi-instance dispatch tests: per-call `instance` selection, the
+//! per-port registry, and lazy connections for non-default instances.
+//!
+//! Every dispatch-level test drives a real [`T32Server`] through an in-process
+//! rmcp client (the `e2e_tools.rs` duplex pattern), because instance selection
+//! happens in `call_tool`, not inside the handlers. Each scripted mock binds
+//! its own loopback port and counts accepted connections, so the tests can
+//! assert both "one session per instance" and "no connection was attempted".
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
+use lauterbach_trace32_mcp::config::{Config, Protocol};
+use lauterbach_trace32_mcp::error::Error;
+use lauterbach_trace32_mcp::mcp::T32Server;
+use lauterbach_trace32_mcp::tools::instance::{ClientSlot, InstanceRegistry};
+use lauterbach_trace32_mcp::tools::{self, ToolContext};
+use rmcp::model::{CallToolRequestParams, CallToolResult, ClientConfig};
+use rmcp::service::RunningService;
+use rmcp::{RoleClient, ServiceExt};
+use serde_json::{Value, json};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+
+const NOT_CONNECTED: &str = "Not connected to a TRACE32 debugger. Call the 'connect' tool first.";
+
+// ---------------------------------------------------------------------------
+// Wire-frame helpers (same shapes as tests/e2e_tools.rs)
+// ---------------------------------------------------------------------------
+
+const CLIENT_TCP_VERSION: u32 = 0x0100_0000;
+const CLIENT_RCL_VERSION: u32 = 0x0100_0000;
+const INTF_RCL: u16 = 0x0001;
+
+fn frame(body: lauterbach_trace32_mcp::wire::FrameBody, data: Vec<u8>) -> Vec<u8> {
+    lauterbach_trace32_mcp::wire::Frame { body, data }
+        .encode()
+        .unwrap()
+}
+
+fn server_info_frame() -> Vec<u8> {
+    let mut data = Vec::with_capacity(12);
+    data.extend_from_slice(&CLIENT_TCP_VERSION.to_le_bytes());
+    data.extend_from_slice(&INTF_RCL.to_le_bytes());
+    data.extend_from_slice(&0u16.to_le_bytes());
+    data.extend_from_slice(&CLIENT_RCL_VERSION.to_le_bytes());
+    frame(lauterbach_trace32_mcp::wire::FrameBody::Other(0x0002), data)
+}
+
+async fn read_tcp_frame(stream: &mut TcpStream) -> std::io::Result<(u32, Vec<u8>)> {
+    let mut header = [0u8; 8];
+    stream.read_exact(&mut header).await?;
+    let length = u32::from_le_bytes(header[0..4].try_into().unwrap()) as usize;
+    let message_type = u32::from_le_bytes(header[4..8].try_into().unwrap());
+
+    let mut data = vec![0u8; length];
+    stream.read_exact(&mut data).await?;
+    let padded = (8 + length + 7) & !7;
+    let padding = padded - 8 - length;
+    if padding > 0 {
+        let mut pad = vec![0u8; padding];
+        stream.read_exact(&mut pad).await?;
+    }
+    Ok((message_type, data))
+}
+
+async fn try_read_tcp_frame(stream: &mut TcpStream) -> Option<(u32, Vec<u8>)> {
+    read_tcp_frame(stream).await.ok()
+}
+
+fn response_frame(id: u8, status: u8, payload: &[u8]) -> Vec<u8> {
+    let mut data = Vec::with_capacity(payload.len() + 2);
+    data.push(status);
+    data.push(id);
+    data.extend_from_slice(payload);
+    frame(lauterbach_trace32_mcp::wire::FrameBody::Response, data)
+}
+
+async fn tcp_handshake(stream: &mut TcpStream) {
+    let (message_type, body) = read_tcp_frame(stream).await.unwrap();
+    assert_eq!(message_type, 0x0001, "client-info frame type");
+    assert_eq!(body.len(), 32, "client-info payload is fixed at 32 bytes");
+    assert_eq!(&body[0..4], &CLIENT_TCP_VERSION.to_le_bytes());
+    assert_eq!(&body[4..6], &INTF_RCL.to_le_bytes());
+    assert_eq!(&body[8..12], &CLIENT_RCL_VERSION.to_le_bytes());
+
+    stream.write_all(&server_info_frame()).await.unwrap();
+
+    // `RclClient::connect` sends T32_Attach(T32_DEV_ICE) right after the
+    // handshake (protocol-spec §1.1 step 4).
+    let (message_type, body) = read_tcp_frame(stream).await.unwrap();
+    assert_eq!(message_type, 0x0010, "attach request frame");
+    assert_eq!(body, vec![0x02, 0x71, 0x01, 0x01], "T32_Attach request");
+    stream
+        .write_all(&response_frame(0x01, 0, &[]))
+        .await
+        .unwrap();
+}
+
+/// The parts of one decoded RCL request the instance tests care about.
+struct Request {
+    id: u8,
+    command: u8,
+    option: u8,
+}
+
+fn parse_request(body: &[u8]) -> Request {
+    assert!(body.len() >= 4, "RCL request is too short: {body:?}");
+    Request {
+        id: body[3],
+        command: body[1],
+        option: body[2],
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Scripted multi-connection mock
+// ---------------------------------------------------------------------------
+
+type Responder = Arc<dyn Fn(&Request) -> (u8, Vec<u8>) + Send + Sync>;
+
+/// A loopback TRACE32 mock that accepts any number of sessions.
+struct Mock {
+    port: u16,
+    accepts: Arc<AtomicUsize>,
+    handle: tokio::task::JoinHandle<()>,
+}
+
+impl Mock {
+    fn accepts(&self) -> usize {
+        self.accepts.load(Ordering::SeqCst)
+    }
+}
+
+impl Drop for Mock {
+    fn drop(&mut self) {
+        self.handle.abort();
+    }
+}
+
+/// Serve `respond` for every accepted connection, counting accepts.
+async fn spawn_mock(respond: impl Fn(&Request) -> (u8, Vec<u8>) + Send + Sync + 'static) -> Mock {
+    let respond: Responder = Arc::new(respond);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let accepts = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&accepts);
+
+    let handle = tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                return;
+            };
+            seen.fetch_add(1, Ordering::SeqCst);
+            let respond = Arc::clone(&respond);
+            tokio::spawn(async move {
+                tcp_handshake(&mut stream).await;
+                while let Some((_, body)) = try_read_tcp_frame(&mut stream).await {
+                    let request = parse_request(&body);
+                    let (status, payload) = respond(&request);
+                    stream
+                        .write_all(&response_frame(request.id, status, &payload))
+                        .await
+                        .ok();
+                }
+            });
+        }
+    });
+
+    Mock {
+        port,
+        accepts,
+        handle,
+    }
+}
+
+/// The standard `get_state` answer: stopped.
+fn state_responder(request: &Request) -> (u8, Vec<u8>) {
+    match (request.command, request.option) {
+        (0x74, 0x10) => (0, vec![2]),
+        _ => (90, b"unexpected request".to_vec()),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Config and MCP client harness
+// ---------------------------------------------------------------------------
+
+fn test_config(port: u16, instances: Vec<u16>) -> Config {
+    Config {
+        host: "127.0.0.1".to_owned(),
+        port,
+        instances,
+        protocol: Protocol::Tcp,
+        timeout: Duration::from_secs(2),
+        execution_policy: lauterbach_trace32_mcp::tools::policy::ExecutionPolicy::Unrestricted,
+        t32_dir: scratch_dir(port),
+        hints: None,
+        cache_dir: scratch_dir(port),
+        skills: Vec::new(),
+        bind: None,
+        token: None,
+        allow_origins: Vec::new(),
+        verbose: 0,
+    }
+}
+
+fn scratch_dir(port: u16) -> PathBuf {
+    std::env::temp_dir().join(format!(
+        "lauterbach-trace32-mcp-instances-{}-{port}",
+        std::process::id()
+    ))
+}
+
+/// Start a real `T32Server` on one end of a duplex pipe and return a client
+/// connected to the other end. `T32Server::new` never connects and never
+/// spawns the autoconnect loop, so only explicit calls create sessions.
+async fn connect_server(config: Config) -> RunningService<RoleClient, ClientConfig> {
+    let (server_transport, client_transport) = tokio::io::duplex(4096);
+    tokio::spawn(async move {
+        if let Ok(server) = rmcp::serve_server(T32Server::new(config), server_transport).await {
+            let _ = server.waiting().await;
+        }
+    });
+    ClientConfig::default()
+        .serve(client_transport)
+        .await
+        .expect("client should initialize")
+}
+
+fn text_of(result: &CallToolResult) -> String {
+    result
+        .content
+        .first()
+        .and_then(|block| block.as_text())
+        .map(|text| text.text.to_owned())
+        .expect("tool result must contain one text block")
+}
+
+async fn call_raw(
+    client: &RunningService<RoleClient, ClientConfig>,
+    name: &str,
+    args: Value,
+) -> CallToolResult {
+    let request = CallToolRequestParams::new(name.to_owned())
+        .with_arguments(args.as_object().cloned().unwrap_or_default());
+    client
+        .call_tool(request)
+        .await
+        .expect("tools/call must not fail at the protocol layer")
+}
+
+async fn call(client: &RunningService<RoleClient, ClientConfig>, name: &str, args: Value) -> Value {
+    let result = call_raw(client, name, args).await;
+    assert_ne!(result.is_error, Some(true), "tool call must succeed");
+    serde_json::from_str(&text_of(&result)).expect("tool result must be valid JSON")
+}
+
+async fn call_err(
+    client: &RunningService<RoleClient, ClientConfig>,
+    name: &str,
+    args: Value,
+) -> Value {
+    let result = call_raw(client, name, args).await;
+    assert_eq!(result.is_error, Some(true), "tool call must be an error");
+    serde_json::from_str(&text_of(&result)).expect("error result must be valid JSON")
+}
+
+/// A port nothing listens on: bind an ephemeral listener and drop it.
+async fn unused_port() -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    listener.local_addr().unwrap().port()
+}
+
+// ---------------------------------------------------------------------------
+// ClientSlot / InstanceRegistry unit behavior
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn standalone_slot_reports_not_connected() {
+    // Default semantics stay unchanged: a slot without a session makes the
+    // handler return the frozen RuntimeError envelope.
+    let context = ToolContext {
+        client: ClientSlot::standalone(20000),
+        config: Arc::new(test_config(20000, Vec::new())),
+        pdf_program: None,
+    };
+    let definition = tools::registry()
+        .iter()
+        .find(|definition| definition.name == "get_state")
+        .expect("get_state must be registered");
+
+    match (definition.handler)(context, json!({})).await {
+        Err(Error::NotConnected) => {}
+        Err(other) => panic!("expected NotConnected, got {other:?}"),
+        Ok(_) => panic!("expected NotConnected, got success"),
+    }
+}
+
+#[tokio::test]
+async fn registry_ensure_slot_is_stable_and_lazy() {
+    let mock = spawn_mock(state_responder).await;
+    let config = test_config(20000, vec![mock.port]);
+    let mut registry = InstanceRegistry::new(&config);
+
+    assert_eq!(registry.default_port(), 20000);
+    let mut expected = vec![20000u16, mock.port];
+    expected.sort_unstable();
+    assert_eq!(registry.ports(), expected);
+    assert!(registry.is_configured(20000));
+    assert!(registry.is_configured(mock.port));
+    assert!(!registry.is_configured(20005));
+
+    let first = registry.ensure_slot(mock.port);
+    let second = registry.ensure_slot(mock.port);
+    assert!(Arc::ptr_eq(&first, &second), "the slot Arc must be stable");
+
+    let (host, protocol, timeout) = registry.target(mock.port);
+    assert_eq!(host, "127.0.0.1");
+    assert_eq!(protocol, Protocol::Tcp);
+    assert_eq!(timeout, Duration::from_secs(2));
+
+    // The registry never dials on its own.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(mock.accepts(), 0, "the registry must not connect lazily");
+}
+
+// ---------------------------------------------------------------------------
+// Dispatch-level instance selection
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn non_default_instance_connects_lazily_on_first_tool_call() {
+    let mock = spawn_mock(state_responder).await;
+    let default_port = unused_port().await;
+    let client = connect_server(test_config(default_port, vec![mock.port])).await;
+
+    let value = call(&client, "get_state", json!({"instance": mock.port})).await;
+    assert_eq!(value, json!({"state": 2, "state_name": "stopped"}));
+    assert_eq!(mock.accepts(), 1, "the first call opens one session");
+
+    // The second call reuses the session.
+    let value = call(&client, "get_state", json!({"instance": mock.port})).await;
+    assert_eq!(value, json!({"state": 2, "state_name": "stopped"}));
+    assert_eq!(mock.accepts(), 1, "the second call must reuse the session");
+
+    client.cancel().await.expect("cancel client");
+}
+
+#[tokio::test]
+async fn connect_port_selects_the_instance_slot() {
+    let mock = spawn_mock(state_responder).await;
+    let default_port = unused_port().await;
+    let client = connect_server(test_config(default_port, vec![mock.port])).await;
+
+    let connected = text_of(&call_raw(&client, "connect", json!({"port": mock.port})).await);
+    assert_eq!(connected, "Connected to TRACE32 debugger.");
+
+    // The session lives in the 20001-style instance slot: `get_state` with
+    // the same instance reuses it instead of dialing again.
+    let value = call(&client, "get_state", json!({"instance": mock.port})).await;
+    assert_eq!(value, json!({"state": 2, "state_name": "stopped"}));
+    assert_eq!(mock.accepts(), 1, "the connected slot must be reused");
+
+    let disconnected =
+        text_of(&call_raw(&client, "disconnect", json!({"instance": mock.port})).await);
+    assert_eq!(disconnected, "Disconnected from TRACE32 debugger.");
+
+    // After the disconnect the slot is empty again: a further call lazily
+    // opens a fresh session, proving the old one was closed and dropped.
+    let value = call(&client, "get_state", json!({"instance": mock.port})).await;
+    assert_eq!(value, json!({"state": 2, "state_name": "stopped"}));
+    assert_eq!(mock.accepts(), 2, "a fresh lazy session after disconnect");
+
+    client.cancel().await.expect("cancel client");
+}
+
+#[tokio::test]
+async fn connect_conflicting_instance_and_port_is_rejected() {
+    let mock = spawn_mock(state_responder).await;
+    let default_port = unused_port().await;
+    let client = connect_server(test_config(default_port, vec![mock.port])).await;
+
+    let payload = call_err(
+        &client,
+        "connect",
+        json!({"instance": default_port, "port": mock.port}),
+    )
+    .await;
+    assert_eq!(payload["error"], json!("ValueError"));
+    assert_eq!(
+        payload["message"],
+        json!("Invalid arguments: connect instance and port must match when both are given")
+    );
+    assert!(
+        payload["suggestion"]
+            .as_str()
+            .is_some_and(|text| !text.is_empty()),
+        "the error must carry a suggestion: {payload}"
+    );
+    assert_eq!(mock.accepts(), 0, "the conflict is rejected before dialing");
+
+    client.cancel().await.expect("cancel client");
+}
+
+#[tokio::test]
+async fn connect_instance_selects_the_dial_target() {
+    // `connect {"instance": P}` without `port` dials P (the instance is also
+    // the port) and stores the session in P's slot.
+    let mock = spawn_mock(state_responder).await;
+    let default_port = unused_port().await;
+    let client = connect_server(test_config(default_port, vec![mock.port])).await;
+
+    let connected = text_of(&call_raw(&client, "connect", json!({"instance": mock.port})).await);
+    assert_eq!(connected, "Connected to TRACE32 debugger.");
+
+    let value = call(&client, "get_state", json!({"instance": mock.port})).await;
+    assert_eq!(value, json!({"state": 2, "state_name": "stopped"}));
+    assert_eq!(mock.accepts(), 1);
+
+    client.cancel().await.expect("cancel client");
+}
+
+#[tokio::test]
+async fn instance_rejects_zero_and_non_integer() {
+    let default_port = unused_port().await;
+    let client = connect_server(test_config(default_port, Vec::new())).await;
+
+    for (value, rendered) in [
+        (json!(0), "0"),
+        (json!(70000), "70000"),
+        (json!("20001"), "\"20001\""),
+    ] {
+        let payload = call_err(&client, "get_state", json!({"instance": value})).await;
+        assert_eq!(payload["error"], json!("ValueError"), "instance {rendered}");
+        assert_eq!(
+            payload["message"],
+            json!(format!(
+                "Invalid arguments: invalid instance: {rendered} (expected a port number 1-65535)"
+            )),
+            "instance {rendered}"
+        );
+        assert!(
+            payload["suggestion"]
+                .as_str()
+                .is_some_and(|text| !text.is_empty()),
+            "the error must carry a suggestion: {payload}"
+        );
+    }
+
+    client.cancel().await.expect("cancel client");
+}
+
+#[tokio::test]
+async fn concurrent_first_calls_share_one_connection() {
+    let mock = spawn_mock(state_responder).await;
+    let default_port = unused_port().await;
+    let client = connect_server(test_config(default_port, vec![mock.port])).await;
+
+    let (first, second) = tokio::join!(
+        call(&client, "get_state", json!({"instance": mock.port})),
+        call(&client, "get_state", json!({"instance": mock.port})),
+    );
+    assert_eq!(first, json!({"state": 2, "state_name": "stopped"}));
+    assert_eq!(second, json!({"state": 2, "state_name": "stopped"}));
+    assert_eq!(
+        mock.accepts(),
+        1,
+        "concurrent first calls must share one session"
+    );
+
+    client.cancel().await.expect("cancel client");
+}
+
+#[tokio::test]
+async fn unconfigured_instance_port_works_dynamically() {
+    let mock = spawn_mock(state_responder).await;
+    let default_port = unused_port().await;
+    // The port is deliberately *not* part of `Config.instances`.
+    let config = test_config(default_port, Vec::new());
+    assert!(
+        !InstanceRegistry::new(&config).is_configured(mock.port),
+        "the test port must be unconfigured"
+    );
+
+    let client = connect_server(config).await;
+    let value = call(&client, "get_state", json!({"instance": mock.port})).await;
+    assert_eq!(value, json!({"state": 2, "state_name": "stopped"}));
+    assert_eq!(mock.accepts(), 1, "unconfigured ports connect lazily too");
+
+    client.cancel().await.expect("cancel client");
+}
+
+#[tokio::test]
+async fn default_instance_does_not_lazily_connect() {
+    // The default port keeps today's semantics: no automatic dial, so an
+    // unreachable default reports the frozen not-connected error instead of
+    // a connection failure.
+    let default_port = unused_port().await;
+    let client = connect_server(test_config(default_port, Vec::new())).await;
+
+    let payload = call_err(&client, "get_state", json!({})).await;
+    assert_eq!(payload["error"], json!("RuntimeError"));
+    assert_eq!(payload["message"], json!(NOT_CONNECTED));
+
+    // Explicit selection of the default port behaves identically.
+    let payload = call_err(&client, "get_state", json!({"instance": default_port})).await;
+    assert_eq!(payload["error"], json!("RuntimeError"));
+    assert_eq!(payload["message"], json!(NOT_CONNECTED));
+
+    client.cancel().await.expect("cancel client");
+}
+
+#[tokio::test]
+async fn lazy_connect_failure_returns_the_structured_connection_error() {
+    // A non-default instance whose port is unreachable surfaces the same
+    // structured connection error a `connect` call would.
+    let unreachable = unused_port().await;
+    let default_port = unused_port().await;
+    let client = connect_server(test_config(default_port, vec![unreachable])).await;
+
+    let payload = call_err(&client, "get_state", json!({"instance": unreachable})).await;
+    assert_eq!(payload["error"], json!("ApiConnectionError"), "{payload}");
+    assert!(
+        payload["suggestion"]
+            .as_str()
+            .is_some_and(|text| !text.is_empty()),
+        "the error must carry a suggestion: {payload}"
+    );
+
+    client.cancel().await.expect("cancel client");
+}
+
+#[tokio::test]
+async fn handler_output_is_unchanged_for_a_default_selection() {
+    // A connected default session behaves exactly as before: the JSON result
+    // and its text serialization are untouched by the instance plumbing.
+    let mock = spawn_mock(state_responder).await;
+    let client = connect_server(test_config(mock.port, Vec::new())).await;
+    let _ = text_of(&call_raw(&client, "connect", json!({})).await);
+
+    let result = call_raw(&client, "get_state", json!({})).await;
+    assert_eq!(result.is_error, Some(false));
+    assert_eq!(
+        result.structured_content,
+        Some(json!({"state": 2, "state_name": "stopped"}))
+    );
+    assert_eq!(text_of(&result), r#"{"state":2,"state_name":"stopped"}"#);
+
+    client.cancel().await.expect("cancel client");
+}

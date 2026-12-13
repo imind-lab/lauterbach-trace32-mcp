@@ -14,12 +14,12 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::Mutex;
 
 use lauterbach_trace32_mcp::config::{Config, Protocol};
 use lauterbach_trace32_mcp::error::Error;
 use lauterbach_trace32_mcp::model::Address;
 use lauterbach_trace32_mcp::rcl::RclClient;
+use lauterbach_trace32_mcp::tools::instance::ClientSlot;
 use lauterbach_trace32_mcp::tools::{self, ToolContext, ToolOutput};
 use lauterbach_trace32_mcp::wire::{Frame, FrameBody, Writer};
 
@@ -141,7 +141,7 @@ fn test_config() -> Config {
 
 fn context_without_client() -> ToolContext {
     ToolContext {
-        client: Arc::new(Mutex::new(None)),
+        client: ClientSlot::standalone(20000),
         config: Arc::new(test_config()),
         pdf_program: None,
     }
@@ -149,7 +149,7 @@ fn context_without_client() -> ToolContext {
 
 async fn connected_context(port: u16) -> ToolContext {
     ToolContext {
-        client: Arc::new(Mutex::new(Some(connect_client(port).await))),
+        client: ClientSlot::with_client(port, Some(connect_client(port).await)),
         config: Arc::new(test_config()),
         pdf_program: None,
     }
@@ -161,7 +161,7 @@ async fn call(name: &str, context: &ToolContext, arguments: Value) -> Result<Too
         .find(|definition| definition.name == name)
         .expect("tool must be registered");
     let fresh = ToolContext {
-        client: Arc::clone(&context.client),
+        client: context.client.clone(),
         config: Arc::clone(&context.config),
         pdf_program: None,
     };

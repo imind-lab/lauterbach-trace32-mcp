@@ -14,7 +14,6 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::Mutex;
 
 use lauterbach_trace32_mcp::config::{Config, Protocol};
 use lauterbach_trace32_mcp::error::Error;
@@ -24,6 +23,7 @@ use lauterbach_trace32_mcp::tools::breakpoint::{
     ADDRESS_LITERAL_NOTE, address_matches, literal_address, no_breakpoint_message,
     still_listed_message,
 };
+use lauterbach_trace32_mcp::tools::instance::ClientSlot;
 use lauterbach_trace32_mcp::tools::symbol::{symbol_not_found, symbol_without_address};
 use lauterbach_trace32_mcp::tools::{self, ToolContext, ToolOutput};
 use lauterbach_trace32_mcp::wire::{Frame, FrameBody};
@@ -302,7 +302,7 @@ async fn call(name: &str, context: &ToolContext, arguments: Value) -> Result<Too
         .find(|definition| definition.name == name)
         .expect("tool must be registered");
     let fresh = ToolContext {
-        client: Arc::clone(&context.client),
+        client: context.client.clone(),
         config: Arc::clone(&context.config),
         pdf_program: None,
     };
@@ -402,7 +402,7 @@ async fn set_breakpoint_at_symbol_sends_the_requested_type_and_impl() {
     });
 
     let context = ToolContext {
-        client: Arc::new(Mutex::new(Some(connect_client(port).await))),
+        client: ClientSlot::with_client(port, Some(connect_client(port).await)),
         config: Arc::new(test_config()),
         pdf_program: None,
     };
@@ -477,7 +477,7 @@ async fn set_breakpoint_with_negative_core_sends_no_core_tag() {
     });
 
     let context = ToolContext {
-        client: Arc::new(Mutex::new(Some(connect_client(port).await))),
+        client: ClientSlot::with_client(port, Some(connect_client(port).await)),
         config: Arc::new(test_config()),
         pdf_program: None,
     };
@@ -518,7 +518,7 @@ async fn set_breakpoint_with_core_sends_the_core_tag() {
     });
 
     let context = ToolContext {
-        client: Arc::new(Mutex::new(Some(connect_client(port).await))),
+        client: ClientSlot::with_client(port, Some(connect_client(port).await)),
         config: Arc::new(test_config()),
         pdf_program: None,
     };
@@ -573,7 +573,7 @@ async fn set_breakpoint_rejects_cores_above_u32_max() {
     });
 
     let context = ToolContext {
-        client: Arc::new(Mutex::new(Some(connect_client(port).await))),
+        client: ClientSlot::with_client(port, Some(connect_client(port).await)),
         config: Arc::new(test_config()),
         pdf_program: None,
     };

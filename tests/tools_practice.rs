@@ -14,11 +14,11 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::Mutex;
 
 use lauterbach_trace32_mcp::config::{Config, Protocol};
 use lauterbach_trace32_mcp::error::{ApiFamily, Error};
 use lauterbach_trace32_mcp::rcl::RclClient;
+use lauterbach_trace32_mcp::tools::instance::ClientSlot;
 use lauterbach_trace32_mcp::tools::practice::{
     MAX_TOOL_TIMEOUT, ScriptMessageScan, alias_note, escape_quotes, has_bare_lf, is_error_typed,
     is_unsubstituted_macro_line, is_valid_macro_name, macro_line_value, macro_reader_script,
@@ -340,7 +340,7 @@ async fn call(name: &str, context: &ToolContext, arguments: Value) -> Result<Too
         .find(|definition| definition.name == name)
         .expect("tool must be registered");
     let fresh = ToolContext {
-        client: Arc::clone(&context.client),
+        client: context.client.clone(),
         config: Arc::clone(&context.config),
         pdf_program: None,
     };
@@ -457,7 +457,7 @@ async fn run_command_executes_the_raw_text_and_echoes_it() {
     });
 
     let context = ToolContext {
-        client: Arc::new(Mutex::new(Some(connect_client(port).await))),
+        client: ClientSlot::with_client(port, Some(connect_client(port).await)),
         config: Arc::new(test_config()),
         pdf_program: None,
     };
@@ -518,7 +518,7 @@ async fn run_command_prepends_a_valid_device_prompt() {
     });
 
     let context = ToolContext {
-        client: Arc::new(Mutex::new(Some(connect_client(port).await))),
+        client: ClientSlot::with_client(port, Some(connect_client(port).await)),
         config: Arc::new(test_config()),
         pdf_program: None,
     };
@@ -557,7 +557,7 @@ async fn run_command_rejects_an_invalid_device_prompt_before_any_request() {
     });
 
     let context = ToolContext {
-        client: Arc::new(Mutex::new(Some(connect_client(port).await))),
+        client: ClientSlot::with_client(port, Some(connect_client(port).await)),
         config: Arc::new(test_config()),
         pdf_program: None,
     };
@@ -652,7 +652,7 @@ async fn run_practice_script_sends_a_raw_do_command_and_reports_practice_errors(
     });
 
     let context = ToolContext {
-        client: Arc::new(Mutex::new(Some(connect_client(port).await))),
+        client: ClientSlot::with_client(port, Some(connect_client(port).await)),
         config: Arc::new(test_config()),
         pdf_program: None,
     };
@@ -735,7 +735,7 @@ async fn run_practice_script_detects_a_script_abort_from_error_messages() {
     });
 
     let context = ToolContext {
-        client: Arc::new(Mutex::new(Some(connect_client(port).await))),
+        client: ClientSlot::with_client(port, Some(connect_client(port).await)),
         config: Arc::new(test_config()),
         pdf_program: None,
     };
@@ -801,7 +801,7 @@ async fn run_practice_script_ignores_error_lines_older_than_the_sentinel() {
     });
 
     let context = ToolContext {
-        client: Arc::new(Mutex::new(Some(connect_client(port).await))),
+        client: ClientSlot::with_client(port, Some(connect_client(port).await)),
         config: Arc::new(test_config()),
         pdf_program: None,
     };
@@ -941,7 +941,7 @@ async fn get_practice_macro_reads_the_value_via_a_generated_script() {
     });
 
     let context = ToolContext {
-        client: Arc::new(Mutex::new(Some(connect_client(port).await))),
+        client: ClientSlot::with_client(port, Some(connect_client(port).await)),
         config: Arc::new(test_config()),
         pdf_program: None,
     };
@@ -1001,7 +1001,7 @@ async fn get_practice_macro_polls_the_message_line_until_the_value_arrives() {
     });
 
     let context = ToolContext {
-        client: Arc::new(Mutex::new(Some(connect_client(port).await))),
+        client: ClientSlot::with_client(port, Some(connect_client(port).await)),
         config: Arc::new(test_config()),
         pdf_program: None,
     };
@@ -1058,7 +1058,7 @@ async fn get_practice_macro_maps_reader_script_errors_to_practice_errors() {
     });
 
     let context = ToolContext {
-        client: Arc::new(Mutex::new(Some(connect_client(port).await))),
+        client: ClientSlot::with_client(port, Some(connect_client(port).await)),
         config: Arc::new(test_config()),
         pdf_program: None,
     };
@@ -1120,7 +1120,7 @@ async fn get_practice_macro_reports_undefined_macros_from_the_literal_line() {
     });
 
     let context = ToolContext {
-        client: Arc::new(Mutex::new(Some(connect_client(port).await))),
+        client: ClientSlot::with_client(port, Some(connect_client(port).await)),
         config: Arc::new(test_config()),
         pdf_program: None,
     };
@@ -1166,7 +1166,7 @@ async fn get_practice_macro_rejects_names_that_could_inject_script_source() {
     });
 
     let context = ToolContext {
-        client: Arc::new(Mutex::new(Some(connect_client(port).await))),
+        client: ClientSlot::with_client(port, Some(connect_client(port).await)),
         config: Arc::new(test_config()),
         pdf_program: None,
     };
@@ -1240,7 +1240,7 @@ async fn run_practice_script_converts_lf_scripts_to_a_crlf_copy() {
     });
 
     let context = ToolContext {
-        client: Arc::new(Mutex::new(Some(connect_client(port).await))),
+        client: ClientSlot::with_client(port, Some(connect_client(port).await)),
         config: Arc::new(test_config()),
         pdf_program: None,
     };
@@ -1309,7 +1309,7 @@ async fn run_practice_script_validates_header_arguments_and_passes_them() {
     });
 
     let context = ToolContext {
-        client: Arc::new(Mutex::new(Some(connect_client(port).await))),
+        client: ClientSlot::with_client(port, Some(connect_client(port).await)),
         config: Arc::new(test_config()),
         pdf_program: None,
     };
@@ -1355,7 +1355,7 @@ async fn run_practice_script_rejects_invalid_header_arguments_before_do() {
     });
 
     let context = ToolContext {
-        client: Arc::new(Mutex::new(Some(connect_client(port).await))),
+        client: ClientSlot::with_client(port, Some(connect_client(port).await)),
         config: Arc::new(test_config()),
         pdf_program: None,
     };
@@ -1415,7 +1415,7 @@ async fn run_practice_script_skips_validation_when_the_script_is_unreadable() {
     });
 
     let context = ToolContext {
-        client: Arc::new(Mutex::new(Some(connect_client(port).await))),
+        client: ClientSlot::with_client(port, Some(connect_client(port).await)),
         config: Arc::new(test_config()),
         pdf_program: None,
     };
@@ -1465,7 +1465,7 @@ async fn set_practice_macro_ignores_the_declaration_error_and_escapes_quotes() {
     });
 
     let context = ToolContext {
-        client: Arc::new(Mutex::new(Some(connect_client(port).await))),
+        client: ClientSlot::with_client(port, Some(connect_client(port).await)),
         config: Arc::new(test_config()),
         pdf_program: None,
     };
@@ -1530,7 +1530,7 @@ async fn evaluate_function_retries_fp_as_x29_and_adds_the_frozen_note() {
     });
 
     let context = ToolContext {
-        client: Arc::new(Mutex::new(Some(connect_client(port).await))),
+        client: ClientSlot::with_client(port, Some(connect_client(port).await)),
         config: Arc::new(test_config()),
         pdf_program: None,
     };
@@ -1593,7 +1593,7 @@ async fn evaluate_function_retries_known_spr_names_and_reports_the_encoding() {
     });
 
     let context = ToolContext {
-        client: Arc::new(Mutex::new(Some(connect_client(port).await))),
+        client: ClientSlot::with_client(port, Some(connect_client(port).await)),
         config: Arc::new(test_config()),
         pdf_program: None,
     };
@@ -1657,7 +1657,7 @@ async fn evaluate_function_returns_the_original_error_when_the_fallback_fails() 
     });
 
     let context = ToolContext {
-        client: Arc::new(Mutex::new(Some(connect_client(port).await))),
+        client: ClientSlot::with_client(port, Some(connect_client(port).await)),
         config: Arc::new(test_config()),
         pdf_program: None,
     };
@@ -1698,7 +1698,7 @@ async fn every_new_handler_reports_not_connected_before_parsing_arguments() {
 
     for name in name_groups.iter().flat_map(|group| group.iter().copied()) {
         let context = ToolContext {
-            client: Arc::new(Mutex::new(None)),
+            client: ClientSlot::standalone(20000),
             config: Arc::new(test_config()),
             pdf_program: None,
         };
@@ -1730,7 +1730,7 @@ async fn evaluate_function_does_not_retry_unrelated_failures() {
     });
 
     let context = ToolContext {
-        client: Arc::new(Mutex::new(Some(connect_client(port).await))),
+        client: ClientSlot::with_client(port, Some(connect_client(port).await)),
         config: Arc::new(test_config()),
         pdf_program: None,
     };

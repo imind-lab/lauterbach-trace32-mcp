@@ -51,11 +51,21 @@ pub struct ConnectTarget {
 /// Missing or invalid values fall back to `config`; the timeout is clamped to
 /// `[0.1, 3600]` seconds and `NaN` falls back to the configured timeout.
 /// Invalid values never produce a tool error.
+///
+/// When `port` is absent, a valid `instance` selector also names the dialed
+/// port: `connect {"instance": 20001}` opens the session on 20001. The
+/// instance port and the dialed port are the same by definition, which is why
+/// dispatch stores the session in that instance's slot.
 pub fn resolve_connect_args(args: &Args, config: &Config) -> ConnectTarget {
     let host = args.s("node").unwrap_or_else(|| config.host.clone());
     let port = args
         .u64("port")
         .and_then(|value| u16::try_from(value).ok())
+        .or_else(|| {
+            args.u64("instance")
+                .and_then(|value| u16::try_from(value).ok())
+                .filter(|value| *value != 0)
+        })
         .unwrap_or(config.port);
     let protocol = args
         .s("protocol")

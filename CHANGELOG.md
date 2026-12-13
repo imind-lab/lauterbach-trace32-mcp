@@ -20,6 +20,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - 多实例配置：`--instance PORT`（可重复）/ `T32_INSTANCES`（逗号分隔）声明额外
   TRACE32 实例端口；默认端口自动排除，去重并保留首次出现顺序，0 或非 u16 值
   为配置错误（错误点名来源选项）。
+- 实例注册表与按调用实例选择：每个 Remote API 端口维护独立连接槽，分派接受
+  可选的 `instance` 端口参数（非法值在请求发出前报 `ValueError`）；非默认实例
+  在首次调用时惰性连接，并发首次调用共享同一条会话；`connect` 的 `port` 同时
+  作为实例选择器，与 `instance` 同时给出且不一致时报 `ValueError`。
 
 ### Changed
 - 默认传输仍为 stdio；`--bind` 切换为 Streamable HTTP。

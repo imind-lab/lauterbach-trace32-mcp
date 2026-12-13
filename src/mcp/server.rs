@@ -26,6 +26,8 @@ use crate::error::{Error, ToolErrorPayload};
 use crate::mcp::instructions::instructions;
 use crate::mcp::resources::{self, Hints};
 use crate::rcl::RclClient;
+use crate::tools::args::Args;
+use crate::tools::instance::{ClientSlot, InstanceRegistry};
 use crate::tools::{self, ToolContext, ToolOutput};
 use crate::util::expand_tilde;
 
@@ -36,9 +38,10 @@ const AUTOCONNECT_INTERVAL: Duration = Duration::from_secs(5);
 #[derive(Clone)]
 pub struct T32Server {
     config: Arc<Config>,
-    /// The active RCL session, if any. Handlers lock this themselves; the
-    /// server never holds the guard across a handler call.
-    client: Arc<Mutex<Option<RclClient>>>,
+    /// One connection slot per TRACE32 instance, keyed by Remote API port.
+    /// Handlers lock their selected slot themselves; the server never holds
+    /// the registry guard across a slot lock or an RCL exchange.
+    registry: Arc<Mutex<InstanceRegistry>>,
     /// Expanded hints path. The text is re-resolved on every hints read so
     /// mid-session edits are visible; the startup instructions use it once.
     hints_path: Option<PathBuf>,
@@ -67,9 +70,11 @@ impl T32Server {
         let policy = config.execution_policy;
         let instructions = instructions(startup_hints.text(), policy, !config.skills.is_empty());
 
+        let registry = Arc::new(Mutex::new(InstanceRegistry::new(&config)));
+
         Self {
             config: Arc::new(config),
-            client: Arc::new(Mutex::new(None)),
+            registry,
             hints_path,
             pdf_program: None,
             instructions,
@@ -93,15 +98,22 @@ impl T32Server {
     /// (for example the `connect` tool) has filled the slot in the meantime.
     pub fn spawn_autoconnect(&self) {
         let config = Arc::clone(&self.config);
-        let client = Arc::clone(&self.client);
+        let registry = Arc::clone(&self.registry);
 
         tokio::spawn(async move {
             loop {
+                // The default instance's slot is created up front; the
+                // registry guard is released before dialing and before taking
+                // the slot guard.
+                let slot = {
+                    let mut registry = registry.lock().await;
+                    registry.ensure_slot(config.port)
+                };
                 match RclClient::connect(&config.host, config.port, config.protocol, config.timeout)
                     .await
                 {
                     Ok(mut connected) => {
-                        let mut slot = client.lock().await;
+                        let mut slot = slot.lock().await;
                         if slot.is_none() {
                             *slot = Some(connected);
                             tracing::info!(
@@ -140,6 +152,69 @@ fn expand_path(path: &Path) -> PathBuf {
     match path.to_str() {
         Some(text) => expand_tilde(text),
         None => path.to_path_buf(),
+    }
+}
+
+/// Resolve the instance port selected by a tool call.
+///
+/// The optional `instance` argument is the Remote API port of the target
+/// instance; omitting it selects the configured default port. Anything that
+/// is not an integer in `1..=65535` is rejected as a `ValueError` naming the
+/// offending value before a handler (or a connection attempt) runs.
+fn resolve_instance(arguments: &serde_json::Value, config: &Config) -> Result<u16, Error> {
+    let raw = arguments.get("instance");
+    let port = match raw {
+        Some(value) => value
+            .as_u64()
+            .and_then(|v| u16::try_from(v).ok())
+            .filter(|v| *v != 0)
+            .ok_or_else(|| {
+                Error::InvalidArgument(format!(
+                    "invalid instance: {value} (expected a port number 1-65535)"
+                ))
+            })?,
+        None => config.port,
+    };
+    Ok(port)
+}
+
+/// Tool names whose handlers manage the connection themselves.
+///
+/// They must never trigger the lazy-connect path: `connect` dials explicitly
+/// (possibly to a different host), `disconnect` must report an empty slot
+/// instead of opening a session, and `manage_instances` (once registered)
+/// enumerates and controls slots without side effects.
+fn manages_own_connection(name: &str) -> bool {
+    matches!(name, "connect" | "disconnect" | "manage_instances")
+}
+
+/// The `port` argument of `connect`, parsed with the same tolerance as
+/// [`crate::tools::connection::resolve_connect_args`]: integral numbers and
+/// numeric strings are accepted, anything else is ignored.
+fn connect_port(arguments: &serde_json::Value) -> Option<u16> {
+    Args::new(arguments.clone())
+        .u64("port")
+        .and_then(|value| u16::try_from(value).ok())
+}
+
+/// Resolve the instance slot for a `connect` call.
+///
+/// `instance` is the explicit selector. The existing `port` argument doubles
+/// as the selector when `instance` is absent: a session dialing port `P`
+/// belongs in `P`'s slot. When both are given they must name the same port.
+fn resolve_connect_instance(arguments: &serde_json::Value, config: &Config) -> Result<u16, Error> {
+    let instance = match arguments.get("instance") {
+        Some(_) => Some(resolve_instance(arguments, config)?),
+        None => None,
+    };
+    let port = connect_port(arguments);
+    match (instance, port) {
+        (Some(instance), Some(port)) if instance != port => Err(Error::InvalidArgument(
+            "connect instance and port must match when both are given".to_owned(),
+        )),
+        (Some(instance), _) => Ok(instance),
+        (None, Some(port)) if port != config.port => Ok(port),
+        (None, _) => Ok(config.port),
     }
 }
 
@@ -195,12 +270,51 @@ impl ServerHandler for T32Server {
             return Ok(error_result(&error).into());
         }
 
+        let arguments = serde_json::Value::Object(request.arguments.unwrap_or_default());
+
+        // Resolve the instance this call targets before any handler runs:
+        // `instance` is the per-call selector; `connect` additionally treats
+        // its existing `port` argument as the selector.
+        let port = if name == "connect" {
+            resolve_connect_instance(&arguments, &self.config)
+        } else {
+            resolve_instance(&arguments, &self.config)
+        };
+        let port = match port {
+            Ok(port) => port,
+            Err(error) => return Ok(error_result(&error).into()),
+        };
+
+        let client = {
+            let mut registry = self.registry.lock().await;
+            let slot = registry.ensure_slot(port);
+            ClientSlot::attach(port, slot, Arc::clone(&self.registry))
+        };
+
+        // Non-default instances connect on first use. The slot guard is held
+        // across `RclClient::connect` so concurrent first calls share one
+        // session; the registry guard is not held here. `connect`,
+        // `disconnect`, and `manage_instances` own their connection state and
+        // must never trigger the lazy path.
+        if port != self.config.port && !manages_own_connection(name) {
+            let (host, protocol, timeout) = {
+                let registry = self.registry.lock().await;
+                registry.target(port)
+            };
+            let mut guard = client.lock().await;
+            if guard.is_none() {
+                match RclClient::connect(&host, port, protocol, timeout).await {
+                    Ok(connected) => *guard = Some(connected),
+                    Err(error) => return Ok(error_result(&error).into()),
+                }
+            }
+        }
+
         let context = ToolContext {
-            client: Arc::clone(&self.client),
+            client,
             config: Arc::clone(&self.config),
             pdf_program: self.pdf_program.clone(),
         };
-        let arguments = serde_json::Value::Object(request.arguments.unwrap_or_default());
 
         match (definition.handler)(context, arguments).await {
             Ok(ToolOutput::Text(text)) => {

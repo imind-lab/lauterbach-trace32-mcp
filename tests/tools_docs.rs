@@ -22,11 +22,11 @@ use md5::{Digest, Md5};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::Mutex;
 
 use lauterbach_trace32_mcp::config::{Config, Protocol};
 use lauterbach_trace32_mcp::error::Error;
 use lauterbach_trace32_mcp::rcl::RclClient;
+use lauterbach_trace32_mcp::tools::instance::ClientSlot;
 use lauterbach_trace32_mcp::tools::{self, ToolContext, ToolOutput};
 
 const NOT_CONNECTED: &str = "Not connected to a TRACE32 debugger. Call the 'connect' tool first.";
@@ -213,7 +213,7 @@ impl Session {
         let client = connect_client(port).await;
         Self {
             context: ToolContext {
-                client: Arc::new(Mutex::new(Some(client))),
+                client: ClientSlot::with_client(port, Some(client)),
                 config: Arc::new(test_config(t32_dir, cache_dir)),
                 pdf_program,
             },
@@ -236,7 +236,7 @@ impl Session {
 
 fn context_without_client(t32_dir: &Path, cache_dir: &Path) -> ToolContext {
     ToolContext {
-        client: Arc::new(Mutex::new(None)),
+        client: ClientSlot::standalone(1),
         config: Arc::new(test_config(t32_dir, cache_dir)),
         pdf_program: None,
     }
@@ -248,7 +248,7 @@ async fn call(name: &str, context: &ToolContext, arguments: Value) -> Result<Too
         .find(|definition| definition.name == name)
         .expect("tool must be registered");
     let fresh = ToolContext {
-        client: Arc::clone(&context.client),
+        client: context.client.clone(),
         config: Arc::clone(&context.config),
         pdf_program: context.pdf_program.clone(),
     };

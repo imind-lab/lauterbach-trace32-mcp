@@ -18,11 +18,11 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::Mutex;
 
 use lauterbach_trace32_mcp::config::{Config, Protocol};
 use lauterbach_trace32_mcp::error::{Error, ToolErrorPayload};
 use lauterbach_trace32_mcp::rcl::RclClient;
+use lauterbach_trace32_mcp::tools::instance::ClientSlot;
 use lauterbach_trace32_mcp::tools::policy::ExecutionPolicy;
 use lauterbach_trace32_mcp::tools::{self, ToolContext, ToolOutput};
 use lauterbach_trace32_mcp::wire::{Frame, FrameBody};
@@ -173,7 +173,7 @@ async fn call(name: &str, context: &ToolContext, arguments: Value) -> Result<Too
         .find(|definition| definition.name == name)
         .expect("tool must be registered");
     let fresh = ToolContext {
-        client: Arc::clone(&context.client),
+        client: context.client.clone(),
         config: Arc::clone(&context.config),
         pdf_program: None,
     };
@@ -313,7 +313,7 @@ async fn run_skill_script_sends_a_quoted_do_and_reports_the_skill_script_name() 
     let (listener, port) = bind_tcp().await;
     let server = tokio::spawn(serve_script_run(listener, expected_do));
     let context = ToolContext {
-        client: Arc::new(Mutex::new(Some(connect_client(port).await))),
+        client: ClientSlot::with_client(port, Some(connect_client(port).await)),
         config: Arc::new(test_config(
             vec![root.path().to_path_buf()],
             ExecutionPolicy::Unrestricted,
@@ -356,7 +356,7 @@ async fn run_skill_script_keeps_a_root_with_spaces_as_one_quoted_argument() {
     let (listener, port) = bind_tcp().await;
     let server = tokio::spawn(serve_script_run(listener, expected_do));
     let context = ToolContext {
-        client: Arc::new(Mutex::new(Some(connect_client(port).await))),
+        client: ClientSlot::with_client(port, Some(connect_client(port).await)),
         config: Arc::new(test_config(
             vec![skills_root.clone()],
             ExecutionPolicy::Unrestricted,
@@ -397,7 +397,7 @@ async fn run_skill_script_appends_validated_script_args_after_the_quoted_path() 
     let (listener, port) = bind_tcp().await;
     let server = tokio::spawn(serve_script_run(listener, expected_do));
     let context = ToolContext {
-        client: Arc::new(Mutex::new(Some(connect_client(port).await))),
+        client: ClientSlot::with_client(port, Some(connect_client(port).await)),
         config: Arc::new(test_config(
             vec![root.path().to_path_buf()],
             ExecutionPolicy::Unrestricted,
@@ -435,7 +435,7 @@ async fn run_skill_script_unrestricted_runs_a_script_without_a_header() {
     let (listener, port) = bind_tcp().await;
     let server = tokio::spawn(serve_script_run(listener, expected_do));
     let context = ToolContext {
-        client: Arc::new(Mutex::new(Some(connect_client(port).await))),
+        client: ClientSlot::with_client(port, Some(connect_client(port).await)),
         config: Arc::new(test_config(
             vec![root.path().to_path_buf()],
             ExecutionPolicy::Unrestricted,
@@ -464,7 +464,7 @@ async fn run_skill_script_unrestricted_runs_a_script_without_a_header() {
 #[tokio::test]
 async fn run_skill_script_reports_not_connected_before_parsing_arguments() {
     let context = ToolContext {
-        client: Arc::new(Mutex::new(None)),
+        client: ClientSlot::standalone(20000),
         config: Arc::new(test_config(Vec::new(), ExecutionPolicy::Unrestricted)),
         pdf_program: None,
     };
@@ -488,7 +488,7 @@ async fn run_skill_script_validates_names_configuration_and_resolution_before_an
     let (listener, port) = bind_tcp().await;
     let server = tokio::spawn(expect_no_request(listener));
     let context = ToolContext {
-        client: Arc::new(Mutex::new(Some(connect_client(port).await))),
+        client: ClientSlot::with_client(port, Some(connect_client(port).await)),
         config: Arc::new(test_config(
             vec![root.path().to_path_buf()],
             ExecutionPolicy::Unrestricted,
@@ -556,7 +556,7 @@ async fn run_skill_script_validates_names_configuration_and_resolution_before_an
 
     // A configured root with no discovered skill lists an empty catalog.
     let empty_context = ToolContext {
-        client: Arc::clone(&context.client),
+        client: context.client.clone(),
         config: Arc::new(test_config(
             vec![empty_root.path().to_path_buf()],
             ExecutionPolicy::Unrestricted,
@@ -579,7 +579,7 @@ async fn run_skill_script_validates_names_configuration_and_resolution_before_an
 
     // No configured root at all has its own frozen message.
     let rootless_context = ToolContext {
-        client: Arc::clone(&context.client),
+        client: context.client.clone(),
         config: Arc::new(test_config(Vec::new(), ExecutionPolicy::Unrestricted)),
         pdf_program: None,
     };
@@ -628,7 +628,7 @@ async fn run_skill_script_strict_policy_denies_undeclared_scripts_without_any_re
     let (listener, port) = bind_tcp().await;
     let server = tokio::spawn(expect_no_request(listener));
     let context = ToolContext {
-        client: Arc::new(Mutex::new(Some(connect_client(port).await))),
+        client: ClientSlot::with_client(port, Some(connect_client(port).await)),
         config: Arc::new(test_config(
             vec![root.path().to_path_buf()],
             ExecutionPolicy::Strict,
@@ -693,7 +693,7 @@ async fn run_skill_script_strict_policy_runs_a_declared_strict_script() {
     let (listener, port) = bind_tcp().await;
     let server = tokio::spawn(serve_script_run(listener, expected_do));
     let context = ToolContext {
-        client: Arc::new(Mutex::new(Some(connect_client(port).await))),
+        client: ClientSlot::with_client(port, Some(connect_client(port).await)),
         config: Arc::new(test_config(
             vec![root.path().to_path_buf()],
             ExecutionPolicy::Strict,

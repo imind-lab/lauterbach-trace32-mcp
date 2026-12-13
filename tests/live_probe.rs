@@ -9,6 +9,7 @@
 
 use std::time::{Duration, Instant};
 
+use lauterbach_trace32_mcp::tools::instance::ClientSlot;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::time::timeout;
@@ -817,7 +818,7 @@ async fn live_script_abort_tool_check() {
         verbose: 0,
     });
     let context = lauterbach_trace32_mcp::tools::ToolContext {
-        client: Arc::new(tokio::sync::Mutex::new(Some(client))),
+        client: ClientSlot::with_client(port, Some(client)),
         config,
         pdf_program: None,
     };
@@ -866,7 +867,7 @@ fn context_with(
     context: &lauterbach_trace32_mcp::tools::ToolContext,
 ) -> lauterbach_trace32_mcp::tools::ToolContext {
     lauterbach_trace32_mcp::tools::ToolContext {
-        client: std::sync::Arc::clone(&context.client),
+        client: context.client.clone(),
         config: std::sync::Arc::clone(&context.config),
         pdf_program: None,
     }
@@ -1213,7 +1214,7 @@ async fn live_macro_tool_check() {
         .await
         .expect("connect");
     let context = ToolContext {
-        client: std::sync::Arc::new(tokio::sync::Mutex::new(Some(client))),
+        client: ClientSlot::with_client(port, Some(client)),
         config: std::sync::Arc::new(Config {
             host: host.clone(),
             port,
@@ -1240,7 +1241,7 @@ async fn live_macro_tool_check() {
             .find(|def| def.name == name)
             .expect("tool registered");
         let fresh = ToolContext {
-            client: std::sync::Arc::clone(&context.client),
+            client: context.client.clone(),
             config: std::sync::Arc::clone(&context.config),
             pdf_program: None,
         };
@@ -1316,7 +1317,7 @@ async fn live_symbol_load_probe() {
         .await
         .expect("connect");
     let context = ToolContext {
-        client: std::sync::Arc::new(tokio::sync::Mutex::new(Some(client))),
+        client: ClientSlot::with_client(port, Some(client)),
         config: std::sync::Arc::new(Config {
             host: host.clone(),
             port,
@@ -1342,7 +1343,7 @@ async fn live_symbol_load_probe() {
             .find(|def| def.name == name)
             .expect("tool registered");
         let fresh = ToolContext {
-            client: std::sync::Arc::clone(&context.client),
+            client: context.client.clone(),
             config: std::sync::Arc::clone(&context.config),
             pdf_program: None,
         };
@@ -1493,7 +1494,7 @@ async fn live_crlf_board_script_probe() {
         .await
         .expect("connect");
     let context = ToolContext {
-        client: std::sync::Arc::new(tokio::sync::Mutex::new(Some(client))),
+        client: ClientSlot::with_client(port, Some(client)),
         config: std::sync::Arc::new(Config {
             host: host.clone(),
             port,
@@ -1519,7 +1520,7 @@ async fn live_crlf_board_script_probe() {
             .find(|def| def.name == name)
             .expect("tool registered");
         let fresh = ToolContext {
-            client: std::sync::Arc::clone(&context.client),
+            client: context.client.clone(),
             config: std::sync::Arc::clone(&context.config),
             pdf_program: None,
         };
@@ -1611,7 +1612,7 @@ async fn live_breakpoint_and_reload_probe() {
         .await
         .expect("connect");
     let context = ToolContext {
-        client: std::sync::Arc::new(tokio::sync::Mutex::new(Some(client))),
+        client: ClientSlot::with_client(port, Some(client)),
         config: std::sync::Arc::new(Config {
             host: host.clone(),
             port,
@@ -1637,7 +1638,7 @@ async fn live_breakpoint_and_reload_probe() {
             .find(|def| def.name == name)
             .expect("tool registered");
         let fresh = ToolContext {
-            client: std::sync::Arc::clone(&context.client),
+            client: context.client.clone(),
             config: std::sync::Arc::clone(&context.config),
             pdf_program: None,
         };
@@ -1749,7 +1750,7 @@ async fn live_fp_register_probe() {
         .await
         .expect("connect");
     let context = ToolContext {
-        client: std::sync::Arc::new(tokio::sync::Mutex::new(Some(client))),
+        client: ClientSlot::with_client(port, Some(client)),
         config: std::sync::Arc::new(Config {
             host: host.clone(),
             port,
@@ -1775,7 +1776,7 @@ async fn live_fp_register_probe() {
             .find(|def| def.name == name)
             .expect("tool registered");
         let fresh = ToolContext {
-            client: std::sync::Arc::clone(&context.client),
+            client: context.client.clone(),
             config: std::sync::Arc::clone(&context.config),
             pdf_program: None,
         };
@@ -1842,7 +1843,7 @@ async fn live_fp_register_probe() {
             .find(|def| def.name == name)
             .expect("tool registered");
         let fresh = ToolContext {
-            client: std::sync::Arc::clone(&context.client),
+            client: context.client.clone(),
             config: std::sync::Arc::clone(&context.config),
             pdf_program: None,
         };
@@ -1899,7 +1900,7 @@ async fn live_list_view_probe() {
         .await
         .expect("connect");
     let context = ToolContext {
-        client: std::sync::Arc::new(tokio::sync::Mutex::new(Some(client))),
+        client: ClientSlot::with_client(port, Some(client)),
         config: std::sync::Arc::new(Config {
             host: host.clone(),
             port,
@@ -1925,7 +1926,7 @@ async fn live_list_view_probe() {
             .find(|def| def.name == name)
             .expect("tool registered");
         let fresh = ToolContext {
-            client: std::sync::Arc::clone(&context.client),
+            client: context.client.clone(),
             config: std::sync::Arc::clone(&context.config),
             pdf_program: None,
         };
@@ -1987,7 +1988,7 @@ async fn live_device_prompt_probe() {
         .await
         .expect("connect");
     let context = ToolContext {
-        client: std::sync::Arc::new(tokio::sync::Mutex::new(Some(client))),
+        client: ClientSlot::with_client(port, Some(client)),
         config: std::sync::Arc::new(Config {
             host: host.clone(),
             port,
@@ -2054,7 +2055,7 @@ async fn live_system_status_probe() {
         .await
         .expect("connect");
     let context = ToolContext {
-        client: Arc::new(tokio::sync::Mutex::new(Some(client))),
+        client: ClientSlot::with_client(port, Some(client)),
         config: Arc::new(Config {
             host: host.clone(),
             port,
@@ -2133,7 +2134,7 @@ async fn live_skill_script_probe() {
         .await
         .expect("connect");
     let context = ToolContext {
-        client: Arc::new(tokio::sync::Mutex::new(Some(client))),
+        client: ClientSlot::with_client(port, Some(client)),
         config: Arc::new(Config {
             host: host.clone(),
             port,

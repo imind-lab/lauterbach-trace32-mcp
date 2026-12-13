@@ -29,12 +29,12 @@ use rmcp::service::RunningService;
 use serde_json::{Map, Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
-use tokio::sync::Mutex;
 
 use lauterbach_trace32_mcp::config::{Config, Protocol};
 use lauterbach_trace32_mcp::error::ToolErrorPayload;
 use lauterbach_trace32_mcp::mcp::T32Server;
 use lauterbach_trace32_mcp::schema;
+use lauterbach_trace32_mcp::tools::instance::ClientSlot;
 use lauterbach_trace32_mcp::tools::{self, ToolContext, ToolOutput};
 
 /// Frozen message of the structured error returned without a session.
@@ -99,7 +99,7 @@ fn test_config(t32_dir: &Path) -> Config {
 
 fn context_without_client(t32_dir: &Path) -> ToolContext {
     ToolContext {
-        client: Arc::new(Mutex::new(None)),
+        client: ClientSlot::standalone(1),
         config: Arc::new(test_config(t32_dir)),
         pdf_program: None,
     }
@@ -115,7 +115,7 @@ async fn call(
         .find(|definition| definition.name == name)
         .unwrap_or_else(|| panic!("tool '{name}' must be registered"));
     let fresh = ToolContext {
-        client: Arc::clone(&context.client),
+        client: context.client.clone(),
         config: Arc::clone(&context.config),
         pdf_program: context.pdf_program.clone(),
     };

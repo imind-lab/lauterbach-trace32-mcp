@@ -16,7 +16,6 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::Mutex;
 
 use lauterbach_trace32_mcp::config::{Config, Protocol};
 use lauterbach_trace32_mcp::error::Error;
@@ -27,6 +26,7 @@ use lauterbach_trace32_mcp::tools::composite::{
     run_until_timeout, search_address, string_result, symbol_count_expression, symbol_count_note,
     symbol_count_result,
 };
+use lauterbach_trace32_mcp::tools::instance::ClientSlot;
 use lauterbach_trace32_mcp::tools::policy::ExecutionPolicy;
 use lauterbach_trace32_mcp::tools::practice::MAX_TOOL_TIMEOUT;
 use lauterbach_trace32_mcp::tools::{self, ToolContext, ToolOutput};
@@ -365,7 +365,7 @@ async fn call(name: &str, context: &ToolContext, arguments: Value) -> Result<Too
         .find(|definition| definition.name == name)
         .expect("tool must be registered");
     let fresh = ToolContext {
-        client: Arc::clone(&context.client),
+        client: context.client.clone(),
         config: Arc::clone(&context.config),
         pdf_program: None,
     };
@@ -500,7 +500,7 @@ async fn get_context_keeps_pc_when_the_sp_read_fails() {
     .await;
 
     let context = ToolContext {
-        client: Arc::new(Mutex::new(Some(connect_client(port).await))),
+        client: ClientSlot::with_client(port, Some(connect_client(port).await)),
         config: Arc::new(test_config()),
         pdf_program: None,
     };
@@ -569,7 +569,7 @@ async fn snapshot_nulls_only_the_failed_section_and_ignores_non_bool_registers()
     .await;
 
     let context = ToolContext {
-        client: Arc::new(Mutex::new(Some(connect_client(port).await))),
+        client: ClientSlot::with_client(port, Some(connect_client(port).await)),
         config: Arc::new(test_config()),
         pdf_program: None,
     };
@@ -640,7 +640,7 @@ async fn backtrace_isolates_one_bad_frame_symbol_and_restores_the_stack() {
     .await;
 
     let context = ToolContext {
-        client: Arc::new(Mutex::new(Some(connect_client(port).await))),
+        client: ClientSlot::with_client(port, Some(connect_client(port).await)),
         config: Arc::new(test_config()),
         pdf_program: None,
     };
@@ -740,7 +740,7 @@ async fn backtrace_keeps_restoring_frames_when_one_restore_fails() {
     .await;
 
     let context = ToolContext {
-        client: Arc::new(Mutex::new(Some(connect_client(port).await))),
+        client: ClientSlot::with_client(port, Some(connect_client(port).await)),
         config: Arc::new(test_config()),
         pdf_program: None,
     };
@@ -801,7 +801,7 @@ async fn run_until_zero_timeout_skips_polling_and_halts_through_break() {
     .await;
 
     let context = ToolContext {
-        client: Arc::new(Mutex::new(Some(connect_client(port).await))),
+        client: ClientSlot::with_client(port, Some(connect_client(port).await)),
         config: Arc::new(test_config()),
         pdf_program: None,
     };
@@ -854,7 +854,7 @@ async fn run_until_reports_reached_when_polling_observes_halted() {
     .await;
 
     let context = ToolContext {
-        client: Arc::new(Mutex::new(Some(connect_client(port).await))),
+        client: ClientSlot::with_client(port, Some(connect_client(port).await)),
         config: Arc::new(test_config()),
         pdf_program: None,
     };
@@ -914,7 +914,7 @@ async fn run_until_breaks_and_retries_when_the_target_is_already_running() {
     .await;
 
     let context = ToolContext {
-        client: Arc::new(Mutex::new(Some(connect_client(port).await))),
+        client: ClientSlot::with_client(port, Some(connect_client(port).await)),
         config: Arc::new(test_config()),
         pdf_program: None,
     };
@@ -966,7 +966,7 @@ async fn run_until_falls_back_to_go_for_other_start_failures() {
     .await;
 
     let context = ToolContext {
-        client: Arc::new(Mutex::new(Some(connect_client(port).await))),
+        client: ClientSlot::with_client(port, Some(connect_client(port).await)),
         config: Arc::new(test_config()),
         pdf_program: None,
     };
@@ -1011,7 +1011,7 @@ async fn run_until_notes_a_failed_follow_up_break() {
     .await;
 
     let context = ToolContext {
-        client: Arc::new(Mutex::new(Some(connect_client(port).await))),
+        client: ClientSlot::with_client(port, Some(connect_client(port).await)),
         config: Arc::new(test_config()),
         pdf_program: None,
     };
@@ -1081,7 +1081,7 @@ async fn run_until_retries_the_follow_up_break_until_it_halts() {
     .await;
 
     let context = ToolContext {
-        client: Arc::new(Mutex::new(Some(connect_client(port).await))),
+        client: ClientSlot::with_client(port, Some(connect_client(port).await)),
         config: Arc::new(test_config()),
         pdf_program: None,
     };
@@ -1141,7 +1141,7 @@ async fn disassemble_falls_back_to_address_zero_when_pc_is_unreadable() {
     .await;
 
     let context = ToolContext {
-        client: Arc::new(Mutex::new(Some(connect_client(port).await))),
+        client: ClientSlot::with_client(port, Some(connect_client(port).await)),
         config: Arc::new(test_config()),
         pdf_program: None,
     };
@@ -1190,7 +1190,7 @@ async fn disassemble_decodes_instructions_on_aarch64_targets() {
     .await;
 
     let context = ToolContext {
-        client: Arc::new(Mutex::new(Some(connect_client(port).await))),
+        client: ClientSlot::with_client(port, Some(connect_client(port).await)),
         config: Arc::new(test_config()),
         pdf_program: None,
     };
@@ -1240,7 +1240,7 @@ async fn disassemble_does_not_decode_when_cpu_is_not_aarch64() {
     .await;
 
     let context = ToolContext {
-        client: Arc::new(Mutex::new(Some(connect_client(port).await))),
+        client: ClientSlot::with_client(port, Some(connect_client(port).await)),
         config: Arc::new(test_config()),
         pdf_program: None,
     };
@@ -1281,7 +1281,7 @@ async fn read_string_evaluates_the_data_string_and_truncates_scalars() {
     .await;
 
     let context = ToolContext {
-        client: Arc::new(Mutex::new(Some(connect_client(port).await))),
+        client: ClientSlot::with_client(port, Some(connect_client(port).await)),
         config: Arc::new(test_config()),
         pdf_program: None,
     };
@@ -1322,7 +1322,7 @@ async fn evaluate_expression_turns_a_value_failure_into_a_successful_null() {
     .await;
 
     let context = ToolContext {
-        client: Arc::new(Mutex::new(Some(connect_client(port).await))),
+        client: ClientSlot::with_client(port, Some(connect_client(port).await)),
         config: Arc::new(test_config()),
         pdf_program: None,
     };
@@ -1365,7 +1365,7 @@ async fn evaluate_expression_uses_var_string_for_the_string_format() {
     .await;
 
     let context = ToolContext {
-        client: Arc::new(Mutex::new(Some(connect_client(port).await))),
+        client: ClientSlot::with_client(port, Some(connect_client(port).await)),
         config: Arc::new(test_config()),
         pdf_program: None,
     };
@@ -1406,7 +1406,7 @@ async fn get_system_info_nulls_each_failed_field_independently() {
     .await;
 
     let context = ToolContext {
-        client: Arc::new(Mutex::new(Some(connect_client(port).await))),
+        client: ClientSlot::with_client(port, Some(connect_client(port).await)),
         config: Arc::new(test_config()),
         pdf_program: None,
     };
@@ -1465,7 +1465,7 @@ async fn get_system_info_reports_the_structured_status_in_query_order() {
     .await;
 
     let context = ToolContext {
-        client: Arc::new(Mutex::new(Some(connect_client(port).await))),
+        client: ClientSlot::with_client(port, Some(connect_client(port).await)),
         config: Arc::new(test_config()),
         pdf_program: None,
     };
@@ -1535,7 +1535,7 @@ async fn get_source_location_defaults_to_pc_and_reports_zero_when_pc_fails() {
     .await;
 
     let context = ToolContext {
-        client: Arc::new(Mutex::new(Some(connect_client(port).await))),
+        client: ClientSlot::with_client(port, Some(connect_client(port).await)),
         config: Arc::new(test_config()),
         pdf_program: None,
     };
@@ -1577,7 +1577,7 @@ async fn list_functions_counts_symbols_and_degrades_to_zero() {
     .await;
 
     let context = ToolContext {
-        client: Arc::new(Mutex::new(Some(connect_client(port).await))),
+        client: ClientSlot::with_client(port, Some(connect_client(port).await)),
         config: Arc::new(test_config()),
         pdf_program: None,
     };
@@ -1623,7 +1623,7 @@ async fn list_global_variables_uses_the_global_variable_note() {
     .await;
 
     let context = ToolContext {
-        client: Arc::new(Mutex::new(Some(connect_client(port).await))),
+        client: ClientSlot::with_client(port, Some(connect_client(port).await)),
         config: Arc::new(test_config()),
         pdf_program: None,
     };
@@ -1665,7 +1665,7 @@ async fn search_memory_carries_bytes_across_read_chunks() {
     .await;
 
     let context = ToolContext {
-        client: Arc::new(Mutex::new(Some(connect_client(port).await))),
+        client: ClientSlot::with_client(port, Some(connect_client(port).await)),
         config: Arc::new(test_config()),
         pdf_program: None,
     };
@@ -1716,7 +1716,7 @@ async fn search_memory_returns_not_found_without_reading_for_empty_or_inverted_r
         });
 
         let context = ToolContext {
-            client: Arc::new(Mutex::new(Some(connect_client(port).await))),
+            client: ClientSlot::with_client(port, Some(connect_client(port).await)),
             config: Arc::new(test_config()),
             pdf_program: None,
         };
@@ -1769,7 +1769,7 @@ async fn get_system_info_include_registers_true_returns_the_register_array() {
     .await;
 
     let context = ToolContext {
-        client: Arc::new(Mutex::new(Some(connect_client(port).await))),
+        client: ClientSlot::with_client(port, Some(connect_client(port).await)),
         config: Arc::new(test_config()),
         pdf_program: None,
     };
@@ -1808,7 +1808,7 @@ async fn get_system_info_include_registers_degrades_to_null_when_enumeration_fai
     .await;
 
     let context = ToolContext {
-        client: Arc::new(Mutex::new(Some(connect_client(port).await))),
+        client: ClientSlot::with_client(port, Some(connect_client(port).await)),
         config: Arc::new(test_config()),
         pdf_program: None,
     };
@@ -1843,7 +1843,7 @@ async fn strict_get_system_info_rejects_include_registers_without_rcl_requests()
     let mut config = test_config();
     config.execution_policy = ExecutionPolicy::Strict;
     let context = ToolContext {
-        client: Arc::new(Mutex::new(Some(connect_client(port).await))),
+        client: ClientSlot::with_client(port, Some(connect_client(port).await)),
         config: Arc::new(config),
         pdf_program: None,
     };
@@ -1897,7 +1897,7 @@ async fn strict_get_system_info_allows_missing_or_false_include_registers() {
     let mut config = test_config();
     config.execution_policy = ExecutionPolicy::Strict;
     let context = ToolContext {
-        client: Arc::new(Mutex::new(Some(connect_client(port).await))),
+        client: ClientSlot::with_client(port, Some(connect_client(port).await)),
         config: Arc::new(config),
         pdf_program: None,
     };
@@ -1944,7 +1944,7 @@ async fn readonly_get_system_info_still_returns_registers() {
     let mut config = test_config();
     config.execution_policy = ExecutionPolicy::Readonly;
     let context = ToolContext {
-        client: Arc::new(Mutex::new(Some(connect_client(port).await))),
+        client: ClientSlot::with_client(port, Some(connect_client(port).await)),
         config: Arc::new(config),
         pdf_program: None,
     };
@@ -1968,7 +1968,7 @@ async fn get_system_info_reports_not_connected_with_arguments() {
     use lauterbach_trace32_mcp::error::Error;
 
     let context = ToolContext {
-        client: Arc::new(Mutex::new(None)),
+        client: ClientSlot::standalone(20000),
         config: Arc::new(test_config()),
         pdf_program: None,
     };

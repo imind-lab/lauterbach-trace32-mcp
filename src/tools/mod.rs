@@ -10,11 +10,8 @@ use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 use std::{future::Future, pin::Pin};
 
-use tokio::sync::Mutex;
-
 use crate::config::Config;
 use crate::error::Error;
-use crate::rcl::RclClient;
 use crate::util::hex_value;
 
 pub mod args;
@@ -25,6 +22,7 @@ pub mod control;
 pub mod disasm;
 pub mod docs;
 pub mod execution;
+pub mod instance;
 pub mod lua;
 pub mod memory;
 pub mod peripheral;
@@ -38,13 +36,16 @@ pub mod translate;
 pub mod variable;
 pub mod window;
 
+use instance::ClientSlot;
+
 /// State handed to every tool handler invocation.
 ///
 /// The client lives behind its own mutex so a handler that performs several
 /// RCL operations can keep them together, while the server never holds the
-/// lock while awaiting a handler.
+/// lock while awaiting a handler. The slot belongs to the instance selected
+/// for this call (see [`crate::tools::instance`]).
 pub struct ToolContext {
-    pub client: Arc<Mutex<Option<RclClient>>>,
+    pub client: ClientSlot,
     pub config: Arc<Config>,
     /// Optional `pdftotext` executable override used by the documentation
     /// tools. `None` invokes the program found on `PATH`; tests inject a stub

@@ -18,11 +18,11 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::Mutex;
 
 use lauterbach_trace32_mcp::config::{Config, Protocol};
 use lauterbach_trace32_mcp::error::Error;
 use lauterbach_trace32_mcp::rcl::RclClient;
+use lauterbach_trace32_mcp::tools::instance::ClientSlot;
 use lauterbach_trace32_mcp::tools::peripheral::resolve_per_path;
 use lauterbach_trace32_mcp::tools::{self, ToolContext, ToolOutput};
 use lauterbach_trace32_mcp::util::normalize_path;
@@ -229,7 +229,7 @@ impl Session {
         let client = connect_client(port).await;
         Self {
             context: ToolContext {
-                client: Arc::new(Mutex::new(Some(client))),
+                client: ClientSlot::with_client(port, Some(client)),
                 config: Arc::new(test_config(t32_dir)),
                 pdf_program: None,
             },
@@ -251,7 +251,7 @@ impl Session {
 
 fn context_without_client(t32_dir: &Path) -> ToolContext {
     ToolContext {
-        client: Arc::new(Mutex::new(None)),
+        client: ClientSlot::standalone(1),
         config: Arc::new(test_config(t32_dir)),
         pdf_program: None,
     }
@@ -263,7 +263,7 @@ async fn call(name: &str, context: &ToolContext, arguments: Value) -> Result<Too
         .find(|definition| definition.name == name)
         .expect("tool must be registered");
     let fresh = ToolContext {
-        client: Arc::clone(&context.client),
+        client: context.client.clone(),
         config: Arc::clone(&context.config),
         pdf_program: context.pdf_program.clone(),
     };
@@ -443,7 +443,7 @@ async fn load_per_file_sends_per_program_for_relative_and_absolute_paths() {
     });
 
     let context = ToolContext {
-        client: Arc::new(Mutex::new(Some(connect_client(port).await))),
+        client: ClientSlot::with_client(port, Some(connect_client(port).await)),
         config: Arc::new(test_config(&t32)),
         pdf_program: None,
     };
@@ -531,7 +531,7 @@ async fn load_per_file_executes_per_program_with_status_errors_as_command_errors
     });
 
     let context = ToolContext {
-        client: Arc::new(Mutex::new(Some(connect_client(port).await))),
+        client: ClientSlot::with_client(port, Some(connect_client(port).await)),
         config: Arc::new(test_config(&t32)),
         pdf_program: None,
     };
@@ -603,7 +603,7 @@ async fn per_read_register_uses_width_mapping_and_little_endian_accumulation() {
     });
 
     let context = ToolContext {
-        client: Arc::new(Mutex::new(Some(connect_client(port).await))),
+        client: ClientSlot::with_client(port, Some(connect_client(port).await)),
         config: Arc::new(test_config(&t32)),
         pdf_program: None,
     };

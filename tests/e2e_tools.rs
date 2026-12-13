@@ -2648,6 +2648,11 @@ async fn get_system_info_instance_reports_the_configured_target_end_to_end() {
     // `instance` describes the server configuration, not the session opened
     // by connect arguments (docs/tool-spec.md): the mock port intentionally
     // differs from the configured port 1.
+    //
+    // `connect {"port": P}` dials P *and* selects P's instance slot (the port
+    // argument doubles as the instance selector), so the follow-up call must
+    // select the same instance to find the session. The reported descriptor
+    // still comes from the configuration, not from the dialed session.
     let (listener, port) = bind_mock().await;
     let server = spawn_mock(listener, |request| {
         match (request.command, request.option) {
@@ -2670,7 +2675,7 @@ async fn get_system_info_instance_reports_the_configured_target_end_to_end() {
         "Connected to TRACE32 debugger."
     );
 
-    let value = call(&client, "get_system_info", json!({})).await;
+    let value = call(&client, "get_system_info", json!({"instance": port})).await;
     assert_eq!(
         value["instance"],
         json!({

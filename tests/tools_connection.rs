@@ -12,7 +12,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use tokio::sync::Mutex;
 
 use lauterbach_trace32_mcp::config::{Config, Protocol};
 use lauterbach_trace32_mcp::error::Error;
@@ -20,6 +19,7 @@ use lauterbach_trace32_mcp::schema;
 use lauterbach_trace32_mcp::tools;
 use lauterbach_trace32_mcp::tools::args::Args;
 use lauterbach_trace32_mcp::tools::connection::{message_note, resolve_connect_args, state_name};
+use lauterbach_trace32_mcp::tools::instance::ClientSlot;
 use lauterbach_trace32_mcp::tools::{ToolContext, ToolOutput};
 
 const NOT_CONNECTED: &str = "Not connected to a TRACE32 debugger. Call the 'connect' tool first.";
@@ -45,7 +45,7 @@ fn test_config() -> Config {
 
 fn context_without_client() -> ToolContext {
     ToolContext {
-        client: Arc::new(Mutex::new(None)),
+        client: ClientSlot::standalone(20000),
         config: Arc::new(test_config()),
         pdf_program: None,
     }
@@ -57,7 +57,7 @@ async fn call(name: &str, context: &ToolContext, arguments: Value) -> Result<Too
         .find(|definition| definition.name == name)
         .expect("tool must be registered");
     let fresh = ToolContext {
-        client: Arc::clone(&context.client),
+        client: context.client.clone(),
         config: Arc::clone(&context.config),
         pdf_program: None,
     };
