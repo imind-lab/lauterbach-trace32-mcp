@@ -183,14 +183,27 @@ cannot be silently ignored.
 Every request must send `Authorization: Bearer <token>` when a token is
 configured; a missing or wrong token is answered with `401 Unauthorized` and
 `WWW-Authenticate: Bearer` before any MCP processing. The token never appears
-in logs or error messages.
+in logs or error messages. Leading and trailing whitespace is trimmed from the
+configured token; a value that trims to empty is treated as absent.
 
 Origin validation is always enabled. A request that carries an `Origin` header
-must exactly match one of the `--allow-origin` values. With no allowlist
-configured, every request carrying an `Origin` header is refused with
-`403 Forbidden`; requests without an `Origin` header (command-line MCP
-clients) pass. This mirrors the official t32mcp behavior of rejecting
-browser-originated requests by default.
+must match one of the `--allow-origin` values. With no allowlist configured,
+every request carrying an `Origin` header is refused with `403 Forbidden`;
+requests without an `Origin` header (command-line MCP clients) pass. This
+mirrors the official t32mcp behavior of rejecting browser-originated requests
+by default.
+
+Each `--allow-origin` value is a full origin with a scheme and host, for
+example `https://app.example` or `http://localhost:3000`; an entry without a
+scheme (such as `app.example`) never matches. An entry without a port
+currently matches that scheme and host on any port (rmcp 3.12 semantics, with
+a deprecation warning), so include the port when only one is intended.
+
+The allowlist is a request-admission check, not CORS support: the server sends
+no CORS headers and does not answer preflight `OPTIONS` requests. A browser
+page served from a different origin therefore cannot call the endpoint, even
+when its origin is allowlisted; browser clients work only same-origin (for
+example through a proxy that also serves the page).
 
 When the bind address is a concrete IP (loopback included), the `Host` header
 must be the bind IP, `localhost`, `127.0.0.1`, or `::1`. Binding an unspecified
@@ -204,7 +217,13 @@ session serves every client.
 The server does not implement TLS. For network deployments, terminate TLS in a
 reverse proxy (for example nginx or Caddy) that forwards to a loopback bind
 (optionally requiring the token and Origin there as well), and point the MCP
-client at `https://<proxy-host>/mcp`.
+client at `https://<proxy-host>/mcp`. With a concrete loopback bind, a proxy
+that forwards the browser's original `Host` header (Caddy's default, or Apache
+with `ProxyPreserveHost On`) is refused with `403 Forbidden: Host header is
+not allowed` (visible at `-v`). Either make the proxy rewrite the upstream
+`Host` — Caddy: `header_up Host {upstream_hostport}`; nginx already defaults
+to `$proxy_host` — or bind `0.0.0.0` behind a firewall, which disables `Host`
+validation.
 
 ### CLI options
 
@@ -219,8 +238,8 @@ client at `https://<proxy-host>/mcp`.
 | `--skills` | | `T32_SKILLS` | none | Skill root directories (repeatable; see [Skills](#skills)) |
 | `--cache-dir` | | `T32_CACHE_DIR` | `~/.cache/lauterbach-trace32-mcp` | Directory for cached PDF text |
 | `--bind` | | `T32_BIND` | none | Bind address (`IP:PORT`) for MCP Streamable HTTP; omit for stdio |
-| `--token` | | `T32_TOKEN` | none | Bearer token required on every HTTP request |
-| `--allow-origin` | | `T32_ALLOW_ORIGINS` | none | Allowed browser `Origin` (repeatable; comma-separated in the environment) |
+| `--token` | | `T32_TOKEN` | none | Bearer token required on every HTTP request (whitespace-trimmed) |
+| `--allow-origin` | | `T32_ALLOW_ORIGINS` | none | Origin admitted by the HTTP Origin check (not CORS; repeatable; comma-separated in the environment) |
 | `--verbose` | `-v` | | off | Verbosity; repeat the flag for more detail |
 
 Command-line values take precedence over environment variables, which take

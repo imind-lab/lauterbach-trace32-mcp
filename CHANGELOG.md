@@ -20,6 +20,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - 默认传输仍为 stdio；`--bind` 切换为 Streamable HTTP。
+- 非回环绑定缺少 token 或 Origin 白名单时合并为单条启动错误，同时点名
+  `--token`/`T32_TOKEN` 与 `--allow-origin`/`T32_ALLOW_ORIGINS`。
+- HTTP 监听日志改为绑定成功后输出实际地址（`--bind 127.0.0.1:0` 报告真实端口；
+  绑定失败时不再先打印监听地址）。
+- HTTP 文档澄清：`--allow-origin` 是请求准入 Origin 校验而非 CORS（不发送 CORS
+  头、不响应预检，跨源浏览器客户端不可用）；补充反向代理 `Host` 重写、Origin
+  语法（必须带 scheme；无端口条目匹配任意端口）与 token 首尾空白修剪说明。
+- 新增裸 HTTP 安全响应契约测试：缺失/错误 token 返回 401 +
+  `WWW-Authenticate: Bearer`，Host 不在绑定地址白名单时返回 403。
 
 ### Fixed
 - `Cli` 的 `Debug` 输出与 `Config` 一致，将 Bearer token 显示为 `<redacted>`，

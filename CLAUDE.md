@@ -46,7 +46,7 @@ Remote API 资料，未复制第三方实现代码；来源声明见 `NOTICE`，
 
 **其他关键行为：**
 - 服务器启动时**不**阻塞等待连接（后台每 5 秒自动尝试连接，失败不退出）；`connect` 工具可随时手动连接
-- **HTTP 传输安全模型**（`--bind`，端点固定 `/mcp`）：默认仍为 stdio；非回环绑定强制非空 token + 至少一个 allow-origin，`--token`/`--allow-origin` 无 `--bind` 也在启动期报错；token 常量时间比较、每个请求先经 Bearer 中间件（缺失/错误回 401 + `WWW-Authenticate: Bearer`）且不进日志/错误消息；Origin 校验**始终启用**（带 Origin 且不在白名单即拒绝，回环亦然；无 Origin 的 CLI 客户端放行）；具体 IP/回环绑定的 Host 白名单为绑定 IP + `localhost`/`127.0.0.1`/`::1`，`0.0.0.0`/`::` 关闭 Host 校验（公网主机名与部署相关，由 token + Origin 承担防护）；HTTP 会话共享同一 RCL 连接槽；不实现 TLS，公网部署置于 TLS 反向代理之后
+- **HTTP 传输安全模型**（`--bind`，端点固定 `/mcp`）：默认仍为 stdio；非回环绑定强制非空 token + 至少一个 allow-origin（缺失时合并为单条启动错误，同时点名两个选项与环境变量），`--token`/`--allow-origin` 无 `--bind` 也在启动期报错；token 常量时间比较、每个请求先经 Bearer 中间件（缺失/错误回 401 + `WWW-Authenticate: Bearer`）且不进日志/错误消息；Origin 校验**始终启用**（带 Origin 且不在白名单即拒绝，回环亦然；无 Origin 的 CLI 客户端放行）；allow-origin 只是请求准入校验而非 CORS（不发送 CORS 头、不响应预检，跨源浏览器客户端不可用，仅同源/代理托管页面可用）；具体 IP/回环绑定的 Host 白名单为绑定 IP + `localhost`/`127.0.0.1`/`::1`，`0.0.0.0`/`::` 关闭 Host 校验（公网主机名与部署相关，由 token + Origin 承担防护）；HTTP 会话共享同一 RCL 连接槽；不实现 TLS，公网部署置于 TLS 反向代理之后（保留公网 Host 的代理需改写上游 Host，否则 403）
 - 每个工具的错误响应为**结构化 JSON**：`{error, message, suggestion}`，并通过 `isError` 标记返回
 - Server instructions 指导 LLM：目标状态码（官方 `T32_GetState` 语义：0=down 1=bootstall 2=stopped 3=running）、地址访问类（`D:`/`P:` 前缀）、复合工具优先等；配置了 skills 根时在 policy 段之后、hints 之前追加固定 Skills 段（指向 `trace32://skills` 与 `run_skill_script`）
 - **skills 机制**：`--skills`/`T32_SKILLS` 配置技能根，`T32Server::new` 对每项做 `~/` 展开；资源与 `run_skill_script` 每次调用都用 `config.skills` 现构造 `SkillCatalog`，运营中途增删立即可见；技能名/脚本名仅限 `[A-Za-z0-9_-]`，目录与脚本经 canonicalize 保证不逃逸出根（`SKILL.md` 符号链接逃逸按不存在处理）；资源错误固定为 `no skills are configured` / `Unknown resource URI: <uri>` / `skill '<name>' is not configured` / `skill '<name>' is not readable: <error>`
@@ -194,8 +194,8 @@ tests/
 | `--skills` | `T32_SKILLS` | 无 | 技能根目录（可重复；`T32_SKILLS` 为平台路径列表；每项在服务器构造时展开 `~/`） |
 | `--cache-dir` | `T32_CACHE_DIR` | `~/.cache/lauterbach-trace32-mcp` | PDF 文本缓存目录 |
 | `--bind` | `T32_BIND` | 无 | `IP:PORT`；设置后以 MCP Streamable HTTP 在 `/mcp` 提供服务，未设置走 stdio |
-| `--token` | `T32_TOKEN` | 无 | HTTP 每个请求要求的 Bearer token；非回环绑定必填；不进日志/错误消息 |
-| `--allow-origin` | `T32_ALLOW_ORIGINS` | 无 | 允许的浏览器 Origin（可重复；环境变量为逗号分隔）；非回环绑定至少一个 |
+| `--token` | `T32_TOKEN` | 无 | HTTP 每个请求要求的 Bearer token（首尾空白修剪，修剪后为空视为未配置）；非回环绑定必填；不进日志/错误消息 |
+| `--allow-origin` | `T32_ALLOW_ORIGINS` | 无 | HTTP Origin 准入校验放行的 Origin（非 CORS；可重复；环境变量为逗号分隔）；非回环绑定至少一个 |
 | `-v` | — | off | 日志详细度（可重复 `-vv`） |
 
 命令行优先于环境变量，环境变量优先于默认值；`~/` 在服务器构造时展开。

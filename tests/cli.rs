@@ -222,8 +222,19 @@ fn http_bind_accepts_loopback_without_security_options() {
 
 #[test]
 fn non_loopback_bind_requires_token_and_allow_origin() {
+    // One combined error names both requirements (and both environment
+    // variables), whether neither or only one of them is configured.
+    const COMBINED: &str = "binding a non-loopback address requires a non-empty \
+                            --token (T32_TOKEN) and at least one --allow-origin \
+                            (T32_ALLOW_ORIGINS)";
+
     let base = ["lauterbach-trace32-mcp", "--bind", "0.0.0.0:8123"];
-    assert!(Config::from_iter(base).is_err());
+    assert_eq!(
+        Config::from_iter(base)
+            .expect_err("missing token and origin")
+            .to_string(),
+        COMBINED
+    );
 
     let only_token = [
         "lauterbach-trace32-mcp",
@@ -232,7 +243,12 @@ fn non_loopback_bind_requires_token_and_allow_origin() {
         "--token",
         "secret",
     ];
-    assert!(Config::from_iter(only_token).is_err());
+    assert_eq!(
+        Config::from_iter(only_token)
+            .expect_err("missing origin")
+            .to_string(),
+        COMBINED
+    );
 
     let only_origin = [
         "lauterbach-trace32-mcp",
@@ -241,7 +257,12 @@ fn non_loopback_bind_requires_token_and_allow_origin() {
         "--allow-origin",
         "https://app.example",
     ];
-    assert!(Config::from_iter(only_origin).is_err());
+    assert_eq!(
+        Config::from_iter(only_origin)
+            .expect_err("missing token")
+            .to_string(),
+        COMBINED
+    );
 
     let complete = [
         "lauterbach-trace32-mcp",

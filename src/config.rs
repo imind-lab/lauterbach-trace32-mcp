@@ -90,11 +90,11 @@ pub struct Cli {
     #[arg(long, value_name = "ADDR")]
     pub bind: Option<String>,
 
-    /// Bearer token required on every HTTP request.
+    /// Bearer token required on every HTTP request (whitespace is trimmed).
     #[arg(long, value_name = "TOKEN")]
     pub token: Option<String>,
 
-    /// Browser origin allowed to call the HTTP endpoint (repeatable).
+    /// Origin admitted by the HTTP Origin check (repeatable; this is not CORS).
     #[arg(long = "allow-origin", value_name = "ORIGIN")]
     pub allow_origin: Vec<String>,
 
@@ -360,14 +360,10 @@ impl Config {
                 }
             }
             Some(address) if !address.ip().is_loopback() => {
-                if token.is_none() {
+                if token.is_none() || allow_origins.is_empty() {
                     return Err(ConfigError::Settings(
-                        "binding a non-loopback address requires a non-empty --token".to_owned(),
-                    ));
-                }
-                if allow_origins.is_empty() {
-                    return Err(ConfigError::Settings(
-                        "binding a non-loopback address requires at least one --allow-origin"
+                        "binding a non-loopback address requires a non-empty --token (T32_TOKEN) \
+                         and at least one --allow-origin (T32_ALLOW_ORIGINS)"
                             .to_owned(),
                     ));
                 }

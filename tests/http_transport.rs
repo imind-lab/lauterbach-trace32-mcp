@@ -11,6 +11,7 @@ use lauterbach_trace32_mcp::config::{Config, Protocol};
 use lauterbach_trace32_mcp::mcp::T32Server;
 use lauterbach_trace32_mcp::mcp::http::serve_http_on;
 use lauterbach_trace32_mcp::tools::policy::ExecutionPolicy;
+use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, HOST};
 use rmcp::ServiceExt;
 use rmcp::model::ClientConfig;
 use rmcp::transport::streamable_http_client::{
@@ -126,6 +127,85 @@ async fn http_origin_allowlist_rejects_every_present_origin() {
 }
 
 #[tokio::test]
+async fn http_missing_token_returns_401_with_www_authenticate() {
+    let (address, _) = spawn_server(Some("secret-token"), &[]).await;
+    let uri = format!("http://{address}/mcp");
+    let client = reqwest::Client::new();
+
+    // No Authorization header at all.
+    let missing = client
+        .post(&uri)
+        .header(CONTENT_TYPE, "application/json")
+        .body("{}")
+        .send()
+        .await
+        .expect("request without credentials");
+    assert_eq!(missing.status(), reqwest::StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        missing
+            .headers()
+            .get(reqwest::header::WWW_AUTHENTICATE)
+            .and_then(|value| value.to_str().ok()),
+        Some("Bearer"),
+        "401 must advertise the Bearer scheme"
+    );
+    let body = missing.text().await.expect("read 401 body");
+    assert!(
+        !body.contains("secret-token"),
+        "the 401 body must not leak the configured token: {body}"
+    );
+
+    // A wrong token is answered the same way.
+    let wrong = client
+        .post(&uri)
+        .header(CONTENT_TYPE, "application/json")
+        .header(AUTHORIZATION, "Bearer wrong-token")
+        .body("{}")
+        .send()
+        .await
+        .expect("request with a wrong token");
+    assert_eq!(wrong.status(), reqwest::StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn http_host_allowlist_rejects_unlisted_host() {
+    let (address, _) = spawn_server(None, &[]).await;
+    let uri = format!("http://{address}/mcp");
+    let client = reqwest::Client::new();
+
+    let rejected = client
+        .post(&uri)
+        .header(HOST, "evil.example")
+        .header(CONTENT_TYPE, "application/json")
+        .body("{}")
+        .send()
+        .await
+        .expect("request with an unlisted host");
+    assert_eq!(
+        rejected.status(),
+        reqwest::StatusCode::FORBIDDEN,
+        "a Host outside the bind-address allowlist must be rejected"
+    );
+
+    // The address `spawn_server` bound to is always an allowed Host. The
+    // request may still be refused by the MCP service (the body is not a
+    // valid MCP message); only the Host gate must pass.
+    let admitted = client
+        .post(&uri)
+        .header(HOST, address.to_string())
+        .header(CONTENT_TYPE, "application/json")
+        .body("{}")
+        .send()
+        .await
+        .expect("request with the bound host");
+    assert_ne!(
+        admitted.status(),
+        reqwest::StatusCode::FORBIDDEN,
+        "the bind address must be an allowed Host"
+    );
+}
+
+#[tokio::test]
 async fn binary_serves_http_when_bind_is_set() {
     use std::process::{Command, Stdio};
 
@@ -139,6 +219,7 @@ async fn binary_serves_http_when_bind_is_set() {
         .env_remove("T32_BIND")
         .env_remove("T32_TOKEN")
         .env_remove("T32_ALLOW_ORIGINS")
+        .env_remove("T32_EXECUTION_POLICY")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())

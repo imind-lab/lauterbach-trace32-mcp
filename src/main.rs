@@ -53,16 +53,13 @@ async fn main() -> ExitCode {
     server.spawn_autoconnect();
 
     match bind {
-        Some(bind) => {
-            tracing::info!("serving MCP over Streamable HTTP on http://{bind}/mcp");
-            match serve_http(server, bind, token, allow_origins).await {
-                Ok(()) => ExitCode::SUCCESS,
-                Err(error) => {
-                    tracing::error!("HTTP transport failed: {error}");
-                    ExitCode::FAILURE
-                }
+        Some(bind) => match serve_http(server, bind, token, allow_origins).await {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                tracing::error!("HTTP transport failed: {error}");
+                ExitCode::FAILURE
             }
-        }
+        },
         None => serve(server).await,
     }
 }

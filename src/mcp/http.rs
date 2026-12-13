@@ -102,6 +102,12 @@ async fn require_bearer(State(state): State<AuthState>, request: Request, next: 
 }
 
 /// Serve MCP over Streamable HTTP on an already-bound listener.
+///
+/// This is a raw transport entry point: it derives the Host/Origin policy
+/// from the listener address and its arguments but does **not** re-validate
+/// the startup security policy. Callers (the binary, through
+/// [`Config::resolve`](crate::config::Config::resolve)) must already enforce
+/// the `--bind`/token/Origin rules before calling it.
 pub async fn serve_http_on(
     listener: TcpListener,
     server: T32Server,
@@ -127,6 +133,13 @@ pub async fn serve_http_on(
 }
 
 /// Bind `bind` and serve MCP over Streamable HTTP.
+///
+/// Like [`serve_http_on`], this accepts raw transport parameters and does not
+/// re-validate the startup security policy: callers must enforce the
+/// `--bind`/token/Origin rules from
+/// [`Config::resolve`](crate::config::Config::resolve) first. The serving
+/// address is logged only after the bind succeeds, so it reports the real
+/// port for `--bind 127.0.0.1:0`.
 pub async fn serve_http(
     server: T32Server,
     bind: SocketAddr,
@@ -134,5 +147,7 @@ pub async fn serve_http(
     allow_origins: Vec<String>,
 ) -> std::io::Result<()> {
     let listener = TcpListener::bind(bind).await?;
+    let actual = listener.local_addr()?;
+    tracing::info!("serving MCP over Streamable HTTP on http://{actual}/mcp");
     serve_http_on(listener, server, token, allow_origins).await
 }
