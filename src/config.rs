@@ -104,7 +104,7 @@ pub struct Cli {
 }
 
 /// Resolved server configuration.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Config {
     pub host: String,
     pub port: u16,
@@ -119,6 +119,28 @@ pub struct Config {
     pub token: Option<String>,
     pub allow_origins: Vec<String>,
     pub verbose: u8,
+}
+
+/// Debug output with the bearer token redacted: credential values must never
+/// reach logs, panic messages, or diagnostics via `{:?}`.
+impl std::fmt::Debug for Config {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Config")
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("protocol", &self.protocol)
+            .field("timeout", &self.timeout)
+            .field("execution_policy", &self.execution_policy)
+            .field("t32_dir", &self.t32_dir)
+            .field("hints", &self.hints)
+            .field("cache_dir", &self.cache_dir)
+            .field("skills", &self.skills)
+            .field("bind", &self.bind)
+            .field("token", &self.token.as_ref().map(|_| "<redacted>"))
+            .field("allow_origins", &self.allow_origins)
+            .field("verbose", &self.verbose)
+            .finish()
+    }
 }
 
 #[derive(Debug, thiserror::Error)]

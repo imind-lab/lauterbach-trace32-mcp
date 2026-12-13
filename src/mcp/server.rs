@@ -33,6 +33,7 @@ use crate::util::expand_tilde;
 const AUTOCONNECT_INTERVAL: Duration = Duration::from_secs(5);
 
 /// MCP server state shared by every request.
+#[derive(Clone)]
 pub struct T32Server {
     config: Arc<Config>,
     /// The active RCL session, if any. Handlers lock this themselves; the

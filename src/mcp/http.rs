@@ -1,0 +1,137 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! MCP Streamable HTTP transport: rmcp service, Origin-host policy, and
+//! Bearer authentication.
+//!
+//! Security model (mirrors the official t32mcp HTTP transport): the server
+//! binds loopback by default; a non-loopback bind is refused at startup
+//! unless a Bearer token and an Origin allowlist are configured. Origin
+//! validation is always enforced, so a request carrying a non-allowlisted
+//! `Origin` header is rejected even on loopback and even without a token;
+//! requests without an `Origin` header (CLI clients) pass. TLS is out of
+//! scope: put a TLS reverse proxy in front for network deployments.
+
+use std::net::SocketAddr;
+use std::sync::Arc;
+
+use axum::Router;
+use axum::extract::{Request, State};
+use axum::http::StatusCode;
+use axum::http::header::WWW_AUTHENTICATE;
+use axum::middleware::{self, Next};
+use axum::response::{IntoResponse, Response};
+use rmcp::transport::streamable_http_server::{
+    StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager,
+};
+use tokio::net::TcpListener;
+
+use crate::mcp::T32Server;
+
+/// Compare two byte strings without data-dependent early exit.
+fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
+    if left.len() != right.len() {
+        return false;
+    }
+    let mut difference = 0u8;
+    for (a, b) in left.iter().zip(right) {
+        difference |= a ^ b;
+    }
+    difference == 0
+}
+
+/// Whether an `Authorization` header value authorizes this request.
+///
+/// Accepts exactly `Bearer <token>` with a case-sensitive scheme and token.
+/// `header` is the raw header value as UTF-8; malformed values and missing
+/// headers are rejected.
+pub fn bearer_authorized(header: Option<&str>, token: &str) -> bool {
+    header
+        .and_then(|value| value.strip_prefix("Bearer "))
+        .is_some_and(|presented| constant_time_eq(presented.as_bytes(), token.as_bytes()))
+}
+
+/// Build the rmcp server config from the bind address and Origin allowlist.
+///
+/// Origin validation is always enabled: with an empty allowlist every request
+/// that carries an `Origin` header is rejected, while requests without one
+/// pass. A concrete bind IP becomes an allowed `Host`; an unspecified bind
+/// (`0.0.0.0`/`::`) disables host validation and relies on the Bearer token
+/// and Origin allowlist instead.
+pub fn server_config(bind: SocketAddr, allow_origins: &[String]) -> StreamableHttpServerConfig {
+    let config = StreamableHttpServerConfig::default()
+        .with_allowed_origins(allow_origins.iter().cloned())
+        .enforce_origin_validation();
+    if bind.ip().is_unspecified() {
+        config.disable_allowed_hosts()
+    } else {
+        let mut hosts = vec![
+            bind.ip().to_string(),
+            "localhost".to_owned(),
+            "127.0.0.1".to_owned(),
+            "::1".to_owned(),
+        ];
+        hosts.sort();
+        hosts.dedup();
+        config.with_allowed_hosts(hosts)
+    }
+}
+
+#[derive(Clone)]
+struct AuthState {
+    token: Option<Arc<str>>,
+}
+
+async fn require_bearer(State(state): State<AuthState>, request: Request, next: Next) -> Response {
+    let Some(expected) = state.token.as_deref() else {
+        return next.run(request).await;
+    };
+    let header = request
+        .headers()
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok());
+    if bearer_authorized(header, expected) {
+        return next.run(request).await;
+    }
+    (
+        StatusCode::UNAUTHORIZED,
+        [(WWW_AUTHENTICATE, "Bearer")],
+        "unauthorized",
+    )
+        .into_response()
+}
+
+/// Serve MCP over Streamable HTTP on an already-bound listener.
+pub async fn serve_http_on(
+    listener: TcpListener,
+    server: T32Server,
+    token: Option<String>,
+    allow_origins: Vec<String>,
+) -> std::io::Result<()> {
+    let bind = listener.local_addr()?;
+    let service = StreamableHttpService::<T32Server, LocalSessionManager>::new(
+        move || Ok(server.clone()),
+        Default::default(),
+        server_config(bind, &allow_origins),
+    );
+    let router =
+        Router::new()
+            .route_service("/mcp", service)
+            .layer(middleware::from_fn_with_state(
+                AuthState {
+                    token: token.map(Arc::from),
+                },
+                require_bearer,
+            ));
+    axum::serve(listener, router).await
+}
+
+/// Bind `bind` and serve MCP over Streamable HTTP.
+pub async fn serve_http(
+    server: T32Server,
+    bind: SocketAddr,
+    token: Option<String>,
+    allow_origins: Vec<String>,
+) -> std::io::Result<()> {
+    let listener = TcpListener::bind(bind).await?;
+    serve_http_on(listener, server, token, allow_origins).await
+}

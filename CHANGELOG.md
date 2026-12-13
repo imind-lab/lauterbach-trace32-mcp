@@ -15,6 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - HTTP 传输配置（`--bind` / `--token` / `--allow-origin`，环境变量
   `T32_BIND` / `T32_TOKEN` / `T32_ALLOW_ORIGINS`）：非回环绑定强制 token 与
   Origin 白名单；未配置 `--bind` 时保持 stdio。
+- MCP Streamable HTTP 传输（`/mcp`）：rmcp 服务 + axum 监听；Bearer 认证中间件
+  与始终启用的 Origin 白名单校验；HTTP 会话共享同一 TRACE32 连接槽。
 
 ### Changed
 

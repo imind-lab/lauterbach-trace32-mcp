@@ -6,6 +6,7 @@
 //! registry lives in [`crate::tools`] and the guidance text in
 //! [`instructions`]. [`serve`] runs the server over stdio for the binary.
 
+pub mod http;
 pub mod instructions;
 pub mod resources;
 pub mod server;

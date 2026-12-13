@@ -309,6 +309,20 @@ fn http_options_without_bind_are_rejected() {
 }
 
 #[test]
+fn config_debug_redacts_the_token() {
+    let c = parse(&["--bind", "127.0.0.1:8123", "--token", "top-secret"]);
+    let text = format!("{c:?}");
+    assert!(
+        !text.contains("top-secret"),
+        "token must not appear in Debug: {text}"
+    );
+    assert!(
+        text.contains("<redacted>"),
+        "Debug must mark the token redacted: {text}"
+    );
+}
+
+#[test]
 fn invalid_bind_and_empty_token_are_rejected() {
     assert!(Config::from_iter(["lauterbach-trace32-mcp", "--bind", "nope"]).is_err());
     assert!(

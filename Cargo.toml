@@ -12,8 +12,11 @@ publish = false
 
 [dependencies]
 # transport-io: 提供 `rmcp::transport::stdio()`（main.rs 的 stdio serve 循环）；
-# 仅启用既有依赖的特性，不引入新 crate。
-rmcp = { version = "3.12", features = ["transport-io"] }
+# transport-streamable-http-server: `/mcp` 的 Streamable HTTP 服务端实现。
+rmcp = { version = "3.12", features = ["transport-io", "transport-streamable-http-server"] }
+# Streamable HTTP 服务端监听。rmcp 的 tower 服务交给 axum 承载（官方 SDK
+# 测试同为 axum 0.8 + http1/tokio 组合）；不启用 axum 的默认特性。
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-util", "net", "time", "sync"] }
 serde = { version = "1", features = ["derive"] }
 # preserve_order keeps JSON object key order in `serde_json::Map`; the
@@ -43,7 +46,11 @@ tokio = { version = "1", features = ["full", "test-util"] }
 # The `client` feature lets integration tests drive a real in-process MCP
 # client against the server over a duplex pipe. Same crate and version as the
 # server dependency above; no new package is introduced.
-rmcp = { version = "3.12", features = ["client"] }
+# transport-streamable-http-client-reqwest: the HTTP end-to-end tests use the
+# official Streamable HTTP client transport.
+rmcp = { version = "3.12", features = ["client", "transport-streamable-http-client-reqwest"] }
+# HTTP end-to-end test transport client; loopback plaintext tests need no TLS.
+reqwest = { version = "0.13", default-features = false }
 
 [profile.release]
 lto = true
