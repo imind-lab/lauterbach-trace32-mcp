@@ -482,6 +482,10 @@ fn json_tool_results_add_structured_content_only_for_objects() {
     let result = json_tool_result(object.clone()).expect("object results cannot fail to serialize");
     assert_eq!(result.structured_content, Some(object.clone()));
     assert_eq!(text_of(&result), object.to_string());
+    assert_eq!(
+        text_of(&result),
+        serde_json::to_string(&object).expect("previous path serialization")
+    );
     assert_eq!(result.is_error, Some(false));
 
     let array = json!([1, 2, 3]);

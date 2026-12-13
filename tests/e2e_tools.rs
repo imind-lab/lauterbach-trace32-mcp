@@ -1794,7 +1794,13 @@ async fn list_breakpoints_returns_records_with_location() {
     })
     .await;
 
-    let value = call(&client, "list_breakpoints", json!({})).await;
+    let result = call_raw(&client, "list_breakpoints", json!({})).await;
+    assert_eq!(
+        result.structured_content, None,
+        "top-level JSON arrays stay text-only"
+    );
+    let value: Value =
+        serde_json::from_str(&text_of(&result)).expect("list_breakpoints text is JSON");
     assert_eq!(
         value,
         json!([{

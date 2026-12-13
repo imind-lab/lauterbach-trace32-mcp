@@ -26,8 +26,9 @@
 - JSON 对象结果：`content[0].text` 与既有行为逐字节一致（紧凑 JSON），同时
   携带 `structuredContent`，值为同一 JSON 对象；`text` 解析结果与
   `structuredContent` 相等，客户端可任选其一。
-- 非对象 JSON 结果（数组/标量/null）不携带 `structuredContent`，仅 text 块；
-  当前返回 JSON 的工具均返回对象（其余工具为纯文本结果），此分支为防御性定义。
+- 非对象 JSON 结果（数组/标量/null）不携带 `structuredContent`，仅 text 块。
+  `list_breakpoints` 与 `read_all_registers` 返回顶层 JSON 数组，因此保持
+  text-only；其余返回 JSON 的工具均返回对象并携带 `structuredContent`。
 - 纯文本结果与错误结果不携带 `structuredContent`。
 
 #### JSON 键序与数值表示
