@@ -2,7 +2,7 @@
 
 //! Compatibility regression net over the frozen external contract.
 //!
-//! `docs/baseline/contract.json` freezes the 60-tool surface: names, argument
+//! `docs/baseline/contract.json` freezes the 61-tool surface: names, argument
 //! names, required flags, and each argument's JSON schema (type, default,
 //! enum). These tests project that file onto `schema::all()` and
 //! `tools::registry()`, pin the frozen no-skills resource surface
@@ -140,7 +140,7 @@ fn contract() -> Value {
 
 fn schema_tools_by_name() -> BTreeMap<String, Tool> {
     let tools = schema::all();
-    assert_eq!(tools.len(), 60, "server must expose exactly 60 tools");
+    assert_eq!(tools.len(), 61, "server must expose exactly 61 tools");
     let mut by_name = BTreeMap::new();
     for tool in tools {
         let name = tool.name.to_string();
@@ -155,12 +155,12 @@ fn schema_tools_by_name() -> BTreeMap<String, Tool> {
 #[test]
 fn schema_matches_the_frozen_contract() {
     let contract = contract();
-    assert_eq!(contract["tool_count"], Value::from(60));
+    assert_eq!(contract["tool_count"], Value::from(61));
 
     let entries = contract["tools"]
         .as_array()
         .expect("tools must be an array");
-    assert_eq!(entries.len(), 60, "contract must freeze 60 tools");
+    assert_eq!(entries.len(), 61, "contract must freeze 61 tools");
 
     let tools = schema_tools_by_name();
     let expected_names: BTreeSet<String> = entries
@@ -174,7 +174,7 @@ fn schema_matches_the_frozen_contract() {
         .collect();
     assert_eq!(
         expected_names.len(),
-        60,
+        61,
         "contract tool names must be unique"
     );
     assert_eq!(
@@ -300,8 +300,8 @@ fn registry_names_equal_the_schema_names() {
     let registry = tools::registry();
     assert_eq!(
         registry.len(),
-        60,
-        "registry must provide exactly 60 handlers"
+        61,
+        "registry must provide exactly 61 handlers"
     );
     let registry_names: BTreeSet<String> = registry
         .iter()
@@ -309,12 +309,64 @@ fn registry_names_equal_the_schema_names() {
         .collect();
     assert_eq!(
         registry_names.len(),
-        60,
+        61,
         "registry handler names must be unique"
     );
     assert_eq!(
         registry_names, schema_names,
         "registry handlers must equal the schema names"
+    );
+}
+
+#[test]
+fn every_instance_tool_declares_the_instance_selector() {
+    let expected = json!({
+        "type": "integer",
+        "description": "TRACE32 Remote API port of the target instance (defaults to the configured port)."
+    });
+    for tool in schema::all() {
+        let name = tool.name.to_string();
+        let properties = tool
+            .input_schema
+            .get("properties")
+            .and_then(Value::as_object)
+            .unwrap_or_else(|| panic!("{name}: properties must be an object"));
+        if name == "manage_instances" {
+            assert!(
+                !properties.contains_key("instance"),
+                "manage_instances must use 'port' instead of 'instance'"
+            );
+        } else {
+            assert_eq!(
+                properties.get("instance"),
+                Some(&expected),
+                "{name}: instance selector mismatch"
+            );
+        }
+    }
+}
+
+#[test]
+fn manage_instances_declares_its_frozen_parameters() {
+    let tools = schema_tools_by_name();
+    let tool = tools
+        .get("manage_instances")
+        .expect("manage_instances must be declared");
+    let input_schema = &*tool.input_schema;
+    assert_eq!(
+        input_schema.get("properties"),
+        Some(&json!({
+            "action": {"type": "string", "enum": ["list", "connect", "disconnect"]},
+            "port": {
+                "type": "integer",
+                "description": "Instance port for connect/disconnect (defaults to the configured port)."
+            }
+        }))
+    );
+    assert_eq!(
+        input_schema.get("required"),
+        Some(&json!(["action"])),
+        "action is the only required argument"
     );
 }
 
@@ -497,7 +549,12 @@ async fn every_session_bound_tool_reports_the_frozen_not_connected_error() {
 
     let mut checked = BTreeSet::new();
     for definition in tools::registry() {
-        if matches!(definition.name, "connect" | "disconnect") {
+        // `manage_instances` manages sessions through the registry and works
+        // without a session; `connect`/`disconnect` are covered separately.
+        if matches!(
+            definition.name,
+            "connect" | "disconnect" | "manage_instances"
+        ) {
             continue;
         }
 
@@ -552,11 +609,11 @@ async fn every_session_bound_tool_reports_the_frozen_not_connected_error() {
     let expected: BTreeSet<String> = schema::all()
         .iter()
         .map(|tool| tool.name.to_string())
-        .filter(|name| !matches!(name.as_str(), "connect" | "disconnect"))
+        .filter(|name| !matches!(name.as_str(), "connect" | "disconnect" | "manage_instances"))
         .collect();
     assert_eq!(
         checked, expected,
-        "every tool except connect/disconnect must be covered"
+        "every tool except connect/disconnect/manage_instances must be covered"
     );
     assert_eq!(checked.len(), 58, "58 session-bound tools must be checked");
 }

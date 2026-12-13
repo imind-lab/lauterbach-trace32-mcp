@@ -90,7 +90,7 @@ async fn http_initialize_requires_the_configured_token() {
         .await
         .expect("correct token must initialize");
     let tools = client.list_tools(None).await.expect("list tools");
-    assert_eq!(tools.tools.len(), 60);
+    assert_eq!(tools.tools.len(), 61);
     client.cancel().await.expect("cancel client");
 }
 
@@ -245,7 +245,7 @@ async fn binary_serves_http_when_bind_is_set() {
     });
 
     let tools = client.list_tools(None).await.expect("list tools");
-    assert_eq!(tools.tools.len(), 60);
+    assert_eq!(tools.tools.len(), 61);
     client.cancel().await.expect("cancel client");
 
     child.kill().expect("kill server binary");

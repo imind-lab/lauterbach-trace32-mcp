@@ -535,6 +535,135 @@ async fn lazy_connect_failure_returns_the_structured_connection_error() {
     client.cancel().await.expect("cancel client");
 }
 
+// ---------------------------------------------------------------------------
+// manage_instances
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn manage_instances_list_reports_configured_and_connected() {
+    let default_mock = spawn_mock(state_responder).await;
+    let extra_mock = spawn_mock(state_responder).await;
+    let client = connect_server(test_config(default_mock.port, vec![extra_mock.port])).await;
+
+    let connected = text_of(&call_raw(&client, "connect", json!({})).await);
+    assert_eq!(connected, "Connected to TRACE32 debugger.");
+
+    let result = call_raw(&client, "manage_instances", json!({"action": "list"})).await;
+    assert_ne!(result.is_error, Some(true), "list must succeed");
+
+    let mut instances = vec![
+        json!({"port": default_mock.port, "configured": true, "connected": true}),
+        json!({"port": extra_mock.port, "configured": true, "connected": false}),
+    ];
+    instances.sort_by_key(|instance| instance["port"].as_u64().expect("port"));
+    let expected = json!({
+        "default_port": default_mock.port,
+        "instances": instances,
+    });
+
+    // The result is a JSON object, so the server also exposes it as
+    // structuredContent.
+    assert_eq!(result.structured_content, Some(expected.clone()));
+    let value: Value = serde_json::from_str(&text_of(&result)).expect("list is JSON");
+    assert_eq!(value, expected);
+    assert_eq!(
+        extra_mock.accepts(),
+        0,
+        "listing must not connect unconnected instances"
+    );
+
+    client.cancel().await.expect("cancel client");
+}
+
+#[tokio::test]
+async fn manage_instances_connect_and_disconnect_target_a_port() {
+    let extra_mock = spawn_mock(state_responder).await;
+    let default_port = unused_port().await;
+    let client = connect_server(test_config(default_port, vec![extra_mock.port])).await;
+
+    let value = call(
+        &client,
+        "manage_instances",
+        json!({"action": "connect", "port": extra_mock.port}),
+    )
+    .await;
+    assert_eq!(value, json!({"port": extra_mock.port, "connected": true}));
+    assert_eq!(extra_mock.accepts(), 1, "connect opens one session");
+
+    // The session lives in the port's slot: a selecting call reuses it.
+    let value = call(&client, "get_state", json!({"instance": extra_mock.port})).await;
+    assert_eq!(value, json!({"state": 2, "state_name": "stopped"}));
+    assert_eq!(extra_mock.accepts(), 1, "the connected slot is reused");
+
+    let value = call(
+        &client,
+        "manage_instances",
+        json!({"action": "disconnect", "port": extra_mock.port}),
+    )
+    .await;
+    assert_eq!(value, json!({"port": extra_mock.port, "connected": false}));
+
+    // Disconnecting twice is not an error: nothing was open the second time.
+    let value = call(
+        &client,
+        "manage_instances",
+        json!({"action": "disconnect", "port": extra_mock.port}),
+    )
+    .await;
+    assert_eq!(value, json!({"port": extra_mock.port, "connected": false}));
+
+    // The slot is empty again, so a selecting call lazily dials a new session.
+    let value = call(&client, "get_state", json!({"instance": extra_mock.port})).await;
+    assert_eq!(value, json!({"state": 2, "state_name": "stopped"}));
+    assert_eq!(
+        extra_mock.accepts(),
+        2,
+        "a fresh lazy session after disconnect"
+    );
+
+    client.cancel().await.expect("cancel client");
+}
+
+#[tokio::test]
+async fn manage_instances_rejects_unknown_action() {
+    let default_port = unused_port().await;
+    let client = connect_server(test_config(default_port, Vec::new())).await;
+
+    let payload = call_err(&client, "manage_instances", json!({"action": "bogus"})).await;
+    assert_eq!(payload["error"], json!("ValueError"));
+    let message = payload["message"].as_str().expect("message");
+    assert!(
+        message.contains("bogus"),
+        "the error must name the action: {message}"
+    );
+    assert!(
+        payload["suggestion"]
+            .as_str()
+            .is_some_and(|text| !text.is_empty()),
+        "the error must carry a suggestion: {payload}"
+    );
+
+    // A missing action and an invalid port are argument errors too.
+    let payload = call_err(&client, "manage_instances", json!({})).await;
+    assert_eq!(payload["error"], json!("ValueError"));
+    for port in [json!(0), json!(70000), json!("20001")] {
+        let payload = call_err(
+            &client,
+            "manage_instances",
+            json!({"action": "connect", "port": port}),
+        )
+        .await;
+        assert_eq!(payload["error"], json!("ValueError"), "port {port}");
+        let message = payload["message"].as_str().expect("message");
+        assert!(
+            message.contains("port"),
+            "the error must name the port: {message}"
+        );
+    }
+
+    client.cancel().await.expect("cancel client");
+}
+
 #[tokio::test]
 async fn handler_output_is_unchanged_for_a_default_selection() {
     // A connected default session behaves exactly as before: the JSON result

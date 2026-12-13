@@ -1422,8 +1422,8 @@ async fn get_system_info_nulls_each_failed_field_independently() {
             "cpu_family": null,
             "instance": {
                 "host": "localhost",
-                "name": "default",
-                "port": 20000,
+                "name": format!("instance-{port}"),
+                "port": port,
                 "protocol": "TCP",
             },
             "state": null,
@@ -1488,8 +1488,8 @@ async fn get_system_info_reports_the_structured_status_in_query_order() {
             "cpu_family": "ARM",
             "instance": {
                 "host": "localhost",
-                "name": "default",
-                "port": 20000,
+                "name": format!("instance-{port}"),
+                "port": port,
                 "protocol": "TCP",
             },
             "state": 2,

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Opt-in full live verification: drive all 60 tools through the real MCP
+//! Opt-in full live verification: drive all 61 tools through the real MCP
 //! dispatch path against a live TRACE32 Remote API endpoint.
 //!
 //! This is the companion of `integration_t32.rs` for whole-tool flushing.
@@ -307,6 +307,9 @@ async fn all_tools_against_a_live_debugger() {
     // Connection/session tools first.
     verdicts.push(run_tool(&client, "connect", json!({})).await);
     verdicts.push(run_tool(&client, "ping", json!({})).await);
+    // instance management only inspects/controls slots; listing is safe while
+    // the default session is open.
+    verdicts.push(run_tool(&client, "manage_instances", json!({"action": "list"})).await);
     // NOTE: get_state/get_context/snapshot are moved to the END (see below):
     // on this live debugger, an unanswered T32_GetState wedges the RCL
     // session, so every other tool is exercised first.

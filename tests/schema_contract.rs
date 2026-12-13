@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Contract tests for the 60 MCP tool definitions.
+//! Contract tests for the 61 MCP tool definitions.
 //!
 //! `docs/baseline/contract.json` freezes each tool name, its argument
 //! properties (type, default, enum) and the required list. These tests project
@@ -20,7 +20,7 @@ fn baseline() -> Value {
 
 fn tools_by_name() -> BTreeMap<String, Tool> {
     let tools = schema::all();
-    assert_eq!(tools.len(), 60, "server must expose exactly 60 tools");
+    assert_eq!(tools.len(), 61, "server must expose exactly 61 tools");
     let mut by_name = BTreeMap::new();
     for tool in tools {
         let name = tool.name.to_string();
@@ -35,7 +35,7 @@ fn tools_by_name() -> BTreeMap<String, Tool> {
 #[test]
 fn tool_count_and_names_match_the_baseline() {
     let contract = baseline();
-    assert_eq!(contract["tool_count"], Value::from(60));
+    assert_eq!(contract["tool_count"], Value::from(61));
 
     let expected: BTreeSet<String> = contract["tools"]
         .as_array()
@@ -135,6 +135,66 @@ fn input_schemas_match_the_baseline_projection() {
             );
         }
     }
+}
+
+#[test]
+fn every_instance_tool_declares_the_shared_instance_selector() {
+    let tools = tools_by_name();
+    let expected = serde_json::json!({
+        "type": "integer",
+        "description": "TRACE32 Remote API port of the target instance (defaults to the configured port)."
+    });
+
+    for (name, tool) in &tools {
+        let properties = tool
+            .input_schema
+            .get("properties")
+            .and_then(Value::as_object)
+            .unwrap_or_else(|| panic!("{name}: properties must be an object"));
+        if name == "manage_instances" {
+            assert!(
+                !properties.contains_key("instance"),
+                "manage_instances selects instances through 'port', not 'instance'"
+            );
+            continue;
+        }
+        assert_eq!(
+            properties.get("instance"),
+            Some(&expected),
+            "{name}: the instance selector schema must be injected verbatim"
+        );
+    }
+}
+
+#[test]
+fn manage_instances_declares_action_and_port() {
+    let tools = tools_by_name();
+    let tool = tools
+        .get("manage_instances")
+        .expect("manage_instances must be declared");
+    let input_schema = &*tool.input_schema;
+    assert_eq!(
+        input_schema.get("properties"),
+        Some(&serde_json::json!({
+            "action": {"type": "string", "enum": ["list", "connect", "disconnect"]},
+            "port": {
+                "type": "integer",
+                "description": "Instance port for connect/disconnect (defaults to the configured port)."
+            }
+        }))
+    );
+    assert_eq!(
+        input_schema.get("required"),
+        Some(&serde_json::json!(["action"]))
+    );
+    assert_eq!(
+        tool.description.as_deref(),
+        Some(
+            "List, connect, or disconnect TRACE32 instances by Remote API port \
+             (multi-instance/AMP setups)."
+        ),
+        "the manage_instances description is frozen"
+    );
 }
 
 #[test]

@@ -1,0 +1,144 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Instance management: list, connect, and disconnect TRACE32 instances.
+//!
+//! Unlike every other tool, `manage_instances` works on the registry itself:
+//! it ignores the per-call `instance` argument (it does not declare one) and
+//! selects its target through `port`, defaulting to the configured port.
+//!
+//! Lock order (see [`crate::tools::instance`]): the registry mutex is held
+//! only to read settings and clone slot handles. It is always released before
+//! any slot mutex is awaited, so an RCL exchange can never pin the registry.
+
+use serde_json::{Value, json};
+
+use crate::config::Config;
+use crate::error::Error;
+use crate::rcl::RclClient;
+use crate::tools::args::Args;
+use crate::tools::{ToolContext, ToolDef, ToolFuture, ToolOutput};
+
+/// The registered tool name and argument-error label.
+const TOOL: &str = "manage_instances";
+
+/// Resolve the `port` argument, defaulting to the configured port.
+///
+/// `port` must be a JSON integer in `1..=65535`; an explicitly supplied value
+/// that is anything else is rejected with [`Error::InvalidArgument`] naming
+/// the offending value (mirroring the dispatch-level `instance` selector).
+fn resolve_port(args: &Args, config: &Config) -> Result<u16, Error> {
+    let Some(value) = args.value("port") else {
+        return Ok(config.port);
+    };
+    value
+        .as_u64()
+        .and_then(|raw| u16::try_from(raw).ok())
+        .filter(|port| *port != 0)
+        .ok_or_else(|| {
+            Error::InvalidArgument(format!(
+                "invalid port: {value} (expected a port number 1-65535)"
+            ))
+        })
+}
+
+/// Enumerate every known instance with its configured and connected state.
+///
+/// Ports come back ascending (configured ports plus any port a call created a
+/// slot for). Each slot is locked only after the registry guard is released.
+async fn list_instances(context: &ToolContext) -> Result<Value, Error> {
+    let registry = context.client.registry();
+    let (default_port, entries) = {
+        let mut registry = registry.lock().await;
+        let default_port = registry.default_port();
+        let mut entries = Vec::with_capacity(registry.ports().len());
+        for port in registry.ports() {
+            let configured = registry.is_configured(port);
+            // Ensure the slot exists so `connected` reads the canonical cell
+            // every handler uses for this port.
+            let slot = registry.ensure_slot(port);
+            entries.push((port, configured, slot));
+        }
+        (default_port, entries)
+    };
+
+    let mut instances = Vec::with_capacity(entries.len());
+    for (port, configured, slot) in entries {
+        let connected = slot.lock().await.is_some();
+        instances.push(json!({
+            "port": port,
+            "configured": configured,
+            "connected": connected,
+        }));
+    }
+
+    Ok(json!({
+        "default_port": default_port,
+        "instances": instances,
+    }))
+}
+
+/// Ensure a session exists on the selected instance.
+///
+/// An existing session is reused, so repeated calls are harmless. The first
+/// call dials inside the slot lock; the registry guard is already released.
+async fn connect_instance(context: &ToolContext, args: &Args) -> Result<Value, Error> {
+    let port = resolve_port(args, &context.config)?;
+    let registry = context.client.registry();
+    let (slot, host, protocol, timeout) = {
+        let mut registry = registry.lock().await;
+        let (host, protocol, timeout) = registry.target(port);
+        let slot = registry.ensure_slot(port);
+        (slot, host, protocol, timeout)
+    };
+
+    let mut slot = slot.lock().await;
+    if slot.is_none() {
+        let connected = RclClient::connect(&host, port, protocol, timeout).await?;
+        *slot = Some(connected);
+    }
+    Ok(json!({"port": port, "connected": true}))
+}
+
+/// Close the selected instance's session; succeeds when none is open.
+async fn disconnect_instance(context: &ToolContext, args: &Args) -> Result<Value, Error> {
+    let port = resolve_port(args, &context.config)?;
+    let registry = context.client.registry();
+    let slot = {
+        let mut registry = registry.lock().await;
+        registry.ensure_slot(port)
+    };
+    let previous = slot.lock().await.take();
+    if let Some(mut client) = previous {
+        // Closing a session must succeed even if the transport reports an
+        // error while shutting down (same rule as the `disconnect` tool).
+        let _ = client.disconnect().await;
+    }
+    Ok(json!({"port": port, "connected": false}))
+}
+
+/// Manage instances by Remote API port: list, connect, or disconnect.
+pub fn manage_instances(context: ToolContext, arguments: Value) -> ToolFuture {
+    Box::pin(async move {
+        let args = Args::new(arguments);
+        let action = args.required_s(TOOL, "action")?;
+        let output = match action.as_str() {
+            "list" => list_instances(&context).await?,
+            "connect" => connect_instance(&context, &args).await?,
+            "disconnect" => disconnect_instance(&context, &args).await?,
+            other => {
+                return Err(Error::InvalidArgument(format!(
+                    "unknown action '{other}' (expected one of: list, connect, disconnect)"
+                )));
+            }
+        };
+        Ok(ToolOutput::Json(output))
+    })
+}
+
+/// The instance-management tool.
+pub fn tools() -> Vec<ToolDef> {
+    vec![ToolDef {
+        name: TOOL,
+        handler: manage_instances,
+    }]
+}

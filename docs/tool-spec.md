@@ -331,7 +331,7 @@ Execution policy
 | `function` | string/null 或原始 JSON | 当前函数名；`evaluate_function` 中输入表达式回显 |
 | `hex` | string/null | 原始字节小写 hex 或 `0x…` 数值 hex |
 | `impl` | string | 断点实现枚举：`AUTO`/`SOFT`/`ONCHIP`/`HARD`/`MARK` |
-| `instance` | object | `get_system_info`：配置目标 `{name, host, port, protocol}`；`name` 在 P1-6 前恒为 `default` |
+| `instance` | object | `get_system_info`：所选实例 `{name, host, port, protocol}`；`port` 为本次调用选中的 Remote API 端口，`name` 为 `default`（配置端口）或 `instance-<port>` |
 | `instructions` | array | `disassemble`：`{address,hex,text?}` 数组；`text` 仅当 cpu 判定为 AArch64 且解码成功时出现 |
 | `items` | array | `list_functions`/`list_global_variables`：恒为 `[]` |
 | `length` | integer | 实际字节数/字符字节数 |
@@ -2116,7 +2116,7 @@ JSON 数组；每项：
 
 ### `get_system_info`
 
-**用途**：返回结构化系统状态：目标 CPU 名称/家族/字节序、配置的活动实例、
+**用途**：返回结构化系统状态：目标 CPU 名称/家族/字节序、所选实例、
 PowerView 核焦点、目标状态与状态行，以及可选的寄存器快照。
 
 **参数**
@@ -2139,9 +2139,9 @@ PowerView 核焦点、目标状态与状态行，以及可选的寄存器快照�
 
 - `big_endian`/`cpu`/`cpu_family`：`SYSTEM.BIGENDIAN()`、`CPU()`、
   `CPUFAMILY()` 的原始结果。
-- `instance`：服务器配置的连接目标（`Config.host/port/protocol`）；
-  `name` 在 P1-6 前恒为 `"default"`。不反映 `connect` 参数覆盖后的实际
-  目标。
+- `instance`：本次调用所选实例的连接目标（`port` 为选中的 Remote API
+  端口，`host`/`protocol` 来自 `Config`）；`name` 在选中配置端口时为
+  `"default"`，其他端口为 `"instance-<port>"`。
 - `core`：`CORE()` 的 PowerView 核焦点；非数字/负值 → `null`。
 - `state`/`state_name`：`T32_GetState` 的状态码与状态名（同 `get_state`）。
 - `state_line`：`STATE.TARGET()` 的 PRACTICE 求值结果（原样）。

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Definitions of the 60 MCP tools.
+//! Definitions of the 61 MCP tools.
 //!
 //! Tool declarations are grouped by category. Each category module exposes a
 //! `tools()` function returning its slice of the registry; [`all`] concatenates
@@ -14,6 +14,7 @@ pub mod connection;
 pub mod control;
 pub mod execution;
 pub mod lua;
+pub mod manage;
 pub mod memory;
 pub mod practice;
 pub mod register;
@@ -69,6 +70,35 @@ fn annotations(name: &str) -> ToolAnnotations {
     annotations
 }
 
+/// The per-call instance selector injected into every tool except
+/// `manage_instances`. The optional integer is a Remote API port; omitting it
+/// selects the configured default port (resolved by dispatch).
+const INSTANCE_PROPERTY: &str =
+    "TRACE32 Remote API port of the target instance (defaults to the configured port).";
+
+/// Add the shared `instance` selector to a tool's argument property map.
+///
+/// Category declaration files never spell it out, so the selector cannot drift
+/// between tools. `manage_instances` is exempt: it selects instances through
+/// its own `port` argument because it manages the registry itself.
+fn with_instance_selector(name: &str, properties: Value) -> Value {
+    if name == "manage_instances" {
+        return properties;
+    }
+    let mut properties = properties
+        .as_object()
+        .expect("argument properties must be a JSON object")
+        .clone();
+    properties.insert(
+        "instance".to_owned(),
+        serde_json::json!({
+            "type": "integer",
+            "description": INSTANCE_PROPERTY,
+        }),
+    );
+    Value::Object(properties)
+}
+
 /// Declare one MCP tool with its JSON input schema and behavior hints.
 pub(crate) fn tool(
     name: &'static str,
@@ -76,6 +106,7 @@ pub(crate) fn tool(
     properties: Value,
     required: &[&str],
 ) -> Tool {
+    let properties = with_instance_selector(name, properties);
     let mut tool = Tool::new(name, description, input_schema(properties, required));
     tool.annotations = Some(annotations(name));
     tool
@@ -83,7 +114,7 @@ pub(crate) fn tool(
 
 /// Every tool exposed by the server, in dispatch order.
 pub fn all() -> Vec<Tool> {
-    let mut tools = Vec::with_capacity(60);
+    let mut tools = Vec::with_capacity(61);
     tools.extend(connection::tools());
     tools.extend(execution::tools());
     tools.extend(memory::tools());
@@ -94,6 +125,7 @@ pub fn all() -> Vec<Tool> {
     tools.extend(practice::tools());
     tools.extend(skills::tools());
     tools.extend(control::tools());
+    tools.extend(manage::tools());
     tools.extend(composite::tools());
     tools.extend(trace::tools());
     tools.extend(window::tools());

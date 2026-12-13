@@ -2774,15 +2774,14 @@ async fn get_system_info_registers_match_read_all_registers_end_to_end() {
 }
 
 #[tokio::test]
-async fn get_system_info_instance_reports_the_configured_target_end_to_end() {
-    // `instance` describes the server configuration, not the session opened
-    // by connect arguments (docs/tool-spec.md): the mock port intentionally
-    // differs from the configured port 1.
+async fn get_system_info_instance_reports_the_selected_instance_end_to_end() {
+    // `instance` describes the selected slot, not the configured default: the
+    // mock port intentionally differs from the configured port 1, so the
+    // descriptor reports the selected port with the `instance-<port>` name.
     //
     // `connect {"port": P}` dials P *and* selects P's instance slot (the port
     // argument doubles as the instance selector), so the follow-up call must
-    // select the same instance to find the session. The reported descriptor
-    // still comes from the configuration, not from the dialed session.
+    // select the same instance to find the session.
     let (listener, port) = bind_mock().await;
     let server = spawn_mock(listener, |request| {
         match (request.command, request.option) {
@@ -2810,11 +2809,11 @@ async fn get_system_info_instance_reports_the_configured_target_end_to_end() {
         value["instance"],
         json!({
             "host": "127.0.0.1",
-            "name": "default",
-            "port": 1,
+            "name": format!("instance-{port}"),
+            "port": port,
             "protocol": "TCP",
         }),
-        "instance must report the configured target, not the connect override"
+        "instance must report the selected slot, not the configured default"
     );
 
     client.cancel().await.expect("cancel client");
@@ -4022,10 +4021,10 @@ async fn address_translate_mmu_failure_carries_the_api_error_envelope() {
 
 #[tokio::test]
 async fn run_skill_script_runs_a_strict_skill_script_end_to_end() {
-    // Full stack for the 60th tool: real MCP dispatch under the `strict`
-    // policy (the tool is whitelisted), the handler-side header gate, and the
-    // shared practice runner over the mock RCL wire. The DO must carry the
-    // canonical skill script path as one quoted argument.
+    // Full stack for the skill-runner tool: real MCP dispatch under the
+    // `strict` policy (the tool is whitelisted), the handler-side header
+    // gate, and the shared practice runner over the mock RCL wire. The DO
+    // must carry the canonical skill script path as one quoted argument.
     use std::fs;
 
     let root = std::env::temp_dir().join(format!(

@@ -36,9 +36,8 @@ const DETACHED_TIMEOUT: Duration = Duration::from_secs(60);
 pub struct ClientSlot {
     port: u16,
     slot: Arc<Mutex<Option<RclClient>>>,
-    // The registry seam is consumed by the instance-management tool; the
-    // per-call handlers only touch their own slot.
-    #[allow(dead_code)]
+    // The registry seam lets instance-management tools enumerate and control
+    // the slots; per-call handlers only touch their own slot.
     registry: Arc<Mutex<InstanceRegistry>>,
 }
 
@@ -90,8 +89,7 @@ impl ClientSlot {
         self.slot.lock().await
     }
 
-    /// The registry that owns this slot (used by instance-management tools).
-    #[allow(dead_code)] // consumed by `manage_instances`
+    /// The registry that owns this slot (used by `manage_instances`).
     pub(crate) fn registry(&self) -> &Arc<Mutex<InstanceRegistry>> {
         &self.registry
     }

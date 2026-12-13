@@ -325,15 +325,24 @@ pub(crate) async fn system_info_value(client: &mut RclClient) -> Result<Value> {
 /// Build the full `get_system_info` result. Every sub-query degrades to
 /// `null` independently; the caller only errors when no session exists.
 ///
+/// `instance_port` is the Remote API port of the instance selected for this
+/// call: the descriptor reports that port, named `"default"` for the
+/// configured port and `"instance-<port>"` for every other instance.
+///
 /// Query order is frozen (docs/tool-spec.md): `CPU()`, `CPUFAMILY()`,
 /// `SYSTEM.BIGENDIAN()`, `CORE()`, `T32_GetState`, `STATE.TARGET()`, then the
 /// optional register enumeration.
 pub(crate) async fn system_status_value(
     client: &mut RclClient,
     config: &Config,
-    instance_name: &str,
+    instance_port: u16,
     include_registers: bool,
 ) -> Value {
+    let instance_name = if instance_port == config.port {
+        "default".to_owned()
+    } else {
+        format!("instance-{instance_port}")
+    };
     let cpu = client.evaluate("CPU()").await.ok().unwrap_or(Value::Null);
     let cpu_family = client
         .evaluate("CPUFAMILY()")
@@ -367,7 +376,7 @@ pub(crate) async fn system_status_value(
         json!({
             "name": instance_name,
             "host": config.host,
-            "port": config.port,
+            "port": instance_port,
             "protocol": config.protocol.to_string(),
         }),
     );
@@ -574,7 +583,13 @@ pub fn get_system_info(context: ToolContext, arguments: Value) -> ToolFuture {
             ));
         }
         Ok(ToolOutput::Json(
-            system_status_value(client, &context.config, "default", include_registers).await,
+            system_status_value(
+                client,
+                &context.config,
+                context.client.port(),
+                include_registers,
+            )
+            .await,
         ))
     })
 }

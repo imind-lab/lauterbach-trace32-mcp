@@ -1,5 +1,5 @@
 {
-  "tool_count": 60,
+  "tool_count": 61,
   "tools": [
     {
       "additional_properties": null,
@@ -11,6 +11,14 @@
             "default": 20,
             "type": "integer"
           }
+        },
+        {
+          "name": "instance",
+          "required": false,
+          "schema": {
+            "type": "integer",
+            "description": "TRACE32 Remote API port of the target instance (defaults to the configured port)."
+          }
         }
       ],
       "input_schema_type": "object",
@@ -18,13 +26,30 @@
     },
     {
       "additional_properties": null,
-      "arguments": [],
+      "arguments": [
+        {
+          "name": "instance",
+          "required": false,
+          "schema": {
+            "type": "integer",
+            "description": "TRACE32 Remote API port of the target instance (defaults to the configured port)."
+          }
+        }
+      ],
       "input_schema_type": "object",
       "name": "break_"
     },
     {
       "additional_properties": null,
       "arguments": [
+        {
+          "name": "instance",
+          "required": false,
+          "schema": {
+            "type": "integer",
+            "description": "TRACE32 Remote API port of the target instance (defaults to the configured port)."
+          }
+        },
         {
           "name": "node",
           "required": false,
@@ -74,6 +99,14 @@
           "schema": {
             "type": "string"
           }
+        },
+        {
+          "name": "instance",
+          "required": false,
+          "schema": {
+            "type": "integer",
+            "description": "TRACE32 Remote API port of the target instance (defaults to the configured port)."
+          }
         }
       ],
       "input_schema_type": "object",
@@ -96,6 +129,14 @@
             "default": 10,
             "type": "integer"
           }
+        },
+        {
+          "name": "instance",
+          "required": false,
+          "schema": {
+            "type": "integer",
+            "description": "TRACE32 Remote API port of the target instance (defaults to the configured port)."
+          }
         }
       ],
       "input_schema_type": "object",
@@ -103,7 +144,16 @@
     },
     {
       "additional_properties": null,
-      "arguments": [],
+      "arguments": [
+        {
+          "name": "instance",
+          "required": false,
+          "schema": {
+            "type": "integer",
+            "description": "TRACE32 Remote API port of the target instance (defaults to the configured port)."
+          }
+        }
+      ],
       "input_schema_type": "object",
       "name": "disconnect"
     },
@@ -115,6 +165,14 @@
           "required": true,
           "schema": {
             "type": "string"
+          }
+        },
+        {
+          "name": "instance",
+          "required": false,
+          "schema": {
+            "type": "integer",
+            "description": "TRACE32 Remote API port of the target instance (defaults to the configured port)."
           }
         },
         {
@@ -151,6 +209,14 @@
             ],
             "type": "string"
           }
+        },
+        {
+          "name": "instance",
+          "required": false,
+          "schema": {
+            "type": "integer",
+            "description": "TRACE32 Remote API port of the target instance (defaults to the configured port)."
+          }
         }
       ],
       "input_schema_type": "object",
@@ -164,6 +230,14 @@
           "required": true,
           "schema": {
             "type": "string"
+          }
+        },
+        {
+          "name": "instance",
+          "required": false,
+          "schema": {
+            "type": "integer",
+            "description": "TRACE32 Remote API port of the target instance (defaults to the configured port)."
           }
         }
       ],
@@ -179,6 +253,14 @@
           "schema": {
             "type": "integer"
           }
+        },
+        {
+          "name": "instance",
+          "required": false,
+          "schema": {
+            "type": "integer",
+            "description": "TRACE32 Remote API port of the target instance (defaults to the configured port)."
+          }
         }
       ],
       "input_schema_type": "object",
@@ -186,13 +268,30 @@
     },
     {
       "additional_properties": null,
-      "arguments": [],
+      "arguments": [
+        {
+          "name": "instance",
+          "required": false,
+          "schema": {
+            "type": "integer",
+            "description": "TRACE32 Remote API port of the target instance (defaults to the configured port)."
+          }
+        }
+      ],
       "input_schema_type": "object",
       "name": "get_message"
     },
     {
       "additional_properties": null,
       "arguments": [
+        {
+          "name": "instance",
+          "required": false,
+          "schema": {
+            "type": "integer",
+            "description": "TRACE32 Remote API port of the target instance (defaults to the configured port)."
+          }
+        },
         {
           "name": "name",
           "required": true,
@@ -213,6 +312,14 @@
           "schema": {
             "type": "string"
           }
+        },
+        {
+          "name": "instance",
+          "required": false,
+          "schema": {
+            "type": "integer",
+            "description": "TRACE32 Remote API port of the target instance (defaults to the configured port)."
+          }
         }
       ],
       "input_schema_type": "object",
@@ -220,7 +327,16 @@
     },
     {
       "additional_properties": null,
-      "arguments": [],
+      "arguments": [
+        {
+          "name": "instance",
+          "required": false,
+          "schema": {
+            "type": "integer",
+            "description": "TRACE32 Remote API port of the target instance (defaults to the configured port)."
+          }
+        }
+      ],
       "input_schema_type": "object",
       "name": "get_state"
     },
@@ -234,6 +350,14 @@
             "default": false,
             "type": "boolean"
           }
+        },
+        {
+          "name": "instance",
+          "required": false,
+          "schema": {
+            "type": "integer",
+            "description": "TRACE32 Remote API port of the target instance (defaults to the configured port)."
+          }
         }
       ],
       "input_schema_type": "object",
@@ -241,25 +365,61 @@
     },
     {
       "additional_properties": null,
-      "arguments": [],
+      "arguments": [
+        {
+          "name": "instance",
+          "required": false,
+          "schema": {
+            "type": "integer",
+            "description": "TRACE32 Remote API port of the target instance (defaults to the configured port)."
+          }
+        }
+      ],
       "input_schema_type": "object",
       "name": "go"
     },
     {
       "additional_properties": null,
-      "arguments": [],
+      "arguments": [
+        {
+          "name": "instance",
+          "required": false,
+          "schema": {
+            "type": "integer",
+            "description": "TRACE32 Remote API port of the target instance (defaults to the configured port)."
+          }
+        }
+      ],
       "input_schema_type": "object",
       "name": "go_return"
     },
     {
       "additional_properties": null,
-      "arguments": [],
+      "arguments": [
+        {
+          "name": "instance",
+          "required": false,
+          "schema": {
+            "type": "integer",
+            "description": "TRACE32 Remote API port of the target instance (defaults to the configured port)."
+          }
+        }
+      ],
       "input_schema_type": "object",
       "name": "go_up"
     },
     {
       "additional_properties": null,
-      "arguments": [],
+      "arguments": [
+        {
+          "name": "instance",
+          "required": false,
+          "schema": {
+            "type": "integer",
+            "description": "TRACE32 Remote API port of the target instance (defaults to the configured port)."
+          }
+        }
+      ],
       "input_schema_type": "object",
       "name": "list_breakpoints"
     },
@@ -271,6 +431,14 @@
           "required": false,
           "schema": {
             "type": "string"
+          }
+        },
+        {
+          "name": "instance",
+          "required": false,
+          "schema": {
+            "type": "integer",
+            "description": "TRACE32 Remote API port of the target instance (defaults to the configured port)."
           }
         },
         {
@@ -296,6 +464,14 @@
           }
         },
         {
+          "name": "instance",
+          "required": false,
+          "schema": {
+            "type": "integer",
+            "description": "TRACE32 Remote API port of the target instance (defaults to the configured port)."
+          }
+        },
+        {
           "name": "limit",
           "required": false,
           "schema": {
@@ -316,6 +492,14 @@
           "schema": {
             "type": "string"
           }
+        },
+        {
+          "name": "instance",
+          "required": false,
+          "schema": {
+            "type": "integer",
+            "description": "TRACE32 Remote API port of the target instance (defaults to the configured port)."
+          }
         }
       ],
       "input_schema_type": "object",
@@ -330,6 +514,14 @@
           "schema": {
             "type": "string"
           }
+        },
+        {
+          "name": "instance",
+          "required": false,
+          "schema": {
+            "type": "integer",
+            "description": "TRACE32 Remote API port of the target instance (defaults to the configured port)."
+          }
         }
       ],
       "input_schema_type": "object",
@@ -343,6 +535,14 @@
           "required": true,
           "schema": {
             "type": "string"
+          }
+        },
+        {
+          "name": "instance",
+          "required": false,
+          "schema": {
+            "type": "integer",
+            "description": "TRACE32 Remote API port of the target instance (defaults to the configured port)."
           }
         }
       ],
@@ -371,6 +571,14 @@
           "schema": {
             "type": "string"
           }
+        },
+        {
+          "name": "instance",
+          "required": false,
+          "schema": {
+            "type": "integer",
+            "description": "TRACE32 Remote API port of the target instance (defaults to the configured port)."
+          }
         }
       ],
       "input_schema_type": "object",
@@ -378,7 +586,16 @@
     },
     {
       "additional_properties": null,
-      "arguments": [],
+      "arguments": [
+        {
+          "name": "instance",
+          "required": false,
+          "schema": {
+            "type": "integer",
+            "description": "TRACE32 Remote API port of the target instance (defaults to the configured port)."
+          }
+        }
+      ],
       "input_schema_type": "object",
       "name": "ping"
     },
@@ -391,6 +608,14 @@
           "schema": {
             "type": "string"
           }
+        },
+        {
+          "name": "instance",
+          "required": false,
+          "schema": {
+            "type": "integer",
+            "description": "TRACE32 Remote API port of the target instance (defaults to the configured port)."
+          }
         }
       ],
       "input_schema_type": "object",
@@ -399,6 +624,14 @@
     {
       "additional_properties": null,
       "arguments": [
+        {
+          "name": "instance",
+          "required": false,
+          "schema": {
+            "type": "integer",
+            "description": "TRACE32 Remote API port of the target instance (defaults to the configured port)."
+          }
+        },
         {
           "name": "name",
           "required": true,
@@ -418,6 +651,14 @@
           "required": false,
           "schema": {
             "type": "integer"
+          }
+        },
+        {
+          "name": "instance",
+          "required": false,
+          "schema": {
+            "type": "integer",
+            "description": "TRACE32 Remote API port of the target instance (defaults to the configured port)."
           }
         },
         {
@@ -444,6 +685,14 @@
           "required": true,
           "schema": {
             "type": "string"
+          }
+        },
+        {
+          "name": "instance",
+          "required": false,
+          "schema": {
+            "type": "integer",
+            "description": "TRACE32 Remote API port of the target instance (defaults to the configured port)."
           }
         },
         {
@@ -480,6 +729,14 @@
           }
         },
         {
+          "name": "instance",
+          "required": false,
+          "schema": {
+            "type": "integer",
+            "description": "TRACE32 Remote API port of the target instance (defaults to the configured port)."
+          }
+        },
+        {
           "name": "type",
           "required": true,
           "schema": {
@@ -513,6 +770,14 @@
           }
         },
         {
+          "name": "instance",
+          "required": false,
+          "schema": {
+            "type": "integer",
+            "description": "TRACE32 Remote API port of the target instance (defaults to the configured port)."
+          }
+        },
+        {
           "name": "name",
           "required": true,
           "schema": {
@@ -534,6 +799,14 @@
           }
         },
         {
+          "name": "instance",
+          "required": false,
+          "schema": {
+            "type": "integer",
+            "description": "TRACE32 Remote API port of the target instance (defaults to the configured port)."
+          }
+        },
+        {
           "name": "max_length",
           "required": false,
           "schema": {
@@ -548,6 +821,14 @@
     {
       "additional_properties": null,
       "arguments": [
+        {
+          "name": "instance",
+          "required": false,
+          "schema": {
+            "type": "integer",
+            "description": "TRACE32 Remote API port of the target instance (defaults to the configured port)."
+          }
+        },
         {
           "name": "name",
           "required": true,
@@ -576,6 +857,14 @@
             "type": "string",
             "description": "Optional device prompt prefix prepended to the command, for example \"B::\" or \"::\"; a non-empty string of ASCII letters, digits, and '::' pairs, at most 10 characters."
           }
+        },
+        {
+          "name": "instance",
+          "required": false,
+          "schema": {
+            "type": "integer",
+            "description": "TRACE32 Remote API port of the target instance (defaults to the configured port)."
+          }
         }
       ],
       "input_schema_type": "object",
@@ -584,6 +873,14 @@
     {
       "additional_properties": null,
       "arguments": [
+        {
+          "name": "instance",
+          "required": false,
+          "schema": {
+            "type": "integer",
+            "description": "TRACE32 Remote API port of the target instance (defaults to the configured port)."
+          }
+        },
         {
           "name": "script_args",
           "required": false,
@@ -616,6 +913,14 @@
       "additional_properties": null,
       "arguments": [
         {
+          "name": "instance",
+          "required": false,
+          "schema": {
+            "type": "integer",
+            "description": "TRACE32 Remote API port of the target instance (defaults to the configured port)."
+          }
+        },
+        {
           "name": "target",
           "required": true,
           "schema": {
@@ -645,6 +950,14 @@
           }
         },
         {
+          "name": "instance",
+          "required": false,
+          "schema": {
+            "type": "integer",
+            "description": "TRACE32 Remote API port of the target instance (defaults to the configured port)."
+          }
+        },
+        {
           "name": "pattern",
           "required": true,
           "schema": {
@@ -665,6 +978,14 @@
     {
       "additional_properties": null,
       "arguments": [
+        {
+          "name": "instance",
+          "required": false,
+          "schema": {
+            "type": "integer",
+            "description": "TRACE32 Remote API port of the target instance (defaults to the configured port)."
+          }
+        },
         {
           "name": "query",
           "required": true,
@@ -717,6 +1038,14 @@
           }
         },
         {
+          "name": "instance",
+          "required": false,
+          "schema": {
+            "type": "integer",
+            "description": "TRACE32 Remote API port of the target instance (defaults to the configured port)."
+          }
+        },
+        {
           "name": "size",
           "required": false,
           "schema": {
@@ -760,6 +1089,14 @@
           }
         },
         {
+          "name": "instance",
+          "required": false,
+          "schema": {
+            "type": "integer",
+            "description": "TRACE32 Remote API port of the target instance (defaults to the configured port)."
+          }
+        },
+        {
           "name": "symbol",
           "required": true,
           "schema": {
@@ -788,6 +1125,14 @@
       "additional_properties": null,
       "arguments": [
         {
+          "name": "instance",
+          "required": false,
+          "schema": {
+            "type": "integer",
+            "description": "TRACE32 Remote API port of the target instance (defaults to the configured port)."
+          }
+        },
+        {
           "name": "name",
           "required": true,
           "schema": {
@@ -815,6 +1160,14 @@
             "default": false,
             "type": "boolean"
           }
+        },
+        {
+          "name": "instance",
+          "required": false,
+          "schema": {
+            "type": "integer",
+            "description": "TRACE32 Remote API port of the target instance (defaults to the configured port)."
+          }
         }
       ],
       "input_schema_type": "object",
@@ -822,25 +1175,61 @@
     },
     {
       "additional_properties": null,
-      "arguments": [],
+      "arguments": [
+        {
+          "name": "instance",
+          "required": false,
+          "schema": {
+            "type": "integer",
+            "description": "TRACE32 Remote API port of the target instance (defaults to the configured port)."
+          }
+        }
+      ],
       "input_schema_type": "object",
       "name": "step"
     },
     {
       "additional_properties": null,
-      "arguments": [],
+      "arguments": [
+        {
+          "name": "instance",
+          "required": false,
+          "schema": {
+            "type": "integer",
+            "description": "TRACE32 Remote API port of the target instance (defaults to the configured port)."
+          }
+        }
+      ],
       "input_schema_type": "object",
       "name": "step_asm"
     },
     {
       "additional_properties": null,
-      "arguments": [],
+      "arguments": [
+        {
+          "name": "instance",
+          "required": false,
+          "schema": {
+            "type": "integer",
+            "description": "TRACE32 Remote API port of the target instance (defaults to the configured port)."
+          }
+        }
+      ],
       "input_schema_type": "object",
       "name": "step_hll"
     },
     {
       "additional_properties": null,
-      "arguments": [],
+      "arguments": [
+        {
+          "name": "instance",
+          "required": false,
+          "schema": {
+            "type": "integer",
+            "description": "TRACE32 Remote API port of the target instance (defaults to the configured port)."
+          }
+        }
+      ],
       "input_schema_type": "object",
       "name": "step_over"
     },
@@ -859,6 +1248,14 @@
           "required": true,
           "schema": {
             "type": "string"
+          }
+        },
+        {
+          "name": "instance",
+          "required": false,
+          "schema": {
+            "type": "integer",
+            "description": "TRACE32 Remote API port of the target instance (defaults to the configured port)."
           }
         }
       ],
@@ -885,6 +1282,14 @@
               "big"
             ],
             "type": "string"
+          }
+        },
+        {
+          "name": "instance",
+          "required": false,
+          "schema": {
+            "type": "integer",
+            "description": "TRACE32 Remote API port of the target instance (defaults to the configured port)."
           }
         },
         {
@@ -926,6 +1331,14 @@
           }
         },
         {
+          "name": "instance",
+          "required": false,
+          "schema": {
+            "type": "integer",
+            "description": "TRACE32 Remote API port of the target instance (defaults to the configured port)."
+          }
+        },
+        {
           "name": "name",
           "required": true,
           "schema": {
@@ -944,6 +1357,14 @@
     {
       "additional_properties": null,
       "arguments": [
+        {
+          "name": "instance",
+          "required": false,
+          "schema": {
+            "type": "integer",
+            "description": "TRACE32 Remote API port of the target instance (defaults to the configured port)."
+          }
+        },
         {
           "name": "name",
           "required": true,
@@ -971,6 +1392,14 @@
           }
         },
         {
+          "name": "instance",
+          "required": false,
+          "schema": {
+            "type": "integer",
+            "description": "TRACE32 Remote API port of the target instance (defaults to the configured port)."
+          }
+        },
+        {
           "name": "translation",
           "required": true,
           "schema": {
@@ -988,13 +1417,30 @@
     },
     {
       "additional_properties": null,
-      "arguments": [],
+      "arguments": [
+        {
+          "name": "instance",
+          "required": false,
+          "schema": {
+            "type": "integer",
+            "description": "TRACE32 Remote API port of the target instance (defaults to the configured port)."
+          }
+        }
+      ],
       "input_schema_type": "object",
       "name": "get_practice_state"
     },
     {
       "additional_properties": null,
       "arguments": [
+        {
+          "name": "instance",
+          "required": false,
+          "schema": {
+            "type": "integer",
+            "description": "TRACE32 Remote API port of the target instance (defaults to the configured port)."
+          }
+        },
         {
           "name": "tracetype",
           "required": false,
@@ -1015,6 +1461,14 @@
           "required": true,
           "schema": {
             "type": "string"
+          }
+        },
+        {
+          "name": "instance",
+          "required": false,
+          "schema": {
+            "type": "integer",
+            "description": "TRACE32 Remote API port of the target instance (defaults to the configured port)."
           }
         },
         {
@@ -1064,6 +1518,14 @@
           }
         },
         {
+          "name": "instance",
+          "required": false,
+          "schema": {
+            "type": "integer",
+            "description": "TRACE32 Remote API port of the target instance (defaults to the configured port)."
+          }
+        },
+        {
           "name": "mask",
           "required": false,
           "schema": {
@@ -1093,7 +1555,16 @@
     },
     {
       "additional_properties": null,
-      "arguments": [],
+      "arguments": [
+        {
+          "name": "instance",
+          "required": false,
+          "schema": {
+            "type": "integer",
+            "description": "TRACE32 Remote API port of the target instance (defaults to the configured port)."
+          }
+        }
+      ],
       "input_schema_type": "object",
       "name": "reset_cpu"
     },
@@ -1105,6 +1576,14 @@
           "required": false,
           "schema": {
             "type": "string"
+          }
+        },
+        {
+          "name": "instance",
+          "required": false,
+          "schema": {
+            "type": "integer",
+            "description": "TRACE32 Remote API port of the target instance (defaults to the configured port)."
           }
         },
         {
@@ -1136,13 +1615,30 @@
     },
     {
       "additional_properties": null,
-      "arguments": [],
+      "arguments": [
+        {
+          "name": "instance",
+          "required": false,
+          "schema": {
+            "type": "integer",
+            "description": "TRACE32 Remote API port of the target instance (defaults to the configured port)."
+          }
+        }
+      ],
       "input_schema_type": "object",
       "name": "stop_practice_script"
     },
     {
       "additional_properties": null,
       "arguments": [
+        {
+          "name": "instance",
+          "required": false,
+          "schema": {
+            "type": "integer",
+            "description": "TRACE32 Remote API port of the target instance (defaults to the configured port)."
+          }
+        },
         {
           "name": "script_args",
           "required": false,
@@ -1177,6 +1673,33 @@
       ],
       "input_schema_type": "object",
       "name": "run_skill_script"
+    },
+    {
+      "additional_properties": null,
+      "arguments": [
+        {
+          "name": "action",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "enum": [
+              "list",
+              "connect",
+              "disconnect"
+            ]
+          }
+        },
+        {
+          "name": "port",
+          "required": false,
+          "schema": {
+            "type": "integer",
+            "description": "Instance port for connect/disconnect (defaults to the configured port)."
+          }
+        }
+      ],
+      "input_schema_type": "object",
+      "name": "manage_instances"
     }
   ]
 }

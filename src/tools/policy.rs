@@ -10,12 +10,12 @@
 //!
 //! The policy only affects tool availability: resources are unaffected, and
 //! the schema contract (`docs/baseline/contract.json`) stays frozen at the
-//! full 60-tool surface (filtering happens at `tools/list` and dispatch).
+//! full 61-tool surface (filtering happens at `tools/list` and dispatch).
 
 /// The three execution policy levels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExecutionPolicy {
-    /// The default: the full 60-tool surface, exactly the pre-policy
+    /// The default: the full 61-tool surface, exactly the pre-policy
     /// behavior.
     Unrestricted,
     /// Read-class tools only: no writes, no execution control, no PRACTICE
@@ -93,6 +93,7 @@ const CONTROL_TOOLS: &[&str] = &[
     "go_return",
     "reset_cpu",
     "run_until",
+    "manage_instances",
 ];
 
 /// Write-class tools (frozen by `docs/tool-spec.md` §执行策略).

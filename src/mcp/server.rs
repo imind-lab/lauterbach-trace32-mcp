@@ -182,8 +182,8 @@ fn resolve_instance(arguments: &serde_json::Value, config: &Config) -> Result<u1
 ///
 /// They must never trigger the lazy-connect path: `connect` dials explicitly
 /// (possibly to a different host), `disconnect` must report an empty slot
-/// instead of opening a session, and `manage_instances` (once registered)
-/// enumerates and controls slots without side effects.
+/// instead of opening a session, and `manage_instances` enumerates and
+/// controls slots without side effects.
 fn manages_own_connection(name: &str) -> bool {
     matches!(name, "connect" | "disconnect" | "manage_instances")
 }
@@ -239,7 +239,7 @@ impl ServerHandler for T32Server {
         _context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, McpError> {
         // The execution policy filters the advertised surface; the schema
-        // contract itself stays frozen at the full 60-tool set.
+        // contract itself stays frozen at the full 61-tool set.
         let policy = self.config.execution_policy;
         let tools: Vec<rmcp::model::Tool> = crate::schema::all()
             .into_iter()

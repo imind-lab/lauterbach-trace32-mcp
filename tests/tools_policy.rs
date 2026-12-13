@@ -24,6 +24,7 @@ const CONTROL_TOOLS: &[&str] = &[
     "go_return",
     "reset_cpu",
     "run_until",
+    "manage_instances",
 ];
 
 const WRITE_TOOLS: &[&str] = &[
@@ -89,7 +90,7 @@ fn policy_names_and_parsing() {
 #[test]
 fn every_registry_tool_is_classified_and_unrestricted_allows_all() {
     let names = all_registry_names();
-    assert_eq!(names.len(), 60);
+    assert_eq!(names.len(), 61);
 
     for name in &names {
         let class = class_of(name);
@@ -109,7 +110,7 @@ fn every_registry_tool_is_classified_and_unrestricted_allows_all() {
         );
     }
 
-    // The three non-Read tables cover exactly 26 tools, all distinct.
+    // The three non-Read tables cover exactly 27 tools, all distinct.
     let mut union: BTreeSet<&str> = BTreeSet::new();
     for name in CONTROL_TOOLS
         .iter()
@@ -118,7 +119,7 @@ fn every_registry_tool_is_classified_and_unrestricted_allows_all() {
     {
         assert!(union.insert(name), "duplicate classification entry {name}");
     }
-    assert_eq!(union.len(), 26);
+    assert_eq!(union.len(), 27);
 }
 
 #[test]
@@ -147,6 +148,17 @@ fn classification_tables_match_the_spec() {
     }
     // An unknown name defaults to Read (defensive; dispatch never sees one).
     assert_eq!(class_of("no_such_tool"), PolicyClass::Read);
+
+    // `manage_instances` manages connections and is Control-class, but it is
+    // deliberately excluded from the strict whitelist.
+    assert_eq!(class_of("manage_instances"), PolicyClass::Control);
+    assert!(!STRICT_WHITELIST.contains(&"manage_instances"));
+    assert!(!tool_allowed(ExecutionPolicy::Readonly, "manage_instances"));
+    assert!(!tool_allowed(ExecutionPolicy::Strict, "manage_instances"));
+    assert!(tool_allowed(
+        ExecutionPolicy::Unrestricted,
+        "manage_instances"
+    ));
 }
 
 #[test]

@@ -24,6 +24,7 @@ pub mod docs;
 pub mod execution;
 pub mod instance;
 pub mod lua;
+pub mod manage;
 pub mod memory;
 pub mod peripheral;
 pub mod policy;
@@ -81,7 +82,7 @@ static REGISTRY: OnceLock<Vec<ToolDef>> = OnceLock::new();
 pub fn registry() -> &'static [ToolDef] {
     REGISTRY
         .get_or_init(|| {
-            let mut tools = Vec::with_capacity(60);
+            let mut tools = Vec::with_capacity(61);
             tools.extend(connection::tools());
             tools.extend(execution::tools());
             tools.extend(memory::tools());
@@ -92,6 +93,7 @@ pub fn registry() -> &'static [ToolDef] {
             tools.extend(practice::tools());
             tools.extend(skills::tools());
             tools.extend(control::tools());
+            tools.extend(manage::tools());
             tools.extend(composite::tools());
             tools.extend(docs::tools());
             tools.extend(peripheral::tools());
