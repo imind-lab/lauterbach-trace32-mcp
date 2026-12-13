@@ -301,8 +301,14 @@ pub async fn read(
     Ok(text_result(uri, EXTRACTED_TEXT_MIME, text))
 }
 
-/// Reject names that are empty, absolute, traversing, drive-relative, or not
-/// PDFs.
+/// Reject names that are empty, contain a path separator, are drive-qualified
+/// (`:`), or are not PDFs.
+///
+/// A `..` substring is allowed: the name is one directory entry, and a real
+/// traversal (`..`, `../x`, `..\x`) contains a separator or is caught by the
+/// canonicalize + `starts_with` containment check in [`read`]. Rejecting a
+/// substring instead would advertise files such as `v1..2.pdf` that can
+/// never be read.
 fn validate_document_name(name: &str) -> Result<(), McpError> {
     let invalid =
         || McpError::resource_not_found(format!("Invalid TRACE32 document name: '{name}'"), None);
@@ -310,7 +316,6 @@ fn validate_document_name(name: &str) -> Result<(), McpError> {
         || name.contains('/')
         || name.contains('\\')
         || name.contains(':')
-        || name.contains("..")
         || !name.to_ascii_lowercase().ends_with(".pdf")
     {
         return Err(invalid());

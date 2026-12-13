@@ -236,14 +236,14 @@ CLI `--execution-policy` / 环境变量 `T32_EXECUTION_POLICY`，**默认
 |---|---|---|
 | `Control` | 改变目标执行或管理实例注册表 | `go` `break_` `step` `step_asm` `step_hll` `step_over` `go_up` `go_return` `reset_cpu` `run_until` `manage_instances` |
 | `Write` | 写目标/调试器状态 | `write_memory` `write_memory_typed` `write_register` `write_variable` `set_breakpoint` `delete_breakpoint` `set_breakpoint_at_symbol` `set_practice_macro` `load_per_file` |
-| `Practice` | 执行任意 PRACTICE/代码 | `run_command` `run_practice_script` `stop_practice_script` `evaluate_function` `evaluate_expression` `run_lua_script` `run_skill_script` |
+| `Practice` | 执行任意 PRACTICE/代码 | `run_command` `run_practice_script` `stop_practice_script` `evaluate_function` `evaluate_expression` `run_lua_script` `run_skill_script` `get_window_content` |
 | `Read` | 其余全部 | `connect` `disconnect` `ping` `get_state` `get_message` 及全部只读工具 |
 
 **strict 白名单**（冻结；除 `run_skill_script`（Practice，自带 strict
 头部门控）外均为 Read 类）：
 
 `connect` `disconnect` `ping` `get_state` `get_message` `get_system_info`
-`get_trace_state` `read_trace` `get_window_content` `get_practice_state`
+`get_trace_state` `read_trace` `get_practice_state`
 `list_trace32_docs` `search_trace32_docs` `address_translate`
 `list_per_files` `per_read_register` `run_skill_script`
 
@@ -313,9 +313,9 @@ Execution policy
   only the passive whitelist, and calling any other tool fails with a
   PolicyError result. The available tools are connect, disconnect, ping,
   get_state, get_message, get_system_info, get_trace_state, read_trace,
-  get_window_content, get_practice_state, list_trace32_docs,
-  search_trace32_docs, address_translate, list_per_files, per_read_register,
-  and run_skill_script.
+  get_practice_state, list_trace32_docs, search_trace32_docs,
+  address_translate, list_per_files, per_read_register, and
+  run_skill_script.
 - `get_system_info` rejects `include_registers` under this policy: there is no
   register snapshot tool.
 - `run_skill_script` only runs skill scripts whose header declares
@@ -1425,7 +1425,9 @@ AArch64 SPR 回退：
 - 读数达到上限仍未见到哨兵行 → 无法归因，按成功返回（文档化限制）；
 - 消息区同一行会被 T32 重复返回多次（每个打开的 AREA 窗口一份），去重依赖文本比较而非读数。
 
-**LF 行尾兼容**：T32（R.2023.02 真机验证）对 **LF-only** 脚本文件解析错乱（例如 `GLOBAL &g1=4711` 报 "illegal macro name"，宏赋值失效、脚本文本错位执行——实测一块来自 Linux 环境的 LF 板级脚本因此从未加载 ELF）。工具在 `DO` 前读取脚本文件字节：检测到裸 `\n`（前一字节非 `\r`）时，把全部行尾归一为 CRLF 写入临时副本 `%TEMP%\t32-mcp-script-<n>.cmm` 并 `DO` 该副本；否则直接 `DO` 原路径。文件不可读或副本写入失败 → 回退 `DO` 原路径（由 T32 报告其自身错误，保持既有行为）。成功文本仍报**原始** `script_path`。等待与 fire-and-forget 两种模式同样处理。
+**LF 行尾兼容**：T32（R.2023.02 真机验证）对 **LF-only** 脚本文件解析错乱（例如 `GLOBAL &g1=4711` 报 "illegal macro name"，宏赋值失效、脚本文本错位执行——实测一块来自 Linux 环境的 LF 板级脚本因此从未加载 ELF）。工具在 `DO` 前读取脚本文件字节：检测到裸 `\n`（前一字节非 `\r`）时，把全部行尾归一为 CRLF 写入唯一的临时副本（`%TEMP%/t32-mcp-script-<pid>-<n>-<nonce>-<attempt>.cmm`，以 `create_new`/O_EXCL 创建——绝不跟随或覆盖已存在的文件/符号链接）并 `DO` 该副本；否则直接 `DO` 原路径。等待模式在 `DO` 完成后删除副本；fire-and-forget 模式保留副本（T32 可能仍在读取）。文件不可打开（缺失/权限）或副本写入失败 → 回退 `DO` 原路径（由 T32 报告其自身错误，保持既有行为）。真实存在的**非常规文件**（FIFO、目录、设备）与超过 `MAX_SCRIPT_BYTES = 16 MiB` 的文件在读取前即拒绝（`ValueError`，不会阻塞 worker）。成功文本仍报**原始** `script_path`。等待与 fire-and-forget 两种模式同样处理。
+
+文件读取在 `spawn_blocking` 中、且在持有实例连接锁之前完成；头部校验与 CRLF 副本同样不占用连接锁。
 
 **脚本头部声明式校验（`script_args` 提供时）**：借鉴官方 t32mcp 的 PRACTICE 脚本头部契约（见 `docs/official-t32mcp-review.md` P0-2）。工具首先读取 `script_path` 引用的本地文件（**server 与脚本同机部署时**；读取失败 → 校验与传参整体跳过，行为与未提供 `script_args` 一致）：
 
@@ -1449,7 +1451,7 @@ AArch64 SPR 回退：
    | `string` | `^[^"&\x00-\x1f]+$` |
    | `number` | `^[0-9]+\.?$`（PRACTICE 十进制数带尾点） |
 
-   - `pattern` → 全匹配（正则锚定 `^`/`$`）；`enum` → 值必须在列表中；
+   - `pattern` → 全匹配（正则锚定 `\A(?:…)\z`）；**解析期即校验裸形式与锚定形式**，二者任一编译失败 → `ValueError`（例如 `(?x)…# 注释` 的裸形式合法，但闭括号会被注释吞掉，必须在此拒绝而不是调用期 panic）；`enum` → 值必须在列表中；
    - **键与值均不得含空白字符**（传参行按空格分词的硬边界；含空白 → 拒绝，建议改用 `set_practice_macro`）。
 5. 校验通过 → 传参：`DO` 命令追加一行 `key=value key=value ...`（键值按声明顺序）；脚本侧以 `ENTRY %LINE` 接收整行（与官方一致）。传参行语义（`DO` 参数行 + `ENTRY %LINE`）列入真机复核待办。
 
@@ -1461,11 +1463,13 @@ AArch64 SPR 回退：
 
 - 未连接 → `RuntimeError`
 - `script_path` 缺失/类型不符 → `ValueError`
+- `script_path` 指向真实存在但非普通文件 → `ValueError`：`Invalid arguments: script path is not a regular file: <path>`
+- `script_path` 超过 16 MiB → `ValueError`：`Invalid arguments: script file is too large: <path> (limit 16777216 bytes)`
 - 命令文本过大（编码后超过 Remote API 单帧上限 `0x40f8`，约 16 KB）→ `ValueError`，连接保持可用
 - T32 侧：`DO` 命令本身的 RCL 错误（状态码 90..=93 等）按操作族映射（通常 `PracticeError` 或 `CommandError`，超时为 `TimeoutError`；见 §待确认项）；**脚本中止（RCL 成功但消息区出现错误类型行）→ `PracticeError`（`script aborted: …`）**
 - 传输失败 → `ApiConnectionError`
 
-**副作用**：在 T32 侧执行脚本，可能产生任意目标/文件/环境副作用；LF-only 脚本会在 `%TEMP%` 产生一个 CRLF 副本文件。
+**副作用**：在 T32 侧执行脚本，可能产生任意目标/文件/环境副作用；等待模式下 LF-only 脚本的 CRLF 副本在 `DO` 完成后删除，fire-and-forget 模式保留副本（唯一命名，不覆盖既有文件）。
 
 **依赖**：活动连接；脚本路径对 T32 宿主机可见。
 
@@ -1498,11 +1502,13 @@ skill 脚本（见下方"strict 门控"）。
 
 **执行**：校验 skill/脚本名 → 在配置根中发现 skill（同名取首个有效定义）
 → 按名字解析脚本并做规范化包含性检查（见 `src/skills.rs`）→
-`script_path_for_t32`（LF 副本）→ `DO "<脚本路径>"`。脚本路径始终作为
+读取脚本并准备 LF 副本 → `DO "<脚本路径>"`。脚本路径始终作为
 **一个带双引号的参数**发送（根目录含空格也安全）；路径含 `"`/ASCII 控制
 字符/非 UTF-8 时拒绝（`ValueError`）而不发送请求。Windows 扩展长度前缀
 （`\\?\`、`\\?\UNC\`）在拼出 `DO` 参数前归一化为普通路径形式
-（`C:\…`、`\\server\share\…`）。
+（`C:\…`、`\\server\share\…`）。发现、规范化与脚本读取在
+`spawn_blocking` 中、且在取得实例连接锁之前完成（慢速/NFS 根目录不会
+阻塞运行时或同实例的其他工具）。
 
 **strict 门控**：服务器以 `strict` 执行策略运行时，本工具在白名单内，
 但执行前会读取解析后的脚本文件并解析头部：
@@ -1512,6 +1518,9 @@ skill 脚本（见下方"strict 门控"）。
 - 头部非法（JSON 解析/接口版本/未知键等）→ `ValueError`（沿用脚本头部
   parse 消息），同样不发送任何请求；
 - `"strict": true` → 继续执行。
+
+门控在分派层、非默认实例的**惰性连接之前**预检：被拒绝的调用不会建立
+会话（连接握手与 `T32_Attach` 也不会发送）。
 
 非 `strict` 策略（`unrestricted`）不做该门控；`readonly` 策略在分派层
 即拒绝本工具（Practice 类）。
@@ -1526,11 +1535,12 @@ skill 脚本（见下方"strict 门控"）。
 - 未知 skill → `ValueError`：`unknown skill '<name>' (configured skills: <a, b>)`（无发现时为 `(configured skills: none)`）
 - 未知脚本 → `ValueError`：`skill '<skill>' has no script '<script>' (available: <a, b>)`
 - 路径不可表示 → `ValueError`：`skill script path contains an unsupported character`
+- 解析后的脚本是真实存在但非普通文件 → `ValueError`：`Invalid arguments: script path is not a regular file: <path>`
+- 解析后的脚本超过 16 MiB → `ValueError`：`Invalid arguments: script file is too large: <path> (limit 16777216 bytes)`
 - strict 拒绝 → `PolicyError`：`script '<skill>/<script>' is disabled by the 'strict' execution policy: declare "strict": true in its header`
 - 执行期：与 `run_practice_script` 相同（`PracticeError`（含 `script aborted: …`）/`TimeoutError`/`ApiConnectionError` 等）
 
-**副作用**：在 T32 侧执行脚本，可能产生任意目标/文件/环境副作用；LF-only
-脚本会在 `%TEMP%` 产生一个 CRLF 副本文件。
+**副作用**：在 T32 侧执行脚本，可能产生任意目标/文件/环境副作用；等待模式下 LF-only 脚本的 CRLF 副本在 `DO` 完成后删除，fire-and-forget 模式保留副本（唯一命名，不覆盖既有文件）。
 
 **依赖**：活动连接；`--skills`/`T32_SKILLS` 配置了至少一个 skills 根；
 脚本路径对 T32 宿主机可见。
@@ -1925,7 +1935,7 @@ JSON 数组；每项：
 
 | 参数 | 类型 | 必填 | 默认 | 允许值 / 说明 |
 |---|---|---|---|---|
-| `name` | string | 是 | — | 源码变量名，可含模块路径 |
+| `name` | string | 是 | — | 源码变量名，可含模块路径；仅允许 ASCII 字母、数字与 `_` `.` `:` `\` `[` `]`（括号、引号、运算符、空白 → `ValueError`，防止经由 `Var.VALUE(<name>)` 执行目标函数） |
 
 **成功结果**
 
@@ -1939,6 +1949,7 @@ JSON 数组；每项：
 
 - 未连接 → `RuntimeError`
 - `name` 缺失/类型不符 → `ValueError`
+- `name` 含不允许字符 → `ValueError`：`Invalid arguments: invalid variable name: "<name>" (allowed: ASCII letters, digits, and '_ . : \ [ ]' characters)`
 - 变量读取失败（族 Variable）→ `VariableError`；其他状态按映射
 
 **副作用**：无。
@@ -1955,7 +1966,7 @@ JSON 数组；每项：
 
 | 参数 | 类型 | 必填 | 默认 | 允许值 / 说明 |
 |---|---|---|---|---|
-| `name` | string | 是 | — | 源码变量名 |
+| `name` | string | 是 | — | 源码变量名；字符集合与 `read_variable` 相同 |
 | `value` | 无 JSON type 约束 | 是 | — | 整数或浮点；字符串会尝试解析为整数/浮点，失败则按原字符串传递 |
 
 **成功结果**
@@ -1970,6 +1981,7 @@ JSON 数组；每项：
 
 - 未连接 → `RuntimeError`
 - `name` 缺失、`value` 缺失 → `ValueError`
+- `name` 含不允许字符 → `ValueError`（消息同 `read_variable`）
 - 变量写失败（族 Variable）→ `VariableError`；其他状态按映射
 
 **副作用**：修改目标程序变量值。
@@ -2273,7 +2285,8 @@ PowerView 核焦点、目标状态与状态行，以及可选的寄存器快照�
 - 未连接 → `RuntimeError`。
 - `strict` + `include_registers=true` → `PolicyError`，message
   `tool 'get_system_info.include_registers' is disabled by the 'strict' execution policy`，
-  且不发送任何 RCL 请求。
+  且不发送任何 RCL 请求。非默认实例在分派层、惰性连接之前预检该门控（被拒绝
+  的调用不建立会话）；默认实例不惰性连接，仍先回 `RuntimeError`。
 
 **副作用**：无（`include_registers=true` 时读取全部寄存器）。
 
@@ -2333,7 +2346,7 @@ PowerView 核焦点、目标状态与状态行，以及可选的寄存器快照�
 
 - `address`：入参原样。
 - `length`：实际读取字节数。
-- `dump`：每行 16 字节，格式见 §稳定文本；起始显示地址 = `parse_int(address)`（访问类形式解析失败时为 0）。
+- `dump`：每行 16 字节，格式见 §稳定文本；起始显示地址 = 地址语法解析后的数值（如 `D:0x1000` 显示 `00001000`），使访问类形式标注真实地址而不是回落到 0。
 
 **错误**
 
@@ -2402,7 +2415,7 @@ PowerView 核焦点、目标状态与状态行，以及可选的寄存器快照�
 
 - 仅未连接 → `RuntimeError`。PC 读取失败或 `Frame.Up` 失败时提前结束，仍成功。
 
-**副作用**：发送 `Frame.Up` 逐帧上移，最后发送相同次数的 `Frame.Down` 恢复；若 `Frame.Down` 失败则停止恢复。
+**副作用**：发送 `Frame.Up` 逐帧上移，最后为每个成功的 `Frame.Up` 各发送一次 `Frame.Down` 恢复；单次 `Frame.Down` 失败不会停止其余恢复尝试（避免把剩余帧留在上移状态，影响同一连接上的后续工具）。
 
 **依赖**：活动连接；目标 halted；帧指针/调试符号影响可回溯帧数。
 
@@ -2577,7 +2590,7 @@ PowerView 核焦点、目标状态与状态行，以及可选的寄存器快照�
 
 | 参数 | 类型 | 必填 | 默认 | 允许值 / 说明 |
 |---|---|---|---|---|
-| `filter` | string | 否 | —（handler 使用 `"*"`） | 通配符过滤串，原样传入 `sYmbol.COUNT` |
+| `filter` | string | 否 | —（handler 使用 `"*"`） | 通配符过滤串，经 `sYmbol.COUNT('<filter>')` 传入；仅允许 ASCII 字母、数字与 `_` `.` `:` `*` `?` `-` `<` `>` `$` `\` `/`（引号、括号、运算符、空白 → `ValueError`，防止经由引号参数执行 PRACTICE） |
 | `limit` | integer | 否 | `100` | 接受但**被忽略** |
 
 **成功结果**
@@ -2592,7 +2605,10 @@ PowerView 核焦点、目标状态与状态行，以及可选的寄存器快照�
 
 **错误**
 
-- 仅未连接 → `RuntimeError`；COUNT 失败降级为 `count=0`。
+- 仅未连接 → `RuntimeError`；`filter` 含不允许字符 → `ValueError`
+  （`invalid symbol filter: "<filter>" (allowed: ASCII letters, digits, and
+  '_ . : * ? - < > $ \ /' characters)`，在发送任何 RCL 请求前返回）；
+  COUNT 失败降级为 `count=0`。
 
 **副作用**：无。
 
@@ -2608,7 +2624,7 @@ PowerView 核焦点、目标状态与状态行，以及可选的寄存器快照�
 
 | 参数 | 类型 | 必填 | 默认 | 允许值 / 说明 |
 |---|---|---|---|---|
-| `filter` | string | 否 | —（handler 使用 `"*"`） | 通配符过滤串 |
+| `filter` | string | 否 | —（handler 使用 `"*"`） | 通配符过滤串；字符集与 `list_functions` 相同 |
 | `limit` | integer | 否 | `100` | 接受但**被忽略** |
 
 **成功结果**
@@ -2621,7 +2637,8 @@ PowerView 核焦点、目标状态与状态行，以及可选的寄存器快照�
 
 **错误**
 
-- 仅未连接 → `RuntimeError`；COUNT 失败降级为 `count=0`。
+- 仅未连接 → `RuntimeError`；`filter` 非法 → `ValueError`（同
+  `list_functions` 的固定文案）；COUNT 失败降级为 `count=0`。
 
 **副作用**：无。
 
@@ -2976,7 +2993,9 @@ PowerView 核焦点、目标状态与状态行，以及可选的寄存器快照�
 - T32 拒绝（族 State）→ `ApiError`；其他状态按映射
 - 传输失败 → `ApiConnectionError` / `TimeoutError`
 
-**副作用**：打开/前置窗口（影响 GUI 焦点）；否则只读。
+**副作用**：打开/前置窗口（影响 GUI 焦点）；`command` 是任意 PRACTICE 命令，
+因此本工具归 `Practice` 类：`readonly`/`strict` 策略下不可用（两者都承诺不执行
+PRACTICE 代码），仅 `unrestricted` 可用。
 
 **依赖**：活动连接。
 

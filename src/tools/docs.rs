@@ -75,6 +75,35 @@ fn doc_category(name: &str) -> String {
     }
 }
 
+/// Remove `.` and resolve `..` components lexically, without touching the
+/// filesystem.
+///
+/// A configured `T32SYS` may contain a `..` component (e.g.
+/// `/opt/t32/../t32`), and paths built from the raw join are rejected by the
+/// PDF cache's traversal guard, silently emptying every search while the
+/// listing still shows files. Canonicalizing instead would resolve symlinks
+/// and change every reported `pdf_path` (`/var` → `/private/var` on macOS),
+/// so only the lexical form is normalized.
+fn normalize_path(path: &std::path::Path) -> PathBuf {
+    use std::path::Component;
+
+    let mut normalized = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                // A `..` that cannot pop (leading `..`, or above the root)
+                // stays as written; the cache's guard rejects it as before.
+                if !normalized.pop() {
+                    normalized.push(component.as_os_str());
+                }
+            }
+            other => normalized.push(other.as_os_str()),
+        }
+    }
+    normalized
+}
+
 /// Scan `<t32_dir>/pdf` for regular files whose extension is `pdf`, compared
 /// case-insensitively (matching how the MCP resource listing in
 /// `src/mcp/resources.rs` discovers the same files).
@@ -84,7 +113,7 @@ fn doc_category(name: &str) -> String {
 /// paths it reads so the caller can move it into
 /// [`tokio::task::spawn_blocking`].
 fn scan_docs_in(t32_dir: &std::path::Path, cache: &PdfCache) -> Vec<DocEntry> {
-    let pdf_dir = t32_dir.join("pdf");
+    let pdf_dir = normalize_path(&t32_dir.join("pdf"));
     let mut docs = Vec::new();
 
     let Ok(entries) = fs::read_dir(&pdf_dir) else {

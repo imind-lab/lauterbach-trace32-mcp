@@ -111,6 +111,11 @@ const WRITE_TOOLS: &[&str] = &[
 ];
 
 /// Practice-class tools (frozen by `docs/tool-spec.md` §执行策略).
+///
+/// `get_window_content` lives here because its `command` argument is an
+/// arbitrary PRACTICE command (the official `T32_GetWindowContent` executes
+/// it to open the window), so it cannot be offered under a policy that
+/// promises no PRACTICE execution.
 const PRACTICE_TOOLS: &[&str] = &[
     "run_command",
     "run_practice_script",
@@ -119,6 +124,7 @@ const PRACTICE_TOOLS: &[&str] = &[
     "evaluate_expression",
     "run_lua_script",
     "run_skill_script",
+    "get_window_content",
 ];
 
 /// The frozen strict whitelist. Order is significant: it is part of the
@@ -132,7 +138,6 @@ pub const STRICT_WHITELIST: &[&str] = &[
     "get_system_info",
     "get_trace_state",
     "read_trace",
-    "get_window_content",
     "get_practice_state",
     "list_trace32_docs",
     "search_trace32_docs",

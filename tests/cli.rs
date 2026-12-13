@@ -106,6 +106,24 @@ fn invalid_values_are_errors() {
 }
 
 #[test]
+fn port_zero_is_rejected_from_cli_and_environment() {
+    // Port 0 is a sentinel, never a Remote API endpoint: startup must fail
+    // instead of autoconnecting to port 0 forever, matching every other port
+    // selector (`--instance`, `connect` `port`, per-call `instance`).
+    assert!(Config::from_iter(["lauterbach-trace32-mcp", "--port", "0"]).is_err());
+    assert!(Config::from_iter(["lauterbach-trace32-mcp", "-p", "0"]).is_err());
+
+    let cli =
+        lauterbach_trace32_mcp::config::Cli::try_parse_from(["lauterbach-trace32-mcp"]).unwrap();
+    assert!(
+        Config::resolve(cli, |name| {
+            (name == "T32_PORT").then(|| "0".to_string())
+        })
+        .is_err()
+    );
+}
+
+#[test]
 fn environment_is_used_only_when_cli_is_absent() {
     let cli = lauterbach_trace32_mcp::config::Cli::try_parse_from([
         "lauterbach-trace32-mcp",

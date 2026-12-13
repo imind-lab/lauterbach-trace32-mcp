@@ -209,6 +209,30 @@ pub fn instruction_blocks(base: u64, data: &[u8]) -> Vec<Value> {
         .collect()
 }
 
+/// Whether `filter` is safe to splice into `sYmbol.COUNT('<filter>')`.
+///
+/// TRACE32 evaluates the quoted argument as an expression, so quotes and
+/// expression operators would let a Read-class tool run arbitrary PRACTICE
+/// under the readonly policy. The allowed set covers symbol wildcards and
+/// scope paths (`main*`, `g_*`, `module\*`, `a?b`).
+pub fn valid_symbol_filter(filter: &str) -> bool {
+    filter.chars().all(|character| {
+        character.is_ascii_alphanumeric()
+            || matches!(
+                character,
+                '_' | '.' | ':' | '*' | '?' | '-' | '<' | '>' | '$' | '\\' | '/'
+            )
+    })
+}
+
+/// The frozen `ValueError` message for a rejected symbol filter.
+pub fn invalid_symbol_filter(filter: &str) -> Error {
+    Error::InvalidArgument(format!(
+        "invalid symbol filter: {filter:?} (allowed: ASCII letters, digits, and \
+         '_ . : * ? - < > $ \\ /' characters)"
+    ))
+}
+
 /// Build the `sYmbol.COUNT` PRACTICE expression.
 pub fn symbol_count_expression(filter: &str) -> String {
     format!("sYmbol.COUNT('{filter}')")
@@ -406,8 +430,10 @@ pub(crate) async fn system_status_value(
 ///
 /// A frame is `Register(PC)` plus its symbol/source position. The walk stops
 /// when the PC read fails, when `Frame.Up` fails, or when `depth` frames have
-/// been collected, and it sends one `Frame.Down` per successful `Frame.Up`
-/// (stopping at the first `Frame.Down` failure).
+/// been collected. Every successful `Frame.Up` is followed by one
+/// `Frame.Down` attempt; a single failed `Frame.Down` does not stop the
+/// remaining restores, so one failure cannot leave later frames raised for
+/// subsequent tools on this connection.
 pub(crate) async fn backtrace_value(client: &mut RclClient, depth: usize) -> Result<Value> {
     let mut frames = Vec::new();
     let mut raised = 0usize;
@@ -729,15 +755,36 @@ pub fn disassemble(context: ToolContext, arguments: Value) -> ToolFuture {
     })
 }
 
+/// Send `Break`, retrying a bounded number of times.
+///
+/// A single halt request can be transiently rejected on a degraded debug
+/// link (live-observed after a session left the target running); every
+/// `run_until` halt path uses the same bounded retry. Returns the last error
+/// when every attempt failed.
+async fn break_with_retries(client: &mut RclClient) -> Result<()> {
+    let mut last_error = None;
+    for attempt in 0..BREAK_ATTEMPTS {
+        if attempt > 0 {
+            tokio::time::sleep(BREAK_RETRY_DELAY).await;
+        }
+        match client.execute("Break").await {
+            Ok(_) => return Ok(()),
+            Err(error) => last_error = Some(error),
+        }
+    }
+    Err(last_error.expect("BREAK_ATTEMPTS is non-zero"))
+}
+
 /// Run until the target reaches a symbol/address or the timeout expires.
 ///
 /// The temporary breakpoint is managed by TRACE32 through `Go.direct`. A
-/// target-running rejection is handled by sending `Break` and retrying
-/// `Go.direct`; any other rejection falls back to `Go`, and a second failure
-/// propagates. Polling observes the raw halted state `2`; a timeout is not an
-/// error and always attempts a follow-up `Break`, retried up to
-/// [`BREAK_ATTEMPTS`] times with [`BREAK_RETRY_DELAY`] between attempts so a
-/// transiently rejected halt does not leave the target running.
+/// target-running rejection is handled by a bounded `Break` retry (up to
+/// [`BREAK_ATTEMPTS`] times with [`BREAK_RETRY_DELAY`] between attempts) and
+/// then retrying `Go.direct`; any other rejection falls back to `Go`, and a
+/// second failure propagates. Polling observes the raw halted state `2`; a
+/// timeout is not an error and always attempts a follow-up `Break` with the
+/// same bounded retry, so a transiently rejected halt does not leave the
+/// target running.
 pub fn run_until(context: ToolContext, arguments: Value) -> ToolFuture {
     Box::pin(async move {
         let mut slot = context.client.lock().await;
@@ -752,7 +799,10 @@ pub fn run_until(context: ToolContext, arguments: Value) -> ToolFuture {
             Ok(_) => {}
             Err(error) => {
                 if target_running_message(&error.to_string()) {
-                    client.execute("Break").await?;
+                    // The same bounded retry as the timeout path: the first
+                    // `Break` after a rejected `Go.direct` can be rejected
+                    // transiently too.
+                    break_with_retries(client).await?;
                     client.execute(&go_direct).await?;
                 } else {
                     client.execute("Go").await?;
@@ -776,16 +826,7 @@ pub fn run_until(context: ToolContext, arguments: Value) -> ToolFuture {
         // Bounded retry: a transiently rejected Break must not leave the
         // target running (live-observed failure mode: one rejection and the
         // tool gave up).
-        let mut halted = false;
-        for attempt in 0..BREAK_ATTEMPTS {
-            if attempt > 0 {
-                tokio::time::sleep(BREAK_RETRY_DELAY).await;
-            }
-            if client.execute("Break").await.is_ok() {
-                halted = true;
-                break;
-            }
-        }
+        let halted = break_with_retries(client).await.is_ok();
         if halted {
             let location = read_location(client).await;
             location.insert_into(&mut output);
@@ -853,6 +894,9 @@ pub fn list_functions(context: ToolContext, arguments: Value) -> ToolFuture {
         let filter = args
             .s("filter")
             .unwrap_or_else(|| DEFAULT_SYMBOL_FILTER.to_owned());
+        if !valid_symbol_filter(&filter) {
+            return Err(invalid_symbol_filter(&filter));
+        }
         let count = count_symbols(client, &filter).await;
         Ok(ToolOutput::Json(symbol_count_result(
             &filter,
@@ -872,6 +916,9 @@ pub fn list_global_variables(context: ToolContext, arguments: Value) -> ToolFutu
         let filter = args
             .s("filter")
             .unwrap_or_else(|| DEFAULT_SYMBOL_FILTER.to_owned());
+        if !valid_symbol_filter(&filter) {
+            return Err(invalid_symbol_filter(&filter));
+        }
         let count = count_symbols(client, &filter).await;
         Ok(ToolOutput::Json(symbol_count_result(
             &filter,

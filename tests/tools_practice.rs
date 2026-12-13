@@ -20,9 +20,10 @@ use lauterbach_trace32_mcp::error::{ApiFamily, Error};
 use lauterbach_trace32_mcp::rcl::RclClient;
 use lauterbach_trace32_mcp::tools::instance::ClientSlot;
 use lauterbach_trace32_mcp::tools::practice::{
-    MAX_TOOL_TIMEOUT, ScriptMessageScan, alias_note, escape_quotes, has_bare_lf, is_error_typed,
-    is_unsubstituted_macro_line, is_valid_macro_name, macro_line_value, macro_reader_script,
-    practice_script_timeout, register_name, scan_script_message, spr_fallback_note, to_crlf,
+    MAX_SCRIPT_BYTES, MAX_TOOL_TIMEOUT, ScriptMessageScan, alias_note, escape_quotes, has_bare_lf,
+    is_error_typed, is_unsubstituted_macro_line, is_valid_macro_name, macro_line_value,
+    macro_reader_script, practice_script_timeout, register_name, scan_script_message,
+    spr_fallback_note, to_crlf,
 };
 use lauterbach_trace32_mcp::tools::{self, ToolContext, ToolOutput};
 use lauterbach_trace32_mcp::wire::{Frame, FrameBody};
@@ -1199,6 +1200,8 @@ async fn run_practice_script_converts_lf_scripts_to_a_crlf_copy() {
     let original = std::env::temp_dir().join("t32-mcp-lf-test.cmm");
     std::fs::write(&original, "PRINT \"lf ok\"\nENDDO\n").expect("write LF script");
 
+    let do_path = Arc::new(std::sync::Mutex::new(None));
+    let server_do_path = Arc::clone(&do_path);
     let (listener, port) = bind_tcp().await;
     let server = tokio::spawn(async move {
         let (mut stream, _) = listener.accept().await.unwrap();
@@ -1225,6 +1228,11 @@ async fn run_practice_script_converts_lf_scripts_to_a_crlf_copy() {
         assert!(
             text.starts_with("DO ") && text.contains("t32-mcp-script-"),
             "expected the DO to target the CRLF copy, got {text:?}"
+        );
+        *server_do_path.lock().unwrap() = Some(
+            text.strip_prefix("DO ")
+                .expect("the frame text starts with DO")
+                .to_owned(),
         );
         stream.write_all(&response_frame(2, 0, &[])).await.unwrap();
 
@@ -1256,10 +1264,242 @@ async fn run_practice_script_converts_lf_scripts_to_a_crlf_copy() {
     };
     assert_eq!(text, format!("Script completed: {}", original.display()));
 
+    // The waiting mode removes the copy once the DO completed; the caller's
+    // original file is never touched.
+    let copied = do_path
+        .lock()
+        .unwrap()
+        .clone()
+        .expect("the DO must name the CRLF copy");
+    let copied_path = std::path::PathBuf::from(&copied);
+    assert_ne!(copied_path, original, "the copy must not be the original");
+    assert!(
+        !copied_path.exists(),
+        "waiting mode removes the CRLF copy after the DO: {copied}"
+    );
+    assert!(original.exists(), "the original script must be kept");
+
     let mut client = disconnect(&context).await;
     client.disconnect().await.unwrap();
     server.await.unwrap();
     let _ = std::fs::remove_file(&original);
+}
+
+#[tokio::test]
+async fn run_practice_script_fire_and_forget_keeps_the_crlf_copy() {
+    // A zero timeout does not wait for the DO, so T32 may still be reading
+    // the copy when the tool returns; the uniquely named copy is retained
+    // instead of racing the debugger.
+    let original =
+        std::env::temp_dir().join(format!("t32-mcp-lf-ff-test-{}.cmm", std::process::id()));
+    std::fs::write(&original, "PRINT \"lf ff\"\nENDDO\n").expect("write LF script");
+
+    let do_path = Arc::new(std::sync::Mutex::new(None));
+    let server_do_path = Arc::clone(&do_path);
+    let (listener, port) = bind_tcp().await;
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        tcp_handshake(&mut stream).await;
+
+        let (_, body) = read_tcp_frame(&mut stream).await;
+        let text = request_text(&body);
+        assert!(
+            text.starts_with("DO ") && text.contains("t32-mcp-script-"),
+            "expected the DO to target the CRLF copy, got {text:?}"
+        );
+        *server_do_path.lock().unwrap() = Some(
+            text.strip_prefix("DO ")
+                .expect("the frame text starts with DO")
+                .to_owned(),
+        );
+        stream.shutdown().await.ok();
+    });
+
+    let context = ToolContext {
+        client: ClientSlot::with_client(port, Some(connect_client(port).await)),
+        config: Arc::new(test_config()),
+        pdf_program: None,
+    };
+    let output = call(
+        "run_practice_script",
+        &context,
+        json!({"script_path": original.display().to_string(), "timeout": 0}),
+    )
+    .await
+    .expect("run_practice_script must succeed");
+    assert_eq!(
+        text_output(output),
+        format!("Script completed: {}", original.display())
+    );
+
+    // Fire-and-forget returns without waiting for the DO response; wait for
+    // the mock to observe the frame before reading the recorded path.
+    tokio::time::timeout(Duration::from_secs(5), server)
+        .await
+        .expect("the mock must observe the DO")
+        .expect("server task must finish");
+
+    let copied = do_path
+        .lock()
+        .unwrap()
+        .clone()
+        .expect("the DO must name the CRLF copy");
+    let copied_path = std::path::PathBuf::from(&copied);
+    assert!(
+        copied_path.exists(),
+        "fire-and-forget keeps the uniquely named CRLF copy: {copied}"
+    );
+    let _ = std::fs::remove_file(&copied_path);
+
+    let mut client = disconnect(&context).await;
+    client.disconnect().await.unwrap();
+    let _ = std::fs::remove_file(&original);
+}
+
+#[tokio::test]
+async fn run_practice_script_rejects_a_directory_path_before_any_request() {
+    let dir = std::env::temp_dir().join(format!("t32-mcp-directory-script-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create directory");
+
+    let (listener, port) = bind_tcp().await;
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        tcp_handshake(&mut stream).await;
+        // Nothing is expected: the path is rejected before the DO.
+        stream.shutdown().await.ok();
+    });
+
+    let context = ToolContext {
+        client: ClientSlot::with_client(port, Some(connect_client(port).await)),
+        config: Arc::new(test_config()),
+        pdf_program: None,
+    };
+    match call(
+        "run_practice_script",
+        &context,
+        json!({"script_path": dir.display().to_string()}),
+    )
+    .await
+    {
+        Err(Error::InvalidArgument(message)) => {
+            assert_eq!(
+                message,
+                format!("script path is not a regular file: {}", dir.display())
+            );
+        }
+        Err(other) => panic!("expected InvalidArgument, got {other:?}"),
+        Ok(_) => panic!("a directory must not be accepted as a script"),
+    }
+
+    let mut client = disconnect(&context).await;
+    client.disconnect().await.unwrap();
+    server.await.unwrap();
+    let _ = std::fs::remove_dir(&dir);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn run_practice_script_rejects_a_fifo_without_opening_it() {
+    // Opening a FIFO with no writer blocks until one appears; the tool must
+    // stat the path first and reject it instead of stalling a blocking
+    // worker. The wrapper timeout turns a regression into a failure instead
+    // of a hung test run.
+    let fifo = std::env::temp_dir().join(format!("t32-mcp-fifo-script-{}", std::process::id()));
+    let _ = std::fs::remove_file(&fifo);
+    let created = std::process::Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .map(|status| status.success())
+        .unwrap_or(false);
+    if !created {
+        return;
+    }
+
+    let (listener, port) = bind_tcp().await;
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        tcp_handshake(&mut stream).await;
+        stream.shutdown().await.ok();
+    });
+
+    let context = ToolContext {
+        client: ClientSlot::with_client(port, Some(connect_client(port).await)),
+        config: Arc::new(test_config()),
+        pdf_program: None,
+    };
+    let result = tokio::time::timeout(
+        Duration::from_secs(5),
+        call(
+            "run_practice_script",
+            &context,
+            json!({"script_path": fifo.display().to_string()}),
+        ),
+    )
+    .await
+    .expect("a FIFO must be rejected without blocking on the open");
+    match result {
+        Err(Error::InvalidArgument(message)) => {
+            assert_eq!(
+                message,
+                format!("script path is not a regular file: {}", fifo.display())
+            );
+        }
+        Err(other) => panic!("expected InvalidArgument, got {other:?}"),
+        Ok(_) => panic!("a FIFO must not be accepted as a script"),
+    }
+
+    let mut client = disconnect(&context).await;
+    client.disconnect().await.unwrap();
+    server.await.unwrap();
+    let _ = std::fs::remove_file(&fifo);
+}
+
+#[tokio::test]
+async fn run_practice_script_rejects_an_oversized_script_before_reading_it() {
+    let script = std::env::temp_dir().join(format!(
+        "t32-mcp-oversize-script-{}.cmm",
+        std::process::id()
+    ));
+    let file = std::fs::File::create(&script).expect("create script");
+    file.set_len(MAX_SCRIPT_BYTES + 1).expect("grow script");
+    drop(file);
+
+    let (listener, port) = bind_tcp().await;
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        tcp_handshake(&mut stream).await;
+        stream.shutdown().await.ok();
+    });
+
+    let context = ToolContext {
+        client: ClientSlot::with_client(port, Some(connect_client(port).await)),
+        config: Arc::new(test_config()),
+        pdf_program: None,
+    };
+    match call(
+        "run_practice_script",
+        &context,
+        json!({"script_path": script.display().to_string()}),
+    )
+    .await
+    {
+        Err(Error::InvalidArgument(message)) => {
+            assert_eq!(
+                message,
+                format!(
+                    "script file is too large: {} (limit {MAX_SCRIPT_BYTES} bytes)",
+                    script.display()
+                )
+            );
+        }
+        Err(other) => panic!("expected InvalidArgument, got {other:?}"),
+        Ok(_) => panic!("an oversized script must be rejected"),
+    }
+
+    let mut client = disconnect(&context).await;
+    client.disconnect().await.unwrap();
+    server.await.unwrap();
+    let _ = std::fs::remove_file(&script);
 }
 
 #[tokio::test]

@@ -12,15 +12,27 @@
 //! Under the `strict` execution policy the tool is whitelisted but gated by
 //! the script's own header: only a script declaring `"strict": true` is
 //! allowed to reach T32, and a denial sends no RCL request at all.
+//!
+//! Discovery, canonicalization and the script read can block on slow or
+//! NFS-backed roots. They run on `spawn_blocking` and before the instance
+//! lock is taken, so one slow skill never stalls the runtime worker or
+//! blocks the other tools of the same instance. The dispatch layer repeats
+//! the strict header gate before any lazy connection (see
+//! [`preflight_strict`]).
+
+use std::path::Path;
+use std::sync::Arc;
 
 use serde_json::Value;
 
-use crate::error::Error;
+use crate::config::Config;
+use crate::error::{Error, Result};
 use crate::skills::{SkillCatalog, t32_path_text, valid_name};
 use crate::tools::args::Args;
 use crate::tools::policy::ExecutionPolicy;
 use crate::tools::practice::{
-    next_script_id, practice_script_timeout, run_script_file, script_path_for_t32,
+    PreparedScript, TempScript, next_script_id, practice_script_timeout, prepare_script,
+    read_script_file, run_script_file, strict_policy_error,
 };
 use crate::tools::{ToolContext, ToolDef, ToolFuture};
 
@@ -28,13 +40,81 @@ use crate::tools::{ToolContext, ToolDef, ToolFuture};
 /// `DO` argument (frozen by `docs/tool-spec.md`).
 const UNSUPPORTED_PATH_MESSAGE: &str = "skill script path contains an unsupported character";
 
+/// Resolve and prepare a skill script.
+///
+/// Runs on `spawn_blocking`; every filesystem step (catalog discovery,
+/// canonicalization, read, strict gate, CRLF copy) happens here, before the
+/// caller takes the instance lock.
+fn prepare_skill_script(
+    config: &Config,
+    skill_name: &str,
+    script_name: &str,
+    script_args: Option<&serde_json::Map<String, Value>>,
+) -> Result<PreparedScript> {
+    let catalog = SkillCatalog::new(config.skills.clone());
+    let skills = catalog.skills();
+    let Some(skill) = skills.iter().find(|skill| skill.name == skill_name) else {
+        let configured = if skills.is_empty() {
+            "none".to_owned()
+        } else {
+            skills
+                .iter()
+                .map(|skill| skill.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        return Err(Error::InvalidArgument(format!(
+            "unknown skill '{skill_name}' (configured skills: {configured})"
+        )));
+    };
+    let script_path = catalog.script_path(skill, script_name)?;
+
+    // The catalog guarantees a canonical UTF-8 path without quotes or
+    // control characters; re-check the text that actually reaches the
+    // quoted DO argument (the LF-normalized copy can differ).
+    let script_text = script_path
+        .to_str()
+        .ok_or_else(|| Error::InvalidArgument(UNSUPPORTED_PATH_MESSAGE.to_owned()))?;
+    let source = read_script_file(&script_path)?;
+    let report_name = format!("{skill_name}/{script_name}");
+    let require_strict = config.execution_policy == ExecutionPolicy::Strict;
+    let prepared = prepare_script(
+        &source,
+        script_text,
+        next_script_id(),
+        script_args,
+        require_strict,
+        &report_name,
+    )?;
+
+    // Canonicalization on Windows yields an extended-length path; send
+    // TRACE32 the ordinary form instead.
+    let do_path = t32_path_text(&prepared.do_path);
+    if do_path.contains('"')
+        || do_path
+            .chars()
+            .any(|character| character.is_ascii_control())
+    {
+        return Err(Error::InvalidArgument(UNSUPPORTED_PATH_MESSAGE.to_owned()));
+    }
+    Ok(PreparedScript {
+        do_path: format!("\"{do_path}\""),
+        ..prepared
+    })
+}
+
 /// Run a PRACTICE CMM script from a configured skill directory.
 pub fn run_skill_script(context: ToolContext, arguments: Value) -> ToolFuture {
     Box::pin(async move {
         // The connection check precedes every argument check, like the rest
-        // of the session-bound tools.
-        let mut slot = context.client.lock().await;
-        let client = slot.as_mut().ok_or(Error::NotConnected)?;
+        // of the session-bound tools. The lock is released immediately: the
+        // skill filesystem work below must not hold the instance slot.
+        {
+            let slot = context.client.lock().await;
+            if slot.is_none() {
+                return Err(Error::NotConnected);
+            }
+        }
 
         let args = Args::new(arguments);
         let skill_name = args.required_s("run_skill_script", "skill_name")?;
@@ -51,7 +131,7 @@ pub fn run_skill_script(context: ToolContext, arguments: Value) -> ToolFuture {
         }
         let timeout = practice_script_timeout(args.value("timeout"));
         let script_args = match args.value("script_args") {
-            Some(Value::Object(map)) => Some(map),
+            Some(Value::Object(map)) => Some(map.clone()),
             _ => None,
         };
 
@@ -60,55 +140,86 @@ pub fn run_skill_script(context: ToolContext, arguments: Value) -> ToolFuture {
                 "no skills are configured (pass --skills <dir> or set T32_SKILLS)".to_owned(),
             ));
         }
-        let catalog = SkillCatalog::new(context.config.skills.clone());
-        let skills = catalog.skills();
-        let Some(skill) = skills.iter().find(|skill| skill.name == skill_name) else {
-            let configured = if skills.is_empty() {
-                "none".to_owned()
-            } else {
-                skills
-                    .iter()
-                    .map(|skill| skill.name.as_str())
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            };
-            return Err(Error::InvalidArgument(format!(
-                "unknown skill '{skill_name}' (configured skills: {configured})"
-            )));
-        };
-        let script_path = catalog.script_path(skill, &script_name)?;
+        let config: Arc<Config> = Arc::clone(&context.config);
+        let skill_name_for_task = skill_name.clone();
+        let script_name_for_task = script_name.clone();
+        let prepared = tokio::task::spawn_blocking(move || {
+            prepare_skill_script(
+                &config,
+                &skill_name_for_task,
+                &script_name_for_task,
+                script_args.as_ref(),
+            )
+        })
+        .await
+        .map_err(|error| Error::Command(format!("skill preparation task failed: {error}")))??;
 
-        // The catalog guarantees a canonical UTF-8 path without quotes or
-        // control characters; re-check the text that actually reaches the
-        // quoted DO argument (the LF-normalized copy can differ).
-        let script_text = script_path
-            .to_str()
-            .ok_or_else(|| Error::InvalidArgument(UNSUPPORTED_PATH_MESSAGE.to_owned()))?;
-        let do_path = script_path_for_t32(script_text, next_script_id());
-        // Canonicalization on Windows yields an extended-length path; send
-        // TRACE32 the ordinary form instead.
-        let do_path = t32_path_text(&do_path);
-        if do_path.contains('"')
-            || do_path
-                .chars()
-                .any(|character| character.is_ascii_control())
-        {
-            return Err(Error::InvalidArgument(UNSUPPORTED_PATH_MESSAGE.to_owned()));
-        }
-        let do_path = format!("\"{do_path}\"");
+        // Keep the CRLF copy alive until `DO` completes. Fire-and-forget
+        // calls keep the (uniquely named) file: T32 may still be reading it.
+        let _temp = TempScript(if timeout == Some(std::time::Duration::ZERO) {
+            None
+        } else {
+            prepared.temp_copy.clone()
+        });
+
+        let mut slot = context.client.lock().await;
+        let client = slot.as_mut().ok_or(Error::NotConnected)?;
         let report_name = format!("{skill_name}/{script_name}");
-        let require_strict = context.config.execution_policy == ExecutionPolicy::Strict;
         run_script_file(
             client,
-            &script_path,
-            &do_path,
+            &prepared.do_path,
+            &prepared.args_suffix,
             &report_name,
-            script_args,
             timeout,
-            require_strict,
         )
         .await
     })
+}
+
+/// Strict-policy header gate usable before a lazy connection is opened.
+///
+/// Mirrors the handler's resolution, but only reports a certain policy
+/// denial (unreadable file, missing header, or `"strict"` not `true`).
+/// Argument or resolution errors return `Ok(())` so the handler keeps its
+/// established error precedence (connection first, then arguments), and a
+/// malformed header keeps its `ValueError`. Runs on `spawn_blocking`.
+pub(crate) fn preflight_strict(config: &Config, arguments: &Value) -> Result<()> {
+    if config.execution_policy != ExecutionPolicy::Strict || config.skills.is_empty() {
+        return Ok(());
+    }
+    let args = Args::new(arguments.clone());
+    let (Some(skill_name), Some(script_name)) = (args.s("skill_name"), args.s("script_name"))
+    else {
+        return Ok(());
+    };
+    if !valid_name(&skill_name) || !valid_name(&script_name) {
+        return Ok(());
+    }
+    let catalog = SkillCatalog::new(config.skills.clone());
+    let skills = catalog.skills();
+    let Some(skill) = skills.iter().find(|skill| skill.name == skill_name) else {
+        return Ok(());
+    };
+    let Ok(script_path) = catalog.script_path(skill, &script_name) else {
+        return Ok(());
+    };
+    let Ok(source) = read_script_file(Path::new(&script_path)) else {
+        return Ok(());
+    };
+    match &source {
+        crate::tools::practice::ScriptSource::Read(bytes) => {
+            use crate::model::script_header::parse_header;
+            match parse_header(bytes) {
+                Ok(Some(header)) if header.strict => Ok(()),
+                Ok(_) => Err(strict_policy_error(&format!("{skill_name}/{script_name}"))),
+                // Malformed headers keep the handler's ValueError.
+                Err(_) => Ok(()),
+            }
+        }
+        crate::tools::practice::ScriptSource::Unreadable => {
+            Err(strict_policy_error(&format!("{skill_name}/{script_name}")))
+        }
+    }
 }
 
 /// The skill script tool implemented by this module.

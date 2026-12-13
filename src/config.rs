@@ -226,13 +226,32 @@ impl Config {
             .or_else(|| env("T32_HOST"))
             .unwrap_or_else(|| "localhost".to_string());
 
+        // Port 0 is a sentinel, not a Remote API endpoint: every other port
+        // selector (`--instance`, `connect` `port`, per-call `instance`)
+        // rejects it, and accepting it here would make the background
+        // autoconnect retry port 0 forever instead of failing at startup.
         let port = match cli.port {
+            Some(0) => {
+                return Err(ConfigError::Env {
+                    name: "--port",
+                    value: "0".to_owned(),
+                });
+            }
             Some(p) => p,
             None => match env("T32_PORT") {
-                Some(raw) => raw.parse::<u16>().map_err(|_| ConfigError::Env {
-                    name: "T32_PORT",
-                    value: raw,
-                })?,
+                Some(raw) => {
+                    let port: u16 = raw.parse().map_err(|_| ConfigError::Env {
+                        name: "T32_PORT",
+                        value: raw.clone(),
+                    })?;
+                    if port == 0 {
+                        return Err(ConfigError::Env {
+                            name: "T32_PORT",
+                            value: raw,
+                        });
+                    }
+                    port
+                }
                 None => 20000,
             },
         };

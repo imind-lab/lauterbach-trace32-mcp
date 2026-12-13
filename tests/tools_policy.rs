@@ -47,6 +47,9 @@ const PRACTICE_TOOLS: &[&str] = &[
     "evaluate_expression",
     "run_lua_script",
     "run_skill_script",
+    // Its `command` argument is an arbitrary PRACTICE command, so a policy
+    // promising no PRACTICE execution must deny the tool.
+    "get_window_content",
 ];
 
 fn all_registry_names() -> Vec<String> {
@@ -110,7 +113,7 @@ fn every_registry_tool_is_classified_and_unrestricted_allows_all() {
         );
     }
 
-    // The three non-Read tables cover exactly 27 tools, all distinct.
+    // The three non-Read tables cover exactly 28 tools, all distinct.
     let mut union: BTreeSet<&str> = BTreeSet::new();
     for name in CONTROL_TOOLS
         .iter()
@@ -119,7 +122,7 @@ fn every_registry_tool_is_classified_and_unrestricted_allows_all() {
     {
         assert!(union.insert(name), "duplicate classification entry {name}");
     }
-    assert_eq!(union.len(), 27);
+    assert_eq!(union.len(), 28);
 }
 
 #[test]
@@ -206,7 +209,6 @@ fn strict_whitelist_is_frozen_and_only_the_skill_runner_is_not_read() {
             "get_system_info",
             "get_trace_state",
             "read_trace",
-            "get_window_content",
             "get_practice_state",
             "list_trace32_docs",
             "search_trace32_docs",

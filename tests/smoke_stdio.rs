@@ -206,7 +206,7 @@ fn initialize_tools_list_and_resources_list_over_stdio() {
 #[test]
 fn readonly_execution_policy_filters_tools_list_and_dispatch_over_stdio() {
     // The release-binary path end to end: the CLI policy flag must reach the
-    // config, filter tools/list to the 34 Read-class tools, and reject a
+    // config, filter tools/list to the 33 Read-class tools, and reject a
     // denied dispatch with the structured PolicyError envelope — all without
     // a live TRACE32 connection.
     let root = TempDir::new("policy");
@@ -301,8 +301,8 @@ fn readonly_execution_policy_filters_tools_list_and_dispatch_over_stdio() {
         .expect("tools/list must return a tools array");
     assert_eq!(
         tools.len(),
-        34,
-        "readonly must advertise exactly the 34 Read-class tools"
+        33,
+        "readonly must advertise exactly the 33 Read-class tools"
     );
     let names: Vec<&str> = tools
         .iter()

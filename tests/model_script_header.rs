@@ -284,6 +284,33 @@ fn malformed_arguments_declarations_are_rejected() {
 }
 
 #[test]
+fn patterns_are_validated_in_their_anchored_form() {
+    // `(?x)` verbose mode turns `# ...` into a comment running to the end of
+    // the pattern. Bare, `(?x)abc # comment` compiles; the `\A(?: ... )\z`
+    // wrapper used for full-value matching lets the comment swallow the
+    // closing `)\z`, so the anchored form cannot compile. Parse time must
+    // reject it rather than failing (or panicking) during a call.
+    let script = "; {\"arguments\": {\"a\": {\"pattern\": \"(?x)abc # comment\"}}}\nPRINT \"x\"\n";
+    assert!(
+        parse_header(script.as_bytes())
+            .expect_err("the anchored pattern must fail to compile")
+            .starts_with("script header argument a declares an invalid pattern: ")
+    );
+
+    // A verbose pattern without a trailing comment anchors fine and keeps
+    // matching only the whole value.
+    let script = "; {\"arguments\": {\"a\": {\"pattern\": \"(?x) abc\"}}}\nPRINT \"x\"\n";
+    let header = parse_header(script.as_bytes())
+        .expect("the anchored pattern must compile")
+        .expect("header must be present");
+    validate_call(Some(&header), &args_object(&[("a", "abc")])).expect("a full match");
+    assert!(
+        validate_call(Some(&header), &args_object(&[("a", "abcd")])).is_err(),
+        "the anchored pattern must reject a partial match"
+    );
+}
+
+#[test]
 fn predefined_types_match_their_frozen_character_classes() {
     assert!(ArgumentType::Address.matches("D:0x20000000"));
     assert!(ArgumentType::Address.matches("0x1000"));

@@ -175,35 +175,43 @@ pub fn delete_breakpoint(context: ToolContext, arguments: Value) -> ToolFuture {
         // A failed pre-list degrades to an unverified delete rather than
         // blocking the operation.
         let before = client.list_breakpoints().await.ok();
-        if let Some(before) = &before {
-            let exists = before
-                .iter()
-                .any(|breakpoint| address_matches(&breakpoint.address, &address));
-            if !exists {
-                return Err(Error::Breakpoint(no_breakpoint_message(&address_text)));
-            }
-        }
 
         // The delete object must carry the breakpoint's own kind: TRACE32
         // matches the deletion against the type that was created, and a
         // PROGRAM-typed delete object leaves data breakpoints (READ/WRITE/RW)
-        // in place. Take the kind from the pre-list; when the pre-list failed
-        // (degraded delete), fall back to the historical PROGRAM default.
-        let kind = before
-            .as_ref()
-            .and_then(|list| {
-                list.iter()
-                    .find(|breakpoint| address_matches(&breakpoint.address, &address))
-            })
-            .map(|breakpoint| breakpoint.kind)
-            .unwrap_or(BreakpointKind::Program);
-        client.delete_breakpoint(&address, kind).await?;
+        // in place. A PROGRAM and a READ breakpoint can coexist at the same
+        // address, so delete every kind present, not just the first. When the
+        // pre-list failed (degraded delete), fall back to the historical
+        // PROGRAM default.
+        let kinds: Vec<BreakpointKind> = match &before {
+            Some(list) => {
+                let mut kinds = Vec::new();
+                for breakpoint in list {
+                    if address_matches(&breakpoint.address, &address)
+                        && !kinds.contains(&breakpoint.kind)
+                    {
+                        kinds.push(breakpoint.kind);
+                    }
+                }
+                if kinds.is_empty() {
+                    return Err(Error::Breakpoint(no_breakpoint_message(&address_text)));
+                }
+                kinds
+            }
+            None => vec![BreakpointKind::Program],
+        };
+        for kind in &kinds {
+            client.delete_breakpoint(&address, *kind).await?;
+        }
 
+        // Only a breakpoint of a kind this call targeted that is still listed
+        // counts as a failed delete; a different kind appearing concurrently
+        // is not this call's failure.
         if before.is_some()
             && let Ok(after) = client.list_breakpoints().await
-            && after
-                .iter()
-                .any(|breakpoint| address_matches(&breakpoint.address, &address))
+            && after.iter().any(|breakpoint| {
+                address_matches(&breakpoint.address, &address) && kinds.contains(&breakpoint.kind)
+            })
         {
             return Err(Error::Breakpoint(still_listed_message(&address_text)));
         }

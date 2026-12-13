@@ -290,8 +290,17 @@ fn arguments_from_map(arguments: &Map<String, Value>) -> Result<Vec<ScriptArgume
                 ));
             };
             // Validate the regex eagerly so a malformed header fails at
-            // parse time ("invalid pattern") rather than at call time.
+            // parse time ("invalid pattern") rather than at call time. The
+            // anchored form must be validated too: `check_kind` compiles
+            // `\A(?:pattern)\z`, and a verbose-mode pattern ending in a
+            // `# comment` is valid bare while the closing `)\z` is swallowed
+            // by the comment.
             if let Err(error) = Regex::new(pattern) {
+                return Err(format!(
+                    "script header argument {name} declares an invalid pattern: {error}"
+                ));
+            }
+            if let Err(error) = Regex::new(&anchored_pattern(pattern)) {
                 return Err(format!(
                     "script header argument {name} declares an invalid pattern: {error}"
                 ));
@@ -409,6 +418,14 @@ pub fn validate_call(
     Ok(pairs)
 }
 
+/// The full-value anchor wrapper applied to a declared pattern.
+///
+/// The non-capturing group with hard anchors makes the match independent of
+/// whether the author anchored the pattern.
+fn anchored_pattern(pattern: &str) -> String {
+    format!(r"\A(?:{pattern})\z")
+}
+
 /// Check a string value against its declared kind.
 fn check_kind(kind: &ArgumentKind, value: &str, name: &str) -> Result<(), String> {
     match kind {
@@ -421,12 +438,14 @@ fn check_kind(kind: &ArgumentKind, value: &str, name: &str) -> Result<(), String
             }
         }
         ArgumentKind::Pattern(pattern) => {
-            // The pattern was validated at parse time; wrapping it in a
-            // non-capturing group with hard anchors makes the full-value
-            // match independent of whether the author anchored it.
-            let anchored = format!(r"\A(?:{pattern})\z");
-            let regex =
-                Regex::new(&anchored).expect("pattern was validated when the header was parsed");
+            // The anchored form was validated when the header was parsed; a
+            // failure here is impossible but must never panic the request
+            // task (the client would hang waiting for a response).
+            let Ok(regex) = Regex::new(&anchored_pattern(pattern)) else {
+                return Err(format!(
+                    "script argument {name} declares a pattern that cannot be anchored"
+                ));
+            };
             if !regex.is_match(value) {
                 return Err(format!(
                     "script argument {name} does not match its declared pattern"

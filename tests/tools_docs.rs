@@ -648,6 +648,58 @@ async fn empty_query_includes_every_extractable_document_without_snippets() {
     assert_eq!(session.finish().await, 0);
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn a_t32_dir_with_parent_components_lists_and_searches_normally() {
+    // A configured T32SYS may contain `..` (e.g. `/opt/t32/../t32`). The
+    // scan normalizes the path lexically, so the PDF cache's traversal guard
+    // no longer rejects every document and reported paths carry no `..`.
+    let temp = TempDir::new("dotdot");
+    let t32 = temp.path().join("t32");
+    let pdf_dir = t32.join("pdf");
+    fs::create_dir_all(&pdf_dir).expect("create pdf dir");
+    fs::write(pdf_dir.join("alpha_debug.pdf"), b"alpha beta GAMMA delta").expect("write alpha");
+    let cache = temp.path().join("cache");
+    fs::create_dir_all(&cache).expect("create cache dir");
+
+    let configured = temp.path().join("t32").join("..").join("t32");
+    let stub = fake_pdftotext(temp.path(), "cat \"$2\"");
+    let session = Session::new(&configured, &cache, Some(stub)).await;
+
+    let listing = json_output(
+        call("list_trace32_docs", &session.context, json!({}))
+            .await
+            .expect("listing must succeed"),
+    );
+    assert_eq!(listing["total"], json!(1));
+    let reported = listing["docs"][0]["pdf_path"]
+        .as_str()
+        .expect("pdf_path is a string");
+    assert!(
+        !reported.contains(".."),
+        "reported paths are normalized: {reported}"
+    );
+    assert_eq!(reported, path_text(&pdf_dir.join("alpha_debug.pdf")));
+
+    let search = json_output(
+        call(
+            "search_trace32_docs",
+            &session.context,
+            json!({"query": "gamma"}),
+        )
+        .await
+        .expect("search must succeed"),
+    );
+    assert_eq!(search["total"], json!(1));
+    assert_eq!(search["results"][0]["name"], json!("alpha_debug.pdf"));
+
+    assert_eq!(
+        session.finish().await,
+        0,
+        "docs tools must not use the wire"
+    );
+}
+
 #[tokio::test]
 async fn search_requires_a_string_query() {
     let temp = TempDir::new("query-required");

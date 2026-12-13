@@ -9,7 +9,7 @@
 //! its own loopback port and counts accepted connections, so the tests can
 //! assert both "one session per instance" and "no connection was attempted".
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
@@ -18,6 +18,7 @@ use lauterbach_trace32_mcp::config::{Config, Protocol};
 use lauterbach_trace32_mcp::error::Error;
 use lauterbach_trace32_mcp::mcp::T32Server;
 use lauterbach_trace32_mcp::tools::instance::{ClientSlot, InstanceRegistry};
+use lauterbach_trace32_mcp::tools::policy::ExecutionPolicy;
 use lauterbach_trace32_mcp::tools::{self, ToolContext, ToolOutput};
 use rmcp::model::{CallToolRequestParams, CallToolResult, ClientConfig};
 use rmcp::service::RunningService;
@@ -216,6 +217,16 @@ fn scratch_dir(port: u16) -> PathBuf {
     ))
 }
 
+/// Create `<root>/<skill>/SKILL.md` and `<root>/<skill>/scripts/<script>.cmm`.
+fn write_skill_script(root: &Path, skill: &str, script: &str, body: &str) -> PathBuf {
+    let dir = root.join(skill);
+    std::fs::create_dir_all(dir.join("scripts")).expect("create skill directory");
+    std::fs::write(dir.join("SKILL.md"), format!("# {skill}\n")).expect("write SKILL.md");
+    std::fs::write(dir.join("scripts").join(format!("{script}.cmm")), body)
+        .expect("write skill script");
+    dir
+}
+
 /// Start a real `T32Server` on one end of a duplex pipe and return a client
 /// connected to the other end. `T32Server::new` never connects and never
 /// spawns the autoconnect loop, so only explicit calls create sessions.
@@ -349,6 +360,99 @@ async fn non_default_instance_connects_lazily_on_first_tool_call() {
     assert_eq!(mock.accepts(), 1, "the second call must reuse the session");
 
     client.cancel().await.expect("cancel client");
+}
+
+#[tokio::test]
+async fn strict_parameter_gates_run_before_the_lazy_connection() {
+    // `get_system_info.include_registers` is a parameter-level strict gate.
+    // A denied call must not dial a non-default instance only to be refused
+    // after the session exists.
+    let mock = spawn_mock(state_responder).await;
+    let default_port = unused_port().await;
+    let mut config = test_config(default_port, vec![mock.port]);
+    config.execution_policy = ExecutionPolicy::Strict;
+    let client = connect_server(config).await;
+
+    let error = call_err(
+        &client,
+        "get_system_info",
+        json!({"include_registers": true, "instance": mock.port}),
+    )
+    .await;
+    assert_eq!(error["error"], json!("PolicyError"));
+    assert_eq!(
+        error["message"],
+        json!(
+            "tool 'get_system_info.include_registers' is disabled by the 'strict' execution policy"
+        )
+    );
+    assert_eq!(
+        mock.accepts(),
+        0,
+        "a policy-denied call must not open a session"
+    );
+
+    client.cancel().await.expect("cancel client");
+}
+
+#[tokio::test]
+async fn strict_default_instance_keeps_not_connected_precedence() {
+    // The default instance never dials during dispatch, so the dispatch
+    // preflight stays out of its way: `RuntimeError(not connected)` still
+    // precedes every argument and policy check.
+    let default_port = unused_port().await;
+    let mut config = test_config(default_port, Vec::new());
+    config.execution_policy = ExecutionPolicy::Strict;
+    let client = connect_server(config).await;
+
+    let error = call_err(
+        &client,
+        "get_system_info",
+        json!({"include_registers": true}),
+    )
+    .await;
+    assert_eq!(error["error"], json!("RuntimeError"));
+    assert_eq!(error["message"], json!(NOT_CONNECTED));
+
+    client.cancel().await.expect("cancel client");
+}
+
+#[tokio::test]
+async fn strict_skill_header_gate_runs_before_the_lazy_connection() {
+    // `run_skill_script` is strict-whitelisted, but a script without the
+    // `"strict": true` header is denied by a gate that lives inside the
+    // handler. The dispatch preflight repeats it before any lazy dial.
+    let mock = spawn_mock(state_responder).await;
+    let default_port = unused_port().await;
+    let root = scratch_dir(mock.port).join("skills");
+    write_skill_script(&root, "demo", "run", "PRINT \"x\"\r\nENDDO\r\n");
+    let mut config = test_config(default_port, vec![mock.port]);
+    config.execution_policy = ExecutionPolicy::Strict;
+    config.skills = vec![root.clone()];
+    let client = connect_server(config).await;
+
+    let error = call_err(
+        &client,
+        "run_skill_script",
+        json!({"skill_name": "demo", "script_name": "run", "instance": mock.port}),
+    )
+    .await;
+    assert_eq!(error["error"], json!("PolicyError"));
+    assert_eq!(
+        error["message"],
+        json!(
+            "script 'demo/run' is disabled by the 'strict' execution policy: declare \
+             \"strict\": true in its header"
+        )
+    );
+    assert_eq!(
+        mock.accepts(),
+        0,
+        "a policy-denied call must not open a session"
+    );
+
+    client.cancel().await.expect("cancel client");
+    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[tokio::test]

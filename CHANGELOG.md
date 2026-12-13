@@ -60,6 +60,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   槽按 `connected: true` 报告，列表不再因忙碌实例而阻塞。
 - Instances 段 instructions 明确 `instance` 选择器适用于除 `manage_instances`
   外的所有工具（后者用 `port` 寻址），与工具 schema 一致。
+- `get_window_content` 改归 Practice 类：`command` 是任意 PRACTICE 命令，
+  `readonly`/`strict` 现在拒绝该工具；同时移出 strict 白名单（strict 现为 15
+  项），instructions 与 `docs/tool-spec.md` 同步。
+- `read_variable`/`write_variable` 的 `name` 与 `list_functions`/
+  `list_global_variables` 的 `filter` 改为字符集白名单（标识符/作用域/索引/
+  通配符形式），括号、引号、运算符与空白在发出任何 RCL 请求前报 `ValueError`，
+  防止只读类工具借表达式注入执行 PRACTICE。
+- `run_practice_script`/`run_skill_script` 的脚本读取、头部校验、strict 门控与
+  LF→CRLF 副本生成全部移到 `spawn_blocking` 且不再持有实例锁；CRLF 副本改用
+  含 pid/编号/纳秒的唯一文件名与 `create_new`（O_EXCL）创建，等待模式在 `DO`
+  完成后删除，fire-and-forget 模式保留唯一副本。
+- `delete_breakpoint` 按预列表删除该地址上所有类型的断点（PROGRAM/READ/WRITE/RW
+  可共存），删除后仅当本次目标类型仍存在时报错。
+- `run_until` 初始 `Go.direct` 被 "target running" 拒绝后的 `Break` 也改用有界
+  重试（3 次、间隔 100 ms），与超时分支一致。
+- 脚本头 `pattern` 在解析期同时校验裸形式与 `\A(?:…)\z` 锚定形式：verbose
+  模式下以 `# 注释` 结尾的正则在锚定后无法编译，现在解析期即报错而不是在调用
+  期失败（也不会 panic）。
+- strict 参数/脚本头门控（`get_system_info.include_registers`、
+  `run_skill_script` 的 `"strict": true`）在创建实例槽与惰性连接之前预检，
+  被策略拒绝的调用不再拨号非默认实例。
+- `backtrace` 恢复每个成功上行的帧（单个 `Frame.Down` 失败不中止其余恢复）。
+- `list_trace32_docs`/`search_trace32_docs` 对 `T32SYS` 中的 `..` 组件做词法
+  归一化（不解析符号链接、不改变报告的 `pdf_path` 形态），文档检索不再因路径
+  校验而静默为空。
+- 文档资源名允许 `..` 子串（如 `v1..2.pdf`）：名称是单一目录项，逃逸由
+  canonicalize + `starts_with` 包含性校验兜底，列表不再广告无法读取的文件。
+- `--port 0` / `T32_PORT=0` 在启动期报配置错误（端口 0 是哨兵值，不是 Remote
+  API 端点），与其他端口选择器一致。
+- `scripts/release_verify.py` 的工具数期望由 60 更新为 61。
 
 ## [0.1.0] - 2026-12-13
 

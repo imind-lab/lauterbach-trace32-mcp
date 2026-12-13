@@ -22,9 +22,9 @@ use lauterbach_trace32_mcp::error::Error;
 use lauterbach_trace32_mcp::rcl::RclClient;
 use lauterbach_trace32_mcp::tools::composite::{
     DISASSEMBLE_NOTE, PC_FALLBACK_WARNING, RUN_UNTIL_BREAK_FAILED_NOTE, RUN_UNTIL_TIMEOUT_NOTE,
-    check_search_span, dump_result, find_subslice, instruction_blocks, resolve_backtrace_depth,
-    run_until_timeout, search_address, string_result, symbol_count_expression, symbol_count_note,
-    symbol_count_result,
+    check_search_span, dump_result, find_subslice, instruction_blocks, invalid_symbol_filter,
+    resolve_backtrace_depth, run_until_timeout, search_address, string_result,
+    symbol_count_expression, symbol_count_note, symbol_count_result, valid_symbol_filter,
 };
 use lauterbach_trace32_mcp::tools::instance::ClientSlot;
 use lauterbach_trace32_mcp::tools::policy::ExecutionPolicy;
@@ -216,6 +216,52 @@ fn symbol_count_expression_note_and_result_are_frozen() {
             "items": [],
             "note": symbol_count_note("g_*", "global variables"),
         })
+    );
+}
+
+#[test]
+fn symbol_filters_allow_scope_paths_and_wildcards_only() {
+    for allowed in [
+        "main*",
+        "g_*",
+        "module\\*",
+        "a?b",
+        "ns::name",
+        "c::f",
+        "x-y",
+        "a<b>",
+        "$sym",
+        "a/b",
+    ] {
+        assert!(valid_symbol_filter(allowed), "{allowed:?} must be allowed");
+    }
+    for rejected in [
+        "x')||1||('x",
+        "main'",
+        "\"x\"",
+        "a b",
+        "f(1)",
+        "a+b",
+        "a;b",
+        "a&b",
+    ] {
+        assert!(
+            !valid_symbol_filter(rejected),
+            "{rejected:?} must be rejected"
+        );
+    }
+    // An empty filter carries no characters to reject; the handler's default
+    // is `"*"` and an explicit empty string simply matches everything.
+    assert!(valid_symbol_filter(""));
+    let error = invalid_symbol_filter("x')||1||('x");
+    let message = error.to_string();
+    assert!(
+        message.contains("invalid symbol filter: \"x')||1||('x\""),
+        "{message}"
+    );
+    assert!(
+        message.contains("'_ . : * ? - < > $ \\ /' characters"),
+        "{message}"
     );
 }
 
@@ -944,6 +990,84 @@ async fn run_until_breaks_and_retries_when_the_target_is_already_running() {
 }
 
 #[tokio::test]
+async fn run_until_retries_a_transiently_rejected_initial_break() {
+    // The first `Break` after a rejected `Go.direct` can itself be rejected
+    // transiently on a degraded link; a single attempt would leave the target
+    // running. The initial-halt path shares the bounded retry.
+    let log = Arc::new(StdMutex::new(Vec::new()));
+    let server_log = Arc::clone(&log);
+    let go_direct = Arc::new(AtomicUsize::new(0));
+    let server_go_direct = Arc::clone(&go_direct);
+    let breaks = Arc::new(AtomicUsize::new(0));
+    let server_breaks = Arc::clone(&breaks);
+    let (listener, port) = bind_tcp().await;
+    let server = run_server(listener, move |request| {
+        note_requests(&server_log, request.text.clone());
+        if let Some(response) = location_responses(request) {
+            return response;
+        }
+        match (request.command, request.option) {
+            (0x72, _) => match request.text.as_str() {
+                "Go.direct main" => {
+                    let call = server_go_direct.fetch_add(1, Ordering::SeqCst);
+                    if call == 0 {
+                        (90, function_payload(0, "target running"))
+                    } else {
+                        (0, Vec::new())
+                    }
+                }
+                "Break" => {
+                    let attempt = server_breaks.fetch_add(1, Ordering::SeqCst);
+                    if attempt == 0 {
+                        // Transient rejection on the degraded link.
+                        (90, function_payload(0, "target running"))
+                    } else {
+                        (0, Vec::new())
+                    }
+                }
+                _ => (90, function_payload(0, "unexpected request")),
+            },
+            (0x74, 0x10) => (0, vec![2]),
+            _ => (90, b"unexpected request".to_vec()),
+        }
+    })
+    .await;
+
+    let context = ToolContext {
+        client: ClientSlot::with_client(port, Some(connect_client(port).await)),
+        config: Arc::new(test_config()),
+        pdf_program: None,
+    };
+    let output = call(
+        "run_until",
+        &context,
+        json!({"target": "main", "timeout": 1.0}),
+    )
+    .await
+    .expect("run_until must retry the transiently rejected Break");
+    assert_eq!(json_output(output)["reached"], json!(true));
+
+    let texts = log.lock().unwrap().clone();
+    assert_eq!(
+        texts.iter().filter(|text| text.as_str() == "Break").count(),
+        2,
+        "the first Break rejection is retried: {texts:?}"
+    );
+    assert_eq!(
+        texts
+            .iter()
+            .filter(|text| text.as_str() == "Go.direct main")
+            .count(),
+        2,
+        "Go.direct is retried only after the Break succeeded: {texts:?}"
+    );
+
+    let mut client = disconnect(&context).await;
+    client.disconnect().await.unwrap();
+    server.await.unwrap();
+}
+
+#[tokio::test]
 async fn run_until_falls_back_to_go_for_other_start_failures() {
     let log = Arc::new(StdMutex::new(Vec::new()));
     let server_log = Arc::clone(&log);
@@ -1634,6 +1758,43 @@ async fn list_global_variables_uses_the_global_variable_note() {
         json_output(output),
         symbol_count_result("g_*", 7, "global variables")
     );
+
+    let mut client = disconnect(&context).await;
+    client.disconnect().await.unwrap();
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn symbol_filters_are_validated_before_any_request() {
+    // `filter` is spliced into `sYmbol.COUNT('<filter>')`; a quote or
+    // expression operator would turn this Read-class tool into PRACTICE
+    // execution under the readonly policy. The rejection must happen before
+    // any RCL request is sent.
+    let (listener, port) = bind_tcp().await;
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        tcp_handshake(&mut stream).await;
+        stream.shutdown().await.ok();
+    });
+
+    let context = ToolContext {
+        client: ClientSlot::with_client(port, Some(connect_client(port).await)),
+        config: Arc::new(test_config()),
+        pdf_program: None,
+    };
+    for tool in ["list_functions", "list_global_variables"] {
+        match call(tool, &context, json!({"filter": "x')||1||('x"})).await {
+            Err(Error::InvalidArgument(message)) => {
+                assert_eq!(
+                    message,
+                    "invalid symbol filter: \"x')||1||('x\" (allowed: ASCII letters, digits, \
+                     and '_ . : * ? - < > $ \\ /' characters)"
+                );
+            }
+            Err(other) => panic!("expected InvalidArgument, got {other:?}"),
+            Ok(_) => panic!("an expression-breaking filter must be rejected"),
+        }
+    }
 
     let mut client = disconnect(&context).await;
     client.disconnect().await.unwrap();

@@ -522,6 +522,53 @@ async fn document_reads_reject_traversal_missing_files_and_non_pdf_names() {
 
 #[cfg(unix)]
 #[tokio::test]
+async fn document_names_may_contain_dot_dot_within_one_entry() {
+    // `v1..2.pdf` is a single, harmless directory entry. Rejecting a `..`
+    // substring would advertise the file in the listing while making its URI
+    // unreadable; containment is enforced by the canonicalize + starts_with
+    // check instead.
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = TempDir::new("docs-dotdot-name");
+    let pdf_dir = dir.path().join("pdf");
+    fs::create_dir_all(&pdf_dir).expect("create pdf dir");
+    fs::write(pdf_dir.join("v1..2.pdf"), b"%PDF-1.4 fake").expect("write versioned pdf");
+
+    let stub = dir.path().join("fake-pdftotext");
+    fs::write(&stub, "#!/bin/sh\nprintf 'versioned text'\n").expect("write stub");
+    fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).expect("make stub executable");
+
+    let server = T32Server::new(test_config(dir.path().to_path_buf(), None)).with_pdftotext(stub);
+    let client = connect_server(server).await;
+
+    let listing = client.list_resources(None).await.expect("list resources");
+    assert!(
+        listing
+            .resources
+            .iter()
+            .any(|resource| resource.uri == "trace32://docs/v1..2.pdf"),
+        "the listing advertises the entry: {:?}",
+        listing
+            .resources
+            .iter()
+            .map(|resource| resource.uri.as_str())
+            .collect::<Vec<_>>()
+    );
+
+    let result = client
+        .read_resource(ReadResourceRequestParams::new("trace32://docs/v1..2.pdf"))
+        .await
+        .expect("read the versioned document");
+    assert_eq!(
+        only_text(result, "trace32://docs/v1..2.pdf"),
+        "versioned text"
+    );
+
+    client.cancel().await.expect("cancel client");
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn document_read_extracts_text_through_the_pdf_cache_seam() {
     use std::os::unix::fs::PermissionsExt;
 

@@ -138,24 +138,230 @@ pub fn to_crlf(bytes: &[u8]) -> Vec<u8> {
     out
 }
 
-/// The path whose `DO` reaches T32 for `script_path`.
+/// Maximum script size the server reads for header validation and CRLF
+/// normalization. Larger files are rejected before any contents are read.
+pub const MAX_SCRIPT_BYTES: u64 = 16 * 1024 * 1024;
+
+/// Outcome of opening a script path for local inspection.
+pub(crate) enum ScriptSource {
+    /// A readable regular file within the size cap.
+    Read(Vec<u8>),
+    /// The path could not be opened (missing, permissions, or another I/O
+    /// error). The caller keeps the original path so TRACE32 reports its own
+    /// error, matching the frozen "unreadable script is not validated"
+    /// behavior.
+    Unreadable,
+}
+
+/// Reject script paths that are not regular files or exceed the size cap.
+fn check_script_metadata(script_path: &Path, metadata: &std::fs::Metadata) -> Result<()> {
+    if !metadata.is_file() {
+        return Err(Error::InvalidArgument(format!(
+            "script path is not a regular file: {}",
+            script_path.display()
+        )));
+    }
+    if metadata.len() > MAX_SCRIPT_BYTES {
+        return Err(Error::InvalidArgument(format!(
+            "script file is too large: {} (limit {MAX_SCRIPT_BYTES} bytes)",
+            script_path.display()
+        )));
+    }
+    Ok(())
+}
+
+/// Open and read a script without ever blocking on a non-regular file.
 ///
-/// LF-only scripts are transparently converted: a CRLF-normalized copy is
-/// written to `%TEMP%\t32-mcp-script-<id>.cmm` and its path returned. CRLF
-/// (or newline-free) scripts, unreadable files, and copy-write failures all
-/// fall back to the original path so T32 keeps reporting its own errors.
-pub fn script_path_for_t32(script_path: &str, id: u64) -> String {
-    let Ok(raw) = std::fs::read(script_path) else {
-        return script_path.to_owned();
+/// The path is inspected before it is opened: `File::open` on a FIFO with no
+/// writer blocks until a writer appears, so the regular-file and size checks
+/// must run first. Both checks are repeated through the opened handle so a
+/// path swapped between the two steps is never read as a script (a swapped
+/// FIFO can still make the open itself block, but no ordinary script path
+/// takes that race).
+pub(crate) fn read_script_file(script_path: &Path) -> Result<ScriptSource> {
+    use std::io::Read as _;
+
+    let metadata = match std::fs::metadata(script_path) {
+        Ok(metadata) => metadata,
+        Err(_) => return Ok(ScriptSource::Unreadable),
     };
-    if !has_bare_lf(&raw) {
-        return script_path.to_owned();
+    check_script_metadata(script_path, &metadata)?;
+
+    let mut file = match std::fs::File::open(script_path) {
+        Ok(file) => file,
+        Err(_) => return Ok(ScriptSource::Unreadable),
+    };
+    let handle_metadata = match file.metadata() {
+        Ok(metadata) => metadata,
+        Err(_) => return Ok(ScriptSource::Unreadable),
+    };
+    check_script_metadata(script_path, &handle_metadata)?;
+
+    let mut bytes = Vec::new();
+    if (&mut file)
+        .take(MAX_SCRIPT_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .is_err()
+    {
+        return Ok(ScriptSource::Unreadable);
     }
-    let copy = std::env::temp_dir().join(format!("t32-mcp-script-{id}.cmm"));
-    match std::fs::write(&copy, to_crlf(&raw)) {
-        Ok(()) => copy.display().to_string(),
-        Err(_) => script_path.to_owned(),
+    if bytes.len() as u64 > MAX_SCRIPT_BYTES {
+        return Err(Error::InvalidArgument(format!(
+            "script file is too large: {} (limit {MAX_SCRIPT_BYTES} bytes)",
+            script_path.display()
+        )));
     }
+    Ok(ScriptSource::Read(bytes))
+}
+
+/// Create a fresh temporary script with `create_new` (O_EXCL on Unix).
+///
+/// The name carries the process id, the per-process script id, and a
+/// nanosecond nonce, so two server processes cannot collide and a
+/// pre-created file or symlink at any predictable name is never followed or
+/// truncated: `create_new` fails instead.
+fn write_temp_script(
+    prefix: &str,
+    id: u64,
+    contents: &[u8],
+) -> std::io::Result<std::path::PathBuf> {
+    use std::io::Write as _;
+
+    let dir = std::env::temp_dir();
+    for attempt in 0..8u32 {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or(0);
+        let path = dir.join(format!(
+            "{prefix}-{}-{id}-{nanos}-{attempt}.cmm",
+            std::process::id()
+        ));
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(mut file) => {
+                if let Err(error) = file.write_all(contents) {
+                    let _ = std::fs::remove_file(&path);
+                    return Err(error);
+                }
+                return Ok(path);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        "could not create a unique temporary script",
+    ))
+}
+
+/// Removes a temporary script copy when dropped (never in fire-and-forget
+/// mode, where T32 may still be reading the file).
+pub(crate) struct TempScript(pub(crate) Option<std::path::PathBuf>);
+
+impl Drop for TempScript {
+    fn drop(&mut self) {
+        if let Some(path) = self.0.take() {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+/// Everything a script call needs to know before the instance lock is taken.
+pub(crate) struct PreparedScript {
+    /// The path text placed after `DO` (already quoted by the skill tool).
+    pub do_path: String,
+    /// Rendered `script_args` suffix (empty or leading space).
+    pub args_suffix: String,
+    /// The CRLF copy to remove once the `DO` has completed.
+    pub temp_copy: Option<std::path::PathBuf>,
+}
+
+/// The frozen `strict` policy rejection for a skill script.
+pub(crate) fn strict_policy_error(report_name: &str) -> Error {
+    Error::ScriptPolicy(format!(
+        "script '{report_name}' is disabled by the 'strict' execution policy: declare \
+         \"strict\": true in its header"
+    ))
+}
+
+/// Enforce the strict header gate against already-read script bytes.
+fn require_strict_source(source: &ScriptSource, report_name: &str) -> Result<()> {
+    match source {
+        ScriptSource::Unreadable => Err(strict_policy_error(report_name)),
+        ScriptSource::Read(bytes) => match parse_header(bytes) {
+            Err(error) => Err(Error::InvalidArgument(error)),
+            Ok(Some(header)) if header.strict => Ok(()),
+            Ok(_) => Err(strict_policy_error(report_name)),
+        },
+    }
+}
+
+/// Validate `script_args` against the script's header and render the DO
+/// argument suffix.
+///
+/// A script the server cannot read is not parsed or validated: the server
+/// and the script may not share a filesystem, so the call proceeds as if
+/// `script_args` were absent (behavior frozen by `docs/tool-spec.md`
+/// §脚本头部声明式校验). A readable script is parsed and the call validated;
+/// every failure becomes `ValueError` (`Invalid arguments: ...`) with the
+/// frozen messages from §稳定文本.
+fn script_arguments_suffix(source: &ScriptSource, args: &Map<String, Value>) -> Result<String> {
+    let ScriptSource::Read(bytes) = source else {
+        return Ok(String::new());
+    };
+    let header = parse_header(bytes).map_err(Error::InvalidArgument)?;
+    let pairs = validate_call(header.as_ref(), args).map_err(Error::InvalidArgument)?;
+    let line = render_args_line(&pairs);
+    if line.is_empty() {
+        Ok(String::new())
+    } else {
+        Ok(format!(" {line}"))
+    }
+}
+
+/// Prepare the strict gate, declarative arguments, and the LF-normalized
+/// `DO` path from an already-read script.
+///
+/// This is pure apart from writing the CRLF copy and must run before the
+/// instance lock is taken (callers run it on `spawn_blocking`).
+pub(crate) fn prepare_script(
+    source: &ScriptSource,
+    script_text: &str,
+    id: u64,
+    script_args: Option<&Map<String, Value>>,
+    require_strict: bool,
+    report_name: &str,
+) -> Result<PreparedScript> {
+    if require_strict {
+        require_strict_source(source, report_name)?;
+    }
+    let args_suffix = match script_args {
+        Some(script_args) => script_arguments_suffix(source, script_args)?,
+        None => String::new(),
+    };
+    let (do_path, temp_copy) = match source {
+        ScriptSource::Unreadable => (script_text.to_owned(), None),
+        ScriptSource::Read(bytes) if !has_bare_lf(bytes) => (script_text.to_owned(), None),
+        ScriptSource::Read(bytes) => {
+            // T32 aborts LF-only scripts (live-verified); run a CRLF copy.
+            // A failed copy falls back to the original path so T32 keeps
+            // reporting its own errors.
+            match write_temp_script("t32-mcp-script", id, &to_crlf(bytes)) {
+                Ok(path) => (path.display().to_string(), Some(path)),
+                Err(_) => (script_text.to_owned(), None),
+            }
+        }
+    };
+    Ok(PreparedScript {
+        do_path,
+        args_suffix,
+        temp_copy,
+    })
 }
 
 /// State of the post-script message-area scan (pure; unit-tested).
@@ -440,38 +646,21 @@ pub fn evaluate_function(context: ToolContext, arguments: Value) -> ToolFuture {
     })
 }
 
-/// Validate `script_args` against the script's header and render the DO
-/// argument suffix.
-///
-/// A script the server cannot read is not parsed or validated: the server
-/// and the script may not share a filesystem, so the call proceeds as if
-/// `script_args` were absent (behavior frozen by `docs/tool-spec.md`
-/// §脚本头部声明式校验). A readable script is parsed and the call validated;
-/// every failure becomes `ValueError` (`Invalid arguments: ...`) with the
-/// frozen messages from §稳定文本.
-fn script_arguments_suffix(script_path: &Path, args: &Map<String, Value>) -> Result<String> {
-    let Ok(bytes) = std::fs::read(script_path) else {
-        return Ok(String::new());
-    };
-    let header = parse_header(&bytes).map_err(Error::InvalidArgument)?;
-    let pairs = validate_call(header.as_ref(), args).map_err(Error::InvalidArgument)?;
-    let line = render_args_line(&pairs);
-    if line.is_empty() {
-        Ok(String::new())
-    } else {
-        Ok(format!(" {line}"))
-    }
-}
-
 /// Run a PRACTICE CMM script as one raw `DO <script_path>` command.
 ///
-/// Argument parsing and the LF-normalized `do_path` are prepared here; the
-/// shared execution (header validation, sentinel/drain, abort cleanup,
-/// success text) lives in [`run_script_file`].
+/// The connection is checked first (frozen error precedence) but the lock is
+/// released before the blocking filesystem work: reading the script, the
+/// strict/declarative header validation, and the CRLF copy all happen on
+/// `spawn_blocking` without holding the instance slot. The lock is taken
+/// again only for the RCL exchange itself.
 pub fn run_practice_script(context: ToolContext, arguments: Value) -> ToolFuture {
     Box::pin(async move {
-        let mut slot = context.client.lock().await;
-        let client = slot.as_mut().ok_or(Error::NotConnected)?;
+        {
+            let slot = context.client.lock().await;
+            if slot.is_none() {
+                return Err(Error::NotConnected);
+            }
+        }
 
         let args = Args::new(arguments);
         let script_path = args.required_s("run_practice_script", "script_path")?;
@@ -480,55 +669,54 @@ pub fn run_practice_script(context: ToolContext, arguments: Value) -> ToolFuture
         // other shape counts as absent (the handler does not schema-validate,
         // matching the shared accessor convention).
         let script_args = match args.value("script_args") {
-            Some(Value::Object(map)) => Some(map),
+            Some(Value::Object(map)) => Some(map.clone()),
             _ => None,
         };
 
-        // T32 aborts LF-only scripts (see [`script_path_for_t32`]); run a
-        // CRLF copy when needed so scripts from Linux toolchains just work.
-        let do_path = script_path_for_t32(&script_path, next_script_id());
+        // T32 aborts LF-only scripts; read, validate and normalize off the
+        // runtime and without the instance lock.
+        let path_text = script_path.clone();
+        let prepared = tokio::task::spawn_blocking(move || {
+            let source = read_script_file(Path::new(&path_text))?;
+            prepare_script(
+                &source,
+                &path_text,
+                next_script_id(),
+                script_args.as_ref(),
+                false,
+                &path_text,
+            )
+        })
+        .await
+        .map_err(|error| Error::Command(format!("script preparation task failed: {error}")))??;
+
+        // Keep the CRLF copy alive until `DO` completes. Fire-and-forget
+        // calls keep the (uniquely named) file: T32 may still be reading it.
+        let _temp = TempScript(if timeout == Some(Duration::ZERO) {
+            None
+        } else {
+            prepared.temp_copy.clone()
+        });
+
+        let mut slot = context.client.lock().await;
+        let client = slot.as_mut().ok_or(Error::NotConnected)?;
         run_script_file(
             client,
-            Path::new(&script_path),
-            &do_path,
+            &prepared.do_path,
+            &prepared.args_suffix,
             &script_path,
-            script_args,
             timeout,
-            false,
         )
         .await
     })
 }
 
-/// Enforce the `strict` execution policy's skill-script header gate.
-///
-/// The resolved script file is read and parsed: a malformed header keeps the
-/// regular header parse error (`ValueError`), while a missing header, a
-/// `"strict"` value other than `true`, or an unreadable file is a
-/// `ScriptPolicy` rejection. The caller runs this before any RCL request, so
-/// a refused script never reaches T32.
-fn require_strict_header(script_path: &Path, report_name: &str) -> Result<()> {
-    let message = || {
-        Error::ScriptPolicy(format!(
-            "script '{report_name}' is disabled by the 'strict' execution policy: declare \
-             \"strict\": true in its header"
-        ))
-    };
-    let bytes = std::fs::read(script_path).map_err(|_| message())?;
-    match parse_header(&bytes) {
-        Err(error) => Err(Error::InvalidArgument(error)),
-        Ok(Some(header)) if header.strict => Ok(()),
-        Ok(_) => Err(message()),
-    }
-}
-
 /// Shared script runner for `run_practice_script` and `run_skill_script`.
 ///
-/// `script_path` is the file whose header is validated; `do_path` is the
-/// exact path text placed after `DO` (quoted by the skill tool, raw for
-/// `run_practice_script`); `report_name` is the success-text subject. With
-/// `require_strict`, a header that does not declare `"strict": true` is
-/// refused before any request is sent.
+/// `do_path` is the exact path text placed after `DO` (quoted by the skill
+/// tool, raw for `run_practice_script`); `args_suffix` is the rendered
+/// declarative argument line. All filesystem and policy work happens in
+/// [`prepare_script`] before the caller takes the instance lock.
 ///
 /// Waiting mode (`timeout` > 0) also detects script aborts: T32 answers an
 /// aborting script's `DO` with an RCL success and only writes error-typed
@@ -536,26 +724,11 @@ fn require_strict_header(script_path: &Path, report_name: &str) -> Result<()> {
 /// the `DO` and the area is drained afterwards (see [`ScriptMessageScan`]).
 pub(crate) async fn run_script_file(
     client: &mut RclClient,
-    script_path: &Path,
     do_path: &str,
+    args_suffix: &str,
     report_name: &str,
-    script_args: Option<&Map<String, Value>>,
     timeout: Option<Duration>,
-    require_strict: bool,
 ) -> Result<ToolOutput> {
-    if require_strict {
-        require_strict_header(script_path, report_name)?;
-    }
-    // Declarative header validation and argument passing (P0-2/P0-3 in
-    // `docs/official-t32mcp-review.md`; behavior frozen by
-    // `docs/tool-spec.md` §脚本头部声明式校验). Only `script_args`
-    // invocations reach the filesystem; without it the pre-header
-    // behavior is unchanged byte-for-byte.
-    let args_suffix = match script_args {
-        Some(script_args) => script_arguments_suffix(script_path, script_args)?,
-        None => String::new(),
-    };
-
     // Fire-and-forget does not wait for the DO response, so there is no
     // completion to verify and no message window to attribute lines to.
     // The success text stays as frozen by the tool contract.
@@ -619,10 +792,13 @@ pub fn get_practice_macro(context: ToolContext, arguments: Value) -> ToolFuture 
         // script is generated and DO'd; its PRINT output becomes the message
         // line.
         let id = MACRO_SCRIPT_COUNTER.fetch_add(1, Ordering::Relaxed) + 1;
-        let path = std::env::temp_dir().join(format!("t32-mcp-macro-{id}.cmm"));
-        std::fs::write(&path, macro_reader_script(&name)).map_err(|error| {
-            Error::Practice(format!("cannot write macro reader script: {error}"))
-        })?;
+        let path = write_temp_script("t32-mcp-macro", id, macro_reader_script(&name).as_bytes())
+            .map_err(|error| {
+                Error::Practice(format!("cannot write macro reader script: {error}"))
+            })?;
+        // Remove the reader on every exit path, including `?` errors and the
+        // polling timeout.
+        let _temp = TempScript(Some(path.clone()));
 
         // The official T32_GetMessageString example clears the message line
         // with a bare `PRINT` ("delete previous outputs") first, so any
@@ -638,7 +814,7 @@ pub fn get_practice_macro(context: ToolContext, arguments: Value) -> ToolFuture 
         // before the script finishes, so poll until the reader script's line
         // shows up.
         let deadline = std::time::Instant::now() + MACRO_POLL_WINDOW;
-        let result = loop {
+        loop {
             let message = client.message().await?;
             if is_error_typed(message.kind) {
                 break Err(Error::Practice(format!(
@@ -658,9 +834,7 @@ pub fn get_practice_macro(context: ToolContext, arguments: Value) -> ToolFuture 
                 )));
             }
             tokio::time::sleep(MACRO_POLL_INTERVAL).await;
-        };
-        let _ = std::fs::remove_file(&path);
-        result
+        }
     })
 }
 

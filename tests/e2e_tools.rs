@@ -23,7 +23,9 @@ use std::time::Duration;
 
 use lauterbach_trace32_mcp::config::{Config, Protocol};
 use lauterbach_trace32_mcp::mcp::T32Server;
+use lauterbach_trace32_mcp::model::{Breakpoint, BreakpointKind};
 use lauterbach_trace32_mcp::tools::connection::message_note;
+use lauterbach_trace32_mcp::wire::Reader;
 use rmcp::model::{CallToolRequestParams, CallToolResult, ClientConfig};
 use rmcp::service::RunningService;
 use rmcp::{RoleClient, ServiceExt};
@@ -2055,6 +2057,50 @@ async fn delete_breakpoint_verifies_before_and_after() {
 
     let text = text_of(&call_raw(&client, "delete_breakpoint", json!({"address": "0x1000"})).await);
     assert_eq!(text, "Breakpoint at 0x1000 deleted.");
+
+    client.cancel().await.expect("cancel client");
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn delete_breakpoint_deletes_every_kind_at_the_address() {
+    // A PROGRAM and a READ breakpoint can coexist at one address. TRACE32
+    // matches the deletion against the type of the delete object, so the
+    // call must delete every kind the pre-list reports.
+    let kinds = Arc::new(std::sync::Mutex::new(Vec::<BreakpointKind>::new()));
+    let server_kinds = Arc::clone(&kinds);
+    let lists = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let server_lists = Arc::clone(&lists);
+    let (client, server, _connected) =
+        setup(move |request| match (request.command, request.option) {
+            (0x74, 0x64) => {
+                let nth = server_lists.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                if nth == 0 {
+                    (
+                        0,
+                        breakpoint_list_payload(&[(0x1000, true, 1, 0), (0x1000, true, 2, 0)]),
+                    )
+                } else {
+                    (0, breakpoint_list_payload(&[]))
+                }
+            }
+            (0x74, 0x45) => {
+                let mut reader = Reader::new(&request.data[2..]);
+                let breakpoint = Breakpoint::decode(&mut reader).expect("decode delete object");
+                server_kinds.lock().unwrap().push(breakpoint.kind);
+                (0, Vec::new())
+            }
+            _ => (90, b"unexpected request".to_vec()),
+        })
+        .await;
+
+    let text = text_of(&call_raw(&client, "delete_breakpoint", json!({"address": "0x1000"})).await);
+    assert_eq!(text, "Breakpoint at 0x1000 deleted.");
+
+    let got = kinds.lock().unwrap().clone();
+    assert_eq!(got.len(), 2, "one delete per kind: {got:?}");
+    assert!(got.contains(&BreakpointKind::Program), "{got:?}");
+    assert!(got.contains(&BreakpointKind::Read), "{got:?}");
 
     client.cancel().await.expect("cancel client");
     server.await.unwrap();

@@ -17,6 +17,29 @@ use crate::tools::args::Args;
 use crate::tools::{ToolContext, ToolDef, ToolFuture, ToolOutput};
 use crate::util::parse_int;
 
+/// Whether `name` is safe to splice into `Var.VALUE(<name>)` /
+/// `Var.Assign <name>=...`.
+///
+/// TRACE32's expression channel accepts function calls, so an unvalidated
+/// name would let a Read-class tool execute target code under the readonly
+/// policy. The allowed set covers identifier, member, scope and array-index
+/// forms (`main\counter`, `s.field`, `arr[3]`, `ns::var`) while excluding
+/// parentheses, quotes, operators and whitespace.
+pub fn valid_variable_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.chars().all(|character| {
+            character.is_ascii_alphanumeric()
+                || matches!(character, '_' | '.' | ':' | '\\' | '[' | ']')
+        })
+}
+
+/// The frozen `ValueError` message for a rejected variable name.
+pub fn invalid_variable_name(name: &str) -> Error {
+    Error::InvalidArgument(format!(
+        "invalid variable name: {name:?} (allowed: ASCII letters, digits, and '_ . : \\ [ ]' characters)"
+    ))
+}
+
 /// Build the `{name, value}` result shared by the read and write tools.
 pub fn variable_result(name: &str, value: Value) -> Value {
     json!({
@@ -69,6 +92,9 @@ pub fn read_variable(context: ToolContext, arguments: Value) -> ToolFuture {
 
         let args = Args::new(arguments);
         let name = args.required_s("read_variable", "name")?;
+        if !valid_variable_name(&name) {
+            return Err(invalid_variable_name(&name));
+        }
         let value = client.read_variable(&name).await?;
         Ok(ToolOutput::Json(variable_result(&name, value)))
     })
@@ -82,6 +108,9 @@ pub fn write_variable(context: ToolContext, arguments: Value) -> ToolFuture {
 
         let args = Args::new(arguments);
         let name = args.required_s("write_variable", "name")?;
+        if !valid_variable_name(&name) {
+            return Err(invalid_variable_name(&name));
+        }
         let value = args
             .value("value")
             .cloned()

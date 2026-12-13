@@ -168,9 +168,9 @@ Execution policy
   only the passive whitelist, and calling any other tool fails with a
   PolicyError result. The available tools are connect, disconnect, ping,
   get_state, get_message, get_system_info, get_trace_state, read_trace,
-  get_window_content, get_practice_state, list_trace32_docs,
-  search_trace32_docs, address_translate, list_per_files, per_read_register,
-  and run_skill_script.
+  get_practice_state, list_trace32_docs, search_trace32_docs,
+  address_translate, list_per_files, per_read_register, and
+  run_skill_script.
 - `get_system_info` rejects `include_registers` under this policy: there is no
   register snapshot tool.
 - `run_skill_script` only runs skill scripts whose header declares

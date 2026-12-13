@@ -20,6 +20,7 @@ use rmcp::model::{
 };
 use rmcp::service::RequestContext;
 use rmcp::{ErrorData as McpError, RoleServer};
+use serde_json::Value;
 use tokio::sync::Mutex;
 
 use crate::config::Config;
@@ -29,6 +30,7 @@ use crate::mcp::resources::{self, Hints};
 use crate::rcl::RclClient;
 use crate::tools::args::Args;
 use crate::tools::instance::{ClientSlot, InstanceRegistry};
+use crate::tools::policy::ExecutionPolicy;
 use crate::tools::{self, ToolContext, ToolOutput};
 use crate::util::expand_tilde;
 
@@ -234,6 +236,58 @@ fn resolve_connect_instance(arguments: &serde_json::Value, config: &Config) -> R
     }
 }
 
+/// Policy gates that must run before any lazy dial.
+///
+/// The handlers keep their own copies of these gates for direct calls; this
+/// pre-dispatch check exists so a refused call never opens a session on a
+/// non-default instance (`docs/tool-spec.md`: a policy denial sends no RCL
+/// request). It only reports gates that certainly deny: argument and
+/// resolution errors stay in the handlers, preserving their frozen error
+/// precedence.
+///
+/// The default instance never dials during dispatch, so its calls skip the
+/// preflight and keep the handlers' ordering (`RuntimeError(not connected)`
+/// precedes every argument and policy check).
+async fn preflight_policy(
+    name: &str,
+    arguments: &Value,
+    config: Arc<Config>,
+    port: u16,
+) -> Result<Result<(), Error>, McpError> {
+    if config.execution_policy != ExecutionPolicy::Strict || port == config.port {
+        return Ok(Ok(()));
+    }
+    match name {
+        "get_system_info" => {
+            let include_registers = Args::new(arguments.clone())
+                .b("include_registers")
+                .unwrap_or(false);
+            Ok(if include_registers {
+                Err(Error::Policy(
+                    "get_system_info.include_registers".to_owned(),
+                    "strict".to_owned(),
+                ))
+            } else {
+                Ok(())
+            })
+        }
+        "run_skill_script" => {
+            // Discovery and the header read touch the filesystem; keep them
+            // off the runtime worker.
+            let arguments = arguments.clone();
+            let result = tokio::task::spawn_blocking(move || {
+                tools::skills::preflight_strict(&config, &arguments)
+            })
+            .await
+            .map_err(|error| {
+                McpError::internal_error(format!("policy preflight task failed: {error}"), None)
+            })?;
+            Ok(result)
+        }
+        _ => Ok(Ok(())),
+    }
+}
+
 impl ServerHandler for T32Server {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(
@@ -308,6 +362,15 @@ impl ServerHandler for T32Server {
                 Err(error) => return Ok(error_result(&error).into()),
             }
         };
+
+        // Parameter/header policy gates run before any lazy dial: a call the
+        // policy will refuse must not open a session on a non-default
+        // instance.
+        match preflight_policy(name, &arguments, Arc::clone(&self.config), port).await {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => return Ok(error_result(&error).into()),
+            Err(error) => return Err(error),
+        }
 
         let client = {
             let mut registry = self.registry.lock().await;
