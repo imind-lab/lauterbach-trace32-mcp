@@ -58,6 +58,13 @@ pub struct Cli {
     #[arg(short, long, value_name = "PORT")]
     pub port: Option<u16>,
 
+    /// Additional TRACE32 instance Remote API port (repeatable).
+    ///
+    /// Kept as strings so invalid values surface as [`ConfigError::Env`]
+    /// naming `--instance`, not as a generic clap parse error.
+    #[arg(long = "instance", value_name = "PORT")]
+    pub instances: Vec<String>,
+
     /// Transport protocol (TCP or UDP).
     #[arg(long, value_parser = ["TCP", "UDP"], value_name = "PROTOCOL")]
     pub protocol: Option<String>,
@@ -110,6 +117,7 @@ impl std::fmt::Debug for Cli {
         f.debug_struct("Cli")
             .field("host", &self.host)
             .field("port", &self.port)
+            .field("instances", &self.instances)
             .field("protocol", &self.protocol)
             .field("timeout", &self.timeout)
             .field("execution_policy", &self.execution_policy)
@@ -130,6 +138,9 @@ impl std::fmt::Debug for Cli {
 pub struct Config {
     pub host: String,
     pub port: u16,
+    /// Additional instance ports, excluding `port`, deduplicated in
+    /// first-seen order.
+    pub instances: Vec<u16>,
     pub protocol: Protocol,
     pub timeout: Duration,
     pub execution_policy: ExecutionPolicy,
@@ -150,6 +161,7 @@ impl std::fmt::Debug for Config {
         f.debug_struct("Config")
             .field("host", &self.host)
             .field("port", &self.port)
+            .field("instances", &self.instances)
             .field("protocol", &self.protocol)
             .field("timeout", &self.timeout)
             .field("execution_policy", &self.execution_policy)
@@ -223,6 +235,50 @@ impl Config {
                 })?,
                 None => 20000,
             },
+        };
+
+        // Additional instance ports: one or more `--instance` values replace
+        // the environment entirely; otherwise `T32_INSTANCES` is a
+        // comma-separated list. Entries are trimmed, empty entries are
+        // dropped, and each must be a non-zero `u16`. The resolved default
+        // port is not repeated in the extra list, and duplicates collapse in
+        // first-seen order. Invalid values surface as configuration errors
+        // naming their source, never as clap parse errors.
+        let parse_instance_ports =
+            |values: Vec<String>, name: &'static str| -> Result<Vec<u16>, ConfigError> {
+                let mut parsed = Vec::new();
+                for value in values {
+                    let value = value.trim();
+                    if value.is_empty() {
+                        continue;
+                    }
+                    let instance_port: u16 = value.parse().map_err(|_| ConfigError::Env {
+                        name,
+                        value: value.to_owned(),
+                    })?;
+                    if instance_port == 0 {
+                        return Err(ConfigError::Env {
+                            name,
+                            value: value.to_owned(),
+                        });
+                    }
+                    if instance_port != port && !parsed.contains(&instance_port) {
+                        parsed.push(instance_port);
+                    }
+                }
+                Ok(parsed)
+            };
+
+        let instances = if !cli.instances.is_empty() {
+            parse_instance_ports(cli.instances.clone(), "--instance")?
+        } else {
+            match env("T32_INSTANCES") {
+                Some(raw) => parse_instance_ports(
+                    raw.split(',').map(str::to_owned).collect(),
+                    "T32_INSTANCES",
+                )?,
+                None => Vec::new(),
+            }
         };
 
         let protocol = match cli.protocol {
@@ -374,6 +430,7 @@ impl Config {
         Ok(Self {
             host,
             port,
+            instances,
             protocol,
             timeout,
             execution_policy,

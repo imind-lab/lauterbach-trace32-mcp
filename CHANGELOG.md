@@ -17,6 +17,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Origin 白名单；未配置 `--bind` 时保持 stdio。
 - MCP Streamable HTTP 传输（`/mcp`）：rmcp 服务 + axum 监听；Bearer 认证中间件
   与始终启用的 Origin 白名单校验；HTTP 会话共享同一 TRACE32 连接槽。
+- 多实例配置：`--instance PORT`（可重复）/ `T32_INSTANCES`（逗号分隔）声明额外
+  TRACE32 实例端口；默认端口自动排除，去重并保留首次出现顺序，0 或非 u16 值
+  为配置错误（错误点名来源选项）。
 
 ### Changed
 - 默认传输仍为 stdio；`--bind` 切换为 Streamable HTTP。

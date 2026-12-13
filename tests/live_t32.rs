@@ -98,6 +98,7 @@ fn live_config() -> Config {
         bind: None,
         token: None,
         allow_origins: Vec::new(),
+        instances: Vec::new(),
         verbose: 0,
     }
 }

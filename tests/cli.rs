@@ -152,6 +152,103 @@ fn invalid_environment_values_are_errors() {
 }
 
 #[test]
+fn instance_ports_default_to_empty() {
+    assert!(parse(&[]).instances.is_empty());
+}
+
+#[test]
+fn instance_ports_accept_repeats_and_drop_the_default_port() {
+    let c = parse(&[
+        "--port",
+        "20000",
+        "--instance",
+        "20001",
+        "--instance",
+        "20000",
+        "--instance",
+        "20001",
+    ]);
+    assert_eq!(c.instances, vec![20001]);
+}
+
+#[test]
+fn instance_ports_exclude_the_resolved_default_port() {
+    // The port dropped from the extra list is the resolved default, which
+    // `--port` can move away from 20000.
+    let c = parse(&[
+        "--port",
+        "21000",
+        "--instance",
+        "21000",
+        "--instance",
+        "20000",
+    ]);
+    assert_eq!(c.instances, vec![20000]);
+}
+
+#[test]
+fn instance_ports_read_the_environment_and_cli_wins() {
+    let cli = Cli::try_parse_from(["lauterbach-trace32-mcp"]).expect("parse");
+    let c = Config::resolve(cli, |name| {
+        (name == "T32_INSTANCES").then(|| "20002, 20003".to_owned())
+    })
+    .expect("resolve");
+    assert_eq!(c.instances, vec![20002, 20003]);
+
+    let cli =
+        Cli::try_parse_from(["lauterbach-trace32-mcp", "--instance", "20004"]).expect("parse");
+    let c = Config::resolve(cli, |name| {
+        (name == "T32_INSTANCES").then(|| "20002".to_owned())
+    })
+    .expect("resolve");
+    assert_eq!(c.instances, vec![20004]);
+}
+
+#[test]
+fn instance_ports_drop_empty_entries_and_keep_first_seen_order() {
+    let cli = Cli::try_parse_from([
+        "lauterbach-trace32-mcp",
+        "--instance",
+        "20003",
+        "--instance",
+        "  ",
+        "--instance",
+        "20001",
+        "--instance",
+        "20003",
+    ])
+    .expect("parse");
+    let c = Config::resolve(cli, |_| None).expect("resolve");
+    assert_eq!(c.instances, vec![20003, 20001]);
+
+    let cli = Cli::try_parse_from(["lauterbach-trace32-mcp"]).expect("parse");
+    let c = Config::resolve(cli, |name| {
+        (name == "T32_INSTANCES").then(|| "20003,, 20001, 20003".to_owned())
+    })
+    .expect("resolve");
+    assert_eq!(c.instances, vec![20003, 20001]);
+}
+
+#[test]
+fn instance_zero_and_out_of_range_are_rejected() {
+    assert!(Config::from_iter(["lauterbach-trace32-mcp", "--instance", "0"]).is_err());
+    assert!(Config::from_iter(["lauterbach-trace32-mcp", "--instance", "70000"]).is_err());
+
+    // The error names the option the value came from, never a generic clap
+    // message, and echoes the offending value.
+    let error = Config::from_iter(["lauterbach-trace32-mcp", "--instance", "0"])
+        .expect_err("zero is not a valid port");
+    assert_eq!(error.to_string(), "invalid value for --instance: 0");
+
+    let cli = Cli::try_parse_from(["lauterbach-trace32-mcp"]).expect("parse");
+    let error = Config::resolve(cli, |name| {
+        (name == "T32_INSTANCES").then(|| "20002,nope".to_owned())
+    })
+    .expect_err("non-numeric environment entry");
+    assert_eq!(error.to_string(), "invalid value for T32_INSTANCES: nope");
+}
+
+#[test]
 fn extreme_timeouts_do_not_panic() {
     // Non-finite values fall back to the default; finite-but-absurd values
     // clamp to the one-hour upper bound instead of panicking or becoming a

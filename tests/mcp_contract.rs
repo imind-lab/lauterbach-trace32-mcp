@@ -62,6 +62,7 @@ fn test_config(t32_dir: PathBuf, hints: Option<PathBuf>) -> Config {
         bind: None,
         token: None,
         allow_origins: Vec::new(),
+        instances: Vec::new(),
         verbose: 0,
     }
 }

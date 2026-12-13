@@ -247,6 +247,7 @@ fn e2e_config(port: u16, t32_dir: PathBuf) -> Config {
         bind: None,
         token: None,
         allow_origins: Vec::new(),
+        instances: Vec::new(),
         verbose: 0,
     }
 }

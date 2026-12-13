@@ -37,6 +37,7 @@ fn config() -> Config {
         bind: None,
         token: None,
         allow_origins: Vec::new(),
+        instances: Vec::new(),
     }
 }
 
