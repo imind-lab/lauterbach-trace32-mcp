@@ -2224,6 +2224,26 @@ async fn get_state_returns_state_code_and_frozen_label() {
 }
 
 #[tokio::test]
+async fn json_object_results_carry_structured_content() {
+    let (client, server, _connected) = setup(|request| match (request.command, request.option) {
+        (0x74, 0x10) => (0, vec![2]),
+        _ => (90, b"unexpected request".to_vec()),
+    })
+    .await;
+
+    let result = call_raw(&client, "get_state", json!({})).await;
+    assert_eq!(result.is_error, Some(false));
+    assert_eq!(
+        result.structured_content,
+        Some(json!({"state": 2, "state_name": "stopped"}))
+    );
+    assert_eq!(text_of(&result), r#"{"state":2,"state_name":"stopped"}"#);
+
+    client.cancel().await.expect("cancel client");
+    server.await.unwrap();
+}
+
+#[tokio::test]
 async fn get_message_returns_text_type_and_breakpoint_note() {
     let text = "breakpoint configuration invalid";
     let mut payload = Vec::new();

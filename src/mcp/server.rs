@@ -205,12 +205,9 @@ impl ServerHandler for T32Server {
             Ok(ToolOutput::Text(text)) => {
                 Ok(CallToolResult::success(vec![ContentBlock::text(text)]).into())
             }
-            Ok(ToolOutput::Json(value)) => match serde_json::to_string(&value) {
-                Ok(text) => Ok(CallToolResult::success(vec![ContentBlock::text(text)]).into()),
-                Err(error) => {
-                    let error = Error::Command(format!("failed to serialize tool result: {error}"));
-                    Ok(error_result(&error).into())
-                }
+            Ok(ToolOutput::Json(value)) => match json_tool_result(value) {
+                Ok(result) => Ok(result.into()),
+                Err(error) => Ok(error_result(&error).into()),
             },
             Err(error) => Ok(error_result(&error).into()),
         }
@@ -245,6 +242,19 @@ impl ServerHandler for T32Server {
         )
         .await
     }
+}
+
+/// Map a JSON tool output to an MCP result: JSON object values are also
+/// exposed as `structuredContent`; any other JSON value (array/scalar/null)
+/// stays text-only. Both paths put the same compact serialization in the
+/// text block, so existing text consumers see byte-identical output.
+pub fn json_tool_result(value: serde_json::Value) -> Result<CallToolResult, Error> {
+    if value.is_object() {
+        return Ok(CallToolResult::structured(value));
+    }
+    let text = serde_json::to_string(&value)
+        .map_err(|error| Error::Command(format!("failed to serialize tool result: {error}")))?;
+    Ok(CallToolResult::success(vec![ContentBlock::text(text)]))
 }
 
 /// Convert a handler error into the structured, `isError` tool result.

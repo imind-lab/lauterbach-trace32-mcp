@@ -21,6 +21,15 @@
 
 `suggestion` 在无建议时省略（当前仅 `NotImplementedError` 且未命中消息模式覆盖时会出现）。错误对象按键序 `error` → `message` → `suggestion`（结构体字段声明序，非字典序）。
 
+#### 结构化结果（structuredContent）
+
+- JSON 对象结果：`content[0].text` 与既有行为逐字节一致（紧凑 JSON），同时
+  携带 `structuredContent`，值为同一 JSON 对象；`text` 解析结果与
+  `structuredContent` 相等，客户端可任选其一。
+- 非对象 JSON 结果（数组/标量/null）不携带 `structuredContent`，仅 text 块；
+  当前 60 个工具均返回 JSON 对象，此分支为防御性定义。
+- 纯文本结果与错误结果不携带 `structuredContent`。
+
 #### JSON 键序与数值表示
 
 - 所有成功 JSON 对象按**键名字典序**（ASCII 升序）输出。本文件每个条目的字段都按该顺序列出。

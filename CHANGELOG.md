@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- JSON 对象工具结果同时携带 MCP `structuredContent`（`text` 内容逐字节不变，
+  非对象结果与错误结果保持 text-only）。
 
 ### Changed
 

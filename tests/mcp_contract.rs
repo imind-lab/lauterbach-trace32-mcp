@@ -115,6 +115,7 @@ async fn unknown_tool_returns_a_structured_error_result() {
     let request = CallToolRequestParams::new("no_such_tool");
     let result = client.call_tool(request).await.expect("call tool");
     assert_eq!(result.is_error, Some(true));
+    assert_eq!(result.structured_content, None);
 
     let text = text_of(&result).to_owned();
     let payload: Value = serde_json::from_str(&text).expect("error payload must be JSON");
@@ -456,4 +457,21 @@ async fn strict_policy_advertises_only_the_whitelist() {
     );
 
     client.cancel().await.expect("cancel client");
+}
+
+#[test]
+fn json_tool_results_add_structured_content_only_for_objects() {
+    use lauterbach_trace32_mcp::mcp::server::json_tool_result;
+    use serde_json::json;
+
+    let object = json!({"state": 2, "state_name": "stopped"});
+    let result = json_tool_result(object.clone()).expect("object results cannot fail to serialize");
+    assert_eq!(result.structured_content, Some(object.clone()));
+    assert_eq!(text_of(&result), object.to_string());
+    assert_eq!(result.is_error, Some(false));
+
+    let array = json!([1, 2, 3]);
+    let result = json_tool_result(array).expect("array results cannot fail to serialize");
+    assert_eq!(result.structured_content, None);
+    assert_eq!(text_of(&result), "[1,2,3]");
 }
