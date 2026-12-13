@@ -46,6 +46,11 @@ scripts, and browse peripheral registers without leaving the conversation.
 - `trace32://hints` — debugging notes supplied by the user, also appended to
   the server instructions at startup.
 
+**Transport options.** The default transport is stdio. `--bind IP:PORT` serves
+the same 60 tools over MCP Streamable HTTP at the fixed `/mcp` endpoint, with
+an optional Bearer token and an Origin allowlist (see
+[HTTP transport](#http-transport)).
+
 **Structured failures.** Every failed tool call returns an `isError` result
 whose text is `{error, message, suggestion}` JSON. Suggestions are derived from
 the typed error and, when the TRACE32 message matches a known pattern, from
@@ -152,6 +157,55 @@ cargo run --release -- --host localhost --port 20000
 
 Diagnostics go to **stderr**; stdout carries only the MCP JSON-RPC stream.
 
+### HTTP transport
+
+Passing `--bind IP:PORT` switches the server from stdio to the MCP Streamable
+HTTP transport on the fixed `/mcp` endpoint:
+
+```bash
+# Loopback deployment; a token is optional on loopback
+lauterbach-trace32-mcp --bind 127.0.0.1:8000
+```
+
+A non-loopback bind is refused at startup unless a non-empty Bearer token and
+at least one allowed Origin are configured:
+
+```bash
+lauterbach-trace32-mcp --bind 0.0.0.0:8000 \
+  --token "change-me" \
+  --allow-origin https://app.example
+```
+
+`--token` and `--allow-origin` only apply to the HTTP transport; supplying
+either without `--bind` is a startup error, so a misplaced security option
+cannot be silently ignored.
+
+Every request must send `Authorization: Bearer <token>` when a token is
+configured; a missing or wrong token is answered with `401 Unauthorized` and
+`WWW-Authenticate: Bearer` before any MCP processing. The token never appears
+in logs or error messages.
+
+Origin validation is always enabled. A request that carries an `Origin` header
+must exactly match one of the `--allow-origin` values. With no allowlist
+configured, every request carrying an `Origin` header is refused with
+`403 Forbidden`; requests without an `Origin` header (command-line MCP
+clients) pass. This mirrors the official t32mcp behavior of rejecting
+browser-originated requests by default.
+
+When the bind address is a concrete IP (loopback included), the `Host` header
+must be the bind IP, `localhost`, `127.0.0.1`, or `::1`. Binding an unspecified
+address (`0.0.0.0`/`::`) disables `Host` validation because the public host
+name is deployment-specific; the Bearer token and Origin allowlist then carry
+the security boundary.
+
+All HTTP sessions share the single TRACE32 RCL connection slot, so one debugger
+session serves every client.
+
+The server does not implement TLS. For network deployments, terminate TLS in a
+reverse proxy (for example nginx or Caddy) that forwards to a loopback bind
+(optionally requiring the token and Origin there as well), and point the MCP
+client at `https://<proxy-host>/mcp`.
+
 ### CLI options
 
 | Option | Short | Environment variable | Default | Purpose |
@@ -164,6 +218,9 @@ Diagnostics go to **stderr**; stdout carries only the MCP JSON-RPC stream.
 | `--hints` | | `T32_HINTS` | none | Hints file or directory (see [User hints](#user-hints)) |
 | `--skills` | | `T32_SKILLS` | none | Skill root directories (repeatable; see [Skills](#skills)) |
 | `--cache-dir` | | `T32_CACHE_DIR` | `~/.cache/lauterbach-trace32-mcp` | Directory for cached PDF text |
+| `--bind` | | `T32_BIND` | none | Bind address (`IP:PORT`) for MCP Streamable HTTP; omit for stdio |
+| `--token` | | `T32_TOKEN` | none | Bearer token required on every HTTP request |
+| `--allow-origin` | | `T32_ALLOW_ORIGINS` | none | Allowed browser `Origin` (repeatable; comma-separated in the environment) |
 | `--verbose` | `-v` | | off | Verbosity; repeat the flag for more detail |
 
 Command-line values take precedence over environment variables, which take
@@ -1007,7 +1064,7 @@ later `run_skill_script` probe has not been executed yet).
 
 | Path | Contents |
 |---|---|
-| `src/main.rs` | CLI entry point: configuration, stderr logging, stdio MCP server |
+| `src/main.rs` | CLI entry point: configuration, stderr logging, and transport selection (stdio or HTTP) |
 | `src/lib.rs` | Library target exports used by integration tests |
 | `src/config.rs` | CLI/environment configuration and defaults |
 | `src/skills.rs` | Skill discovery, containment checks, and manifest rendering |
@@ -1018,7 +1075,7 @@ later `run_skill_script` probe has not been executed yet).
 | `src/util/` | Hex/ASCII helpers, typed memory conversion, cached PDF extraction |
 | `src/schema/` | JSON declarations for all 60 tools, grouped by category |
 | `src/tools/` | Tool handlers and the dispatch registry, grouped by category |
-| `src/mcp/` | `ServerHandler`, resources (docs, skills, hints), hints loading, and server instructions |
+| `src/mcp/` | `ServerHandler`, resources (docs, skills, hints), hints loading, server instructions, and the Streamable HTTP transport |
 | `tests/` | Wire/RCL/model/util contract tests, skill discovery and tool tests, tool and MCP contract tests, CLI and stdio smoke tests; opt-in live tests (`integration_t32` connectivity, `live_t32` full 60-tool harness, `live_probe` hardware-behavior probes) |
 | `scripts/` | `check_licenses.py` (license gate), `generate_third_party_notices.py`, `release_verify.py` (release-binary end-to-end verification) |
 | `docs/protocol-spec.md` | Remote API wire protocol specification |

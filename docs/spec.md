@@ -30,17 +30,21 @@ MCP Resources（`trace32://docs`、`trace32://skills[/<name>]`、`trace32://hint
 - **MCP Resources**：`trace32://docs/<filename>`、`trace32://skills`、
   `trace32://skills/<name>`、`trace32://hints`（`src/mcp/resources.rs`，
   技能发现与路径校验在 `src/skills.rs`）；
-- **stdio transport** 的 MCP 服务进程；TRACE32 侧经 Remote API（TCP/UDP，默认
-  `localhost:20000`）通信；
-- 唯一 MCP SDK 依赖 `rmcp` 3.12.x；协议层仅用 `tokio` + `std`。
-- `rmcp` 的生产依赖只启用 `transport-io`，dev-dependencies 额外启用 `client`
-  供进程内 MCP 资源测试使用（dev-only 例外，经 Task 15 ledger 裁定批准）。
+- **MCP 传输**：默认 stdio；`--bind IP:PORT` 时切换为 Streamable HTTP（端点固定
+  `/mcp`，可选 Bearer token 与 Origin 白名单）的 MCP 服务进程；TRACE32 侧经
+  Remote API（TCP/UDP，默认 `localhost:20000`）通信；
+- 唯一 MCP SDK 依赖 `rmcp` 3.12.x；协议层仅用 `tokio` + `std`；HTTP 监听由
+  `axum` 0.8 承载。
+- `rmcp` 的生产依赖启用 `transport-io` 与 `transport-streamable-http-server`，
+  dev-dependencies 额外启用 `client` 与
+  `transport-streamable-http-client-reqwest` 供进程内 MCP 资源/HTTP 端到端测试
+  使用（dev-only 例外，经 Task 15 ledger 裁定批准）。
 
 ## 3. 模块布局
 
 | 模块 | 职责 | 关键类型/入口 |
 |---|---|---|
-| `src/main.rs` | CLI 入口：配置解析、stderr 日志、启动并运行 stdio 服务 | `main`, `log_level` |
+| `src/main.rs` | CLI 入口：配置解析、stderr 日志、按 `--bind` 启动 stdio 或 Streamable HTTP 服务 | `main`, `log_level` |
 | `src/lib.rs` | 库导出，供集成测试访问内部模块 | `config` `wire` `rcl` `model` `error` `util` `schema` `tools` `mcp` |
 | `src/config.rs` | CLI/环境变量优先级、默认值、超时钳制 | `Cli`, `Config`, `Protocol` |
 | `src/skills.rs` | 技能发现、路径包含性校验、脚本解析与清单渲染 | `SkillCatalog`, `Skill`, `valid_name` |
@@ -51,7 +55,7 @@ MCP Resources（`trace32://docs`、`trace32://skills[/<name>]`、`trace32://hint
 | `src/util/` | 纯函数与本地文件辅助 | `hex_dump`/`parse_int`, `encode_typed`/`decode_typed`, `PdfCache`, `expand_tilde` |
 | `src/schema/` | 60 个工具的 JSON Schema 声明（按类别分文件） | `schema::all()` |
 | `src/tools/` | 工具 handler、参数取值、分派注册表（按类别分文件） | `ToolContext`, `ToolOutput`, `ToolDef`, `registry()` |
-| `src/mcp/` | `ServerHandler`、资源（docs/skills/hints）、server instructions | `T32Server`, `serve`, `resources::read`, `instructions` |
+| `src/mcp/` | `ServerHandler`、资源（docs/skills/hints）、server instructions、Streamable HTTP 传输 | `T32Server`, `serve`, `http::serve_http`, `resources::read`, `instructions` |
 
 依赖方向自下而上：`wire → model/rcl → error/util → schema/tools → mcp → main`。
 `wire` 与 `model` 不依赖活动调试会话；`schema` 只声明形状；`tools` 通过
@@ -76,6 +80,14 @@ MCP Resources（`trace32://docs`、`trace32://skills[/<name>]`、`trace32://hint
    deadline；PDF 文本缓存以 MD5 校验并在同目录原子替换。
 6. **并发**：每个 MCP 调用由 rmcp 分派到独立 tokio task；共享状态仅经
    `Arc<Mutex<...>>` 访问。
+7. **HTTP 传输（`--bind`）**：端点固定 `/mcp`；Bearer 中间件先于 MCP 处理
+   （缺失/错误 token 回 401 + `WWW-Authenticate: Bearer`；token 用常量时间比较，
+   不进日志/错误消息）；Origin 校验始终启用；非回环绑定要求非空 token + 至少一个
+   allow-origin；具体 IP/回环绑定的 Host 白名单为绑定 IP 与回环名，
+   `0.0.0.0`/`::` 关闭 Host 校验（由 token + Origin 承担防护）。rmcp 服务工厂
+   返回 `T32Server` 克隆，故所有 HTTP 会话共享同一
+   `Arc<Mutex<Option<RclClient>>>` 连接槽，单连接串行语义不变；项目不实现 TLS
+   （网络部署置于 TLS 反向代理之后）。
 
 ## 5. 工具与资源的分层
 
@@ -109,6 +121,7 @@ MCP Resources（`trace32://docs`、`trace32://skills[/<name>]`、`trace32://hint
 | 错误 | `tests/error_contract.rs` |
 | 冻结契约 | `tests/schema_contract.rs`、`tests/compat_contract.rs` |
 | MCP 表面 | `tests/mcp_contract.rs`、`tests/resources_contract.rs` |
+| HTTP 传输 | `tests/mcp_http.rs`（Bearer 解析与 rmcp Origin/Host 配置映射）、`tests/http_transport.rs`（真实 rmcp 客户端：token/Origin/进程级 `--bind`） |
 | 工具 handler | `tests/tools_*.rs`（纯辅助 + 回环/空连接路径） |
 | 进程冒烟 | `tests/smoke.rs`、`tests/smoke_stdio.rs` |
 | 真机联调 | `tests/integration_t32.rs`（连接冒烟）、`tests/live_t32.rs`（60 工具全量 harness）、`tests/live_probe.rs`（硬件行为探针）——均 `#[ignore]`，需 `T32_INTEGRATION=1`；结果记录于 `docs/live-verification-report.md`（脚本消息通道审计见 `docs/message-channel-audit.md`，其探针记录位为该报告 §18，待执行） |

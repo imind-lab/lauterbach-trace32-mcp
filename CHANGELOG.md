@@ -19,8 +19,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   与始终启用的 Origin 白名单校验；HTTP 会话共享同一 TRACE32 连接槽。
 
 ### Changed
+- 默认传输仍为 stdio；`--bind` 切换为 Streamable HTTP。
 
 ### Fixed
+- `Cli` 的 `Debug` 输出与 `Config` 一致，将 Bearer token 显示为 `<redacted>`，
+  避免 `{:?}` 调试输出泄漏凭据。
 
 ## [0.1.0] - 2026-12-13
 

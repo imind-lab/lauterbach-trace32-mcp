@@ -3,9 +3,10 @@
 //! MCP Streamable HTTP transport: rmcp service, Origin-host policy, and
 //! Bearer authentication.
 //!
-//! Security model (mirrors the official t32mcp HTTP transport): the server
-//! binds loopback by default; a non-loopback bind is refused at startup
-//! unless a Bearer token and an Origin allowlist are configured. Origin
+//! Security model (mirrors the official t32mcp HTTP transport): this crate's
+//! default transport is stdio; when `--bind` enables HTTP, loopback is the
+//! intended deployment and a non-loopback bind is refused at startup unless
+//! a Bearer token and an Origin allowlist are configured. Origin
 //! validation is always enforced, so a request carrying a non-allowlisted
 //! `Origin` header is rejected even on loopback and even without a token;
 //! requests without an `Origin` header (CLI clients) pass. TLS is out of

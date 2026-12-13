@@ -24,7 +24,11 @@ relies on the MIT or Apache-2.0 option; the LGPL-2.1-or-later option of
 | `anstyle-parse` | 1.0.1 | MIT OR Apache-2.0 |
 | `anstyle-query` | 1.1.6 | MIT OR Apache-2.0 |
 | `anstyle-wincon` | 3.0.12 | MIT OR Apache-2.0 |
+| `async-trait` | 0.1.92 | MIT OR Apache-2.0 |
+| `atomic-waker` | 1.1.2 | Apache-2.0 OR MIT |
 | `autocfg` | 1.5.1 | Apache-2.0 OR MIT |
+| `axum` | 0.8.9 | MIT |
+| `axum-core` | 0.5.6 | MIT |
 | `base64` | 0.22.1 | MIT OR Apache-2.0 |
 | `base64` | 0.23.1 | MIT OR Apache-2.0 |
 | `bitflags` | 2.13.2 | MIT OR Apache-2.0 |
@@ -36,6 +40,7 @@ relies on the MIT or Apache-2.0 option; the LGPL-2.1-or-later option of
 | `capstone-sys` | 0.18.0 | MIT |
 | `cc` | 1.13.0 | MIT OR Apache-2.0 |
 | `cfg-if` | 1.0.5 | MIT OR Apache-2.0 |
+| `chacha20` | 0.10.2 | MIT OR Apache-2.0 |
 | `chrono` | 0.4.45 | MIT OR Apache-2.0 |
 | `clap` | 4.6.10 | MIT OR Apache-2.0 |
 | `clap_builder` | 4.6.10 | MIT OR Apache-2.0 |
@@ -51,11 +56,13 @@ relies on the MIT or Apache-2.0 option; the LGPL-2.1-or-later option of
 | `darling_macro` | 0.24.1 | MIT |
 | `digest` | 0.10.7 | MIT OR Apache-2.0 |
 | `digest` | 0.11.3 | MIT OR Apache-2.0 |
+| `displaydoc` | 0.2.7 | MIT OR Apache-2.0 |
 | `dyn-clone` | 1.0.20 | MIT OR Apache-2.0 |
 | `equivalent` | 1.0.3 | Apache-2.0 OR MIT |
 | `errno` | 0.3.15 | MIT OR Apache-2.0 |
 | `find-msvc-tools` | 0.1.17 | MIT OR Apache-2.0 |
 | `foldhash` | 0.2.0 | Zlib |
+| `form_urlencoded` | 1.2.3 | MIT OR Apache-2.0 |
 | `futures` | 0.3.34 | MIT OR Apache-2.0 |
 | `futures-channel` | 0.3.34 | MIT OR Apache-2.0 |
 | `futures-core` | 0.3.34 | MIT OR Apache-2.0 |
@@ -69,9 +76,26 @@ relies on the MIT or Apache-2.0 option; the LGPL-2.1-or-later option of
 | `getrandom` | 0.4.3 | MIT OR Apache-2.0 |
 | `hashbrown` | 0.17.2 | MIT OR Apache-2.0 |
 | `heck` | 0.5.0 | MIT OR Apache-2.0 |
+| `http` | 1.6.0 | MIT OR Apache-2.0 |
+| `http-body` | 1.1.0 | MIT |
+| `http-body-util` | 0.1.5 | MIT |
+| `httparse` | 1.10.1 | MIT OR Apache-2.0 |
+| `httpdate` | 1.0.3 | MIT OR Apache-2.0 |
 | `hybrid-array` | 0.4.15 | MIT OR Apache-2.0 |
+| `hyper` | 1.13.1 | MIT |
+| `hyper-util` | 0.1.22 | MIT |
+| `icu_collections` | 2.4.0 | Unicode-3.0 |
+| `icu_locale_core` | 2.4.0 | Unicode-3.0 |
+| `icu_normalizer` | 2.4.0 | Unicode-3.0 |
+| `icu_normalizer_data` | 2.4.0 | Unicode-3.0 |
+| `icu_properties` | 2.4.0 | Unicode-3.0 |
+| `icu_properties_data` | 2.4.0 | Unicode-3.0 |
+| `icu_provider` | 2.4.0 | Unicode-3.0 |
 | `ident_case` | 1.0.1 | MIT/Apache-2.0 |
+| `idna` | 1.1.0 | MIT OR Apache-2.0 |
+| `idna_adapter` | 1.2.2 | Apache-2.0 OR MIT |
 | `indexmap` | 2.14.2 | Apache-2.0 OR MIT |
+| `ipnet` | 2.12.3 | MIT OR Apache-2.0 |
 | `is_terminal_polyfill` | 1.70.2 | MIT OR Apache-2.0 |
 | `itoa` | 1.0.19 | MIT OR Apache-2.0 |
 | `jiff` | 1.1.0 | Unlicense OR MIT |
@@ -80,11 +104,14 @@ relies on the MIT or Apache-2.0 option; the LGPL-2.1-or-later option of
 | `js-sys` | 0.3.107 | MIT OR Apache-2.0 |
 | `lazy_static` | 1.5.1 | MIT OR Apache-2.0 |
 | `libc` | 0.2.191 | MIT OR Apache-2.0 |
+| `litemap` | 0.8.3 | Unicode-3.0 |
 | `lock_api` | 0.4.14 | MIT OR Apache-2.0 |
 | `log` | 0.4.35 | MIT OR Apache-2.0 |
 | `matchers` | 0.2.0 | MIT |
+| `matchit` | 0.8.4 | MIT AND BSD-3-Clause |
 | `md-5` | 0.10.6 | MIT OR Apache-2.0 |
 | `memchr` | 2.8.3 | Unlicense OR MIT |
+| `mime` | 0.3.18 | MIT OR Apache-2.0 |
 | `mio` | 1.2.5 | MIT |
 | `nu-ansi-term` | 0.50.3 | MIT |
 | `num-traits` | 0.2.19 | MIT OR Apache-2.0 |
@@ -97,15 +124,19 @@ relies on the MIT or Apache-2.0 option; the LGPL-2.1-or-later option of
 | `pin-project-lite` | 0.2.19 | Apache-2.0 OR MIT |
 | `portable-atomic` | 1.15.0 | Apache-2.0 OR MIT |
 | `portable-atomic-util` | 0.2.8 | Apache-2.0 OR MIT |
+| `potential_utf` | 0.1.6 | Unicode-3.0 |
 | `proc-macro2` | 1.0.107 | MIT OR Apache-2.0 |
 | `quote` | 1.0.47 | MIT OR Apache-2.0 |
 | `r-efi` | 6.0.0 | MIT OR Apache-2.0 OR LGPL-2.1-or-later |
+| `rand` | 0.10.5 | MIT OR Apache-2.0 |
+| `rand_core` | 0.10.1 | MIT OR Apache-2.0 |
 | `redox_syscall` | 0.5.18 | MIT |
 | `ref-cast` | 1.0.27 | MIT OR Apache-2.0 |
 | `ref-cast-impl` | 1.0.27 | MIT OR Apache-2.0 |
 | `regex` | 1.13.2 | MIT OR Apache-2.0 |
 | `regex-automata` | 0.4.19 | MIT OR Apache-2.0 |
 | `regex-syntax` | 0.8.12 | MIT OR Apache-2.0 |
+| `reqwest` | 0.13.5 | MIT OR Apache-2.0 |
 | `rmcp` | 3.12.1 | Apache-2.0 |
 | `rmcp-macros` | 3.12.1 | Apache-2.0 |
 | `rustversion` | 1.0.23 | MIT OR Apache-2.0 |
@@ -124,40 +155,65 @@ relies on the MIT or Apache-2.0 option; the LGPL-2.1-or-later option of
 | `slab` | 0.4.12 | MIT |
 | `smallvec` | 1.16.6 | MIT OR Apache-2.0 |
 | `socket2` | 0.6.5 | MIT OR Apache-2.0 |
+| `sse-stream` | 0.2.6 | MIT OR Apache-2.0 |
+| `stable_deref_trait` | 1.2.1 | MIT OR Apache-2.0 |
 | `static_assertions` | 1.1.0 | MIT OR Apache-2.0 |
 | `strsim` | 0.11.1 | MIT |
 | `syn` | 2.0.119 | MIT OR Apache-2.0 |
 | `syn` | 3.0.10 | MIT OR Apache-2.0 |
+| `sync_wrapper` | 1.0.3 | Apache-2.0 |
+| `synstructure` | 0.14.0 | MIT |
 | `thiserror` | 2.0.21 | MIT OR Apache-2.0 |
 | `thiserror-impl` | 2.0.21 | MIT OR Apache-2.0 |
 | `thread_local` | 1.1.10 | MIT OR Apache-2.0 |
+| `tinystr` | 0.8.5 | Unicode-3.0 |
 | `tinyvec` | 1.13.3 | Zlib OR Apache-2.0 OR MIT |
 | `tokio` | 1.54.1 | MIT |
 | `tokio-macros` | 2.7.2 | MIT |
 | `tokio-stream` | 0.1.18 | MIT |
 | `tokio-util` | 0.7.20 | MIT |
+| `tower` | 0.5.3 | MIT |
+| `tower-http` | 0.6.11 | MIT |
+| `tower-layer` | 0.3.3 | MIT |
+| `tower-service` | 0.3.3 | MIT |
 | `tracing` | 0.1.44 | MIT |
 | `tracing-attributes` | 0.1.31 | MIT |
 | `tracing-core` | 0.1.36 | MIT |
 | `tracing-log` | 0.2.0 | MIT |
 | `tracing-subscriber` | 0.3.23 | MIT |
+| `try-lock` | 0.2.5 | MIT |
 | `typenum` | 1.20.1 | MIT OR Apache-2.0 |
 | `unicode-general-category` | 1.1.0 | Apache-2.0 |
 | `unicode-ident` | 1.0.27 | (MIT OR Apache-2.0) AND Unicode-3.0 |
 | `unicode-normalization` | 0.1.26 | (MIT OR Apache-2.0) AND Unicode-3.0 |
+| `url` | 2.5.9 | MIT OR Apache-2.0 |
+| `utf8_iter` | 1.1.0 | Apache-2.0 OR MIT |
 | `utf8parse` | 0.2.2 | Apache-2.0 OR MIT |
+| `utf_types` | 1.0.0 | Apache-2.0 OR MIT |
 | `uuid` | 1.26.1 | Apache-2.0 OR MIT |
 | `valuable` | 0.1.1 | MIT |
 | `version_check` | 0.9.5 | MIT/Apache-2.0 |
+| `want` | 0.3.2 | MIT |
 | `wasi` | 0.11.1+wasi-snapshot-preview1 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
 | `wasm-bindgen` | 0.2.130 | MIT OR Apache-2.0 |
+| `wasm-bindgen-futures` | 0.4.80 | MIT OR Apache-2.0 |
 | `wasm-bindgen-macro` | 0.2.130 | MIT OR Apache-2.0 |
 | `wasm-bindgen-macro-support` | 0.2.130 | MIT OR Apache-2.0 |
 | `wasm-bindgen-shared` | 0.2.130 | MIT OR Apache-2.0 |
+| `wasm-streams` | 0.5.0 | MIT OR Apache-2.0 |
+| `web-sys` | 0.3.107 | MIT OR Apache-2.0 |
 | `windows-link` | 0.101.0 | MIT OR Apache-2.0 |
 | `windows-link` | 0.2.1 | MIT OR Apache-2.0 |
 | `windows-sys` | 0.101.0 | MIT OR Apache-2.0 |
 | `windows-sys` | 0.61.2 | MIT OR Apache-2.0 |
+| `writeable` | 0.6.4 | Unicode-3.0 |
+| `yoke` | 0.8.4 | Unicode-3.0 |
+| `yoke-derive` | 0.8.4 | Unicode-3.0 |
+| `zerofrom` | 0.1.8 | Unicode-3.0 |
+| `zerofrom-derive` | 0.1.8 | Unicode-3.0 |
+| `zerotrie` | 0.2.5 | Unicode-3.0 |
+| `zerovec` | 0.11.9 | Unicode-3.0 |
+| `zerovec-derive` | 0.11.7 | Unicode-3.0 |
 | `zmij` | 1.0.23 | MIT |
 
 ## Copyright notices
@@ -191,9 +247,26 @@ instead.
 
 - Copyright (c) Individual contributors
 
+### `async-trait` 0.1.92
+
+- Authors from crate metadata (no copyright line in license files): `David Tolnay <dtolnay@gmail.com>`.
+
+### `atomic-waker` 1.1.2
+
+- Copyright (c) 2016 Alex Crichton
+- Copyright (c) 2017 The Tokio Authors
+
 ### `autocfg` 1.5.1
 
 - Copyright (c) 2018 Josh Stone
+
+### `axum` 0.8.9
+
+- Copyright (c) 2019 axum Contributors
+
+### `axum-core` 0.5.6
+
+- Copyright (c) 2019–2025 axum Contributors
 
 ### `base64` 0.22.1
 
@@ -238,6 +311,10 @@ instead.
 ### `cfg-if` 1.0.5
 
 - Copyright (c) 2014 Alex Crichton
+
+### `chacha20` 0.10.2
+
+- Copyright (c) 2019-2026 The RustCrypto Project Developers
 
 ### `chrono` 0.4.45
 
@@ -300,6 +377,10 @@ instead.
 - Copyright (c) 2017-2025 RustCrypto Developers
 - Copyright (c) 2017 Artyom Pavlov
 
+### `displaydoc` 0.2.7
+
+- Authors from crate metadata (no copyright line in license files): `Jane Lusby <jlusby@yaah.dev>`.
+
 ### `dyn-clone` 1.0.20
 
 - Authors from crate metadata (no copyright line in license files): `David Tolnay <dtolnay@gmail.com>`.
@@ -319,6 +400,10 @@ instead.
 ### `foldhash` 0.2.0
 
 - Copyright (c) 2024 Orson Peters
+
+### `form_urlencoded` 1.2.3
+
+- Copyright (c) 2013-2016 The rust-url developers
 
 ### `futures` 0.3.34
 
@@ -382,17 +467,86 @@ instead.
 
 - Copyright (c) 2015 The Rust Project Developers
 
+### `http` 1.6.0
+
+- Copyright 2017 http-rs authors
+- Copyright (c) 2017 http-rs authors
+
+### `http-body` 1.1.0
+
+- Copyright (c) 2019-2026 Sean McArthur & Hyper Contributors
+
+### `http-body-util` 0.1.5
+
+- Copyright (c) 2019-2026 Sean McArthur & Hyper Contributors
+
+### `httparse` 1.10.1
+
+- Copyright (c) 2015-2025 Sean McArthur
+
+### `httpdate` 1.0.3
+
+- Copyright (c) 2016 Pyfisch
+
 ### `hybrid-array` 0.4.15
 
 - Copyright (c) 2022-2026 The RustCrypto Project Developers
+
+### `hyper` 1.13.1
+
+- Copyright (c) 2014-2026 Sean McArthur
+
+### `hyper-util` 0.1.22
+
+- Copyright (c) 2023-2025 Sean McArthur
+
+### `icu_collections` 2.4.0
+
+- Copyright © 2020-2024 Unicode, Inc.
+
+### `icu_locale_core` 2.4.0
+
+- Copyright © 2020-2024 Unicode, Inc.
+
+### `icu_normalizer` 2.4.0
+
+- Copyright © 2020-2024 Unicode, Inc.
+
+### `icu_normalizer_data` 2.4.0
+
+- Copyright © 2020-2024 Unicode, Inc.
+
+### `icu_properties` 2.4.0
+
+- Copyright © 2020-2024 Unicode, Inc.
+
+### `icu_properties_data` 2.4.0
+
+- Copyright © 2020-2024 Unicode, Inc.
+
+### `icu_provider` 2.4.0
+
+- Copyright © 2020-2024 Unicode, Inc.
 
 ### `ident_case` 1.0.1
 
 - Authors from crate metadata (no copyright line in license files): `Ted Driggs <ted.driggs@outlook.com>`.
 
+### `idna` 1.1.0
+
+- Copyright (c) 2013-2025 The rust-url developers
+
+### `idna_adapter` 1.2.2
+
+- Copyright (c) The rust-url developers
+
 ### `indexmap` 2.14.2
 
 - Copyright (c) 2016--2017
+
+### `ipnet` 2.12.3
+
+- Copyright 2017 Juniper Networks, Inc.
 
 ### `is_terminal_polyfill` 1.70.2
 
@@ -426,6 +580,10 @@ instead.
 
 - Copyright (c) The Rust Project Developers
 
+### `litemap` 0.8.3
+
+- Copyright © 2020-2024 Unicode, Inc.
+
 ### `lock_api` 0.4.14
 
 - Copyright (c) 2016 The Rust Project Developers
@@ -438,6 +596,11 @@ instead.
 
 - Copyright (c) 2019 Eliza Weisman
 
+### `matchit` 0.8.4
+
+- Copyright (c) 2022 Ibraheem Ahmed
+- Copyright (c) 2013, Julien Schmidt
+
 ### `md-5` 0.10.6
 
 - Copyright (c) 2006-2009 Graydon Hoare
@@ -447,6 +610,10 @@ instead.
 ### `memchr` 2.8.3
 
 - Copyright (c) 2015 Andrew Gallant
+
+### `mime` 0.3.18
+
+- Copyright (c) 2014 Sean McArthur
 
 ### `mio` 1.2.5
 
@@ -497,6 +664,10 @@ instead.
 
 - No copyright line or authors field is shipped with the crate package; see the crate metadata on crates.io.
 
+### `potential_utf` 0.1.6
+
+- Copyright © 2020-2024 Unicode, Inc.
+
 ### `proc-macro2` 1.0.107
 
 - Authors from crate metadata (no copyright line in license files): `David Tolnay <dtolnay@gmail.com>`, `Alex Crichton <alex@alexcrichton.com>`.
@@ -510,6 +681,15 @@ instead.
 - Copyright (C) 2017-2023 Red Hat, Inc.
 - Copyright (C) 2019-2023 Microsoft Corporation
 - Copyright (C) 2022-2023 David Rheinsberg
+
+### `rand` 0.10.5
+
+- Copyright 2018 Developers of the Rand project
+- Copyright (c) 2014 The Rust Project Developers
+
+### `rand_core` 0.10.1
+
+- Copyright (c) 2018-2026 The Rand Project Developers
 
 ### `redox_syscall` 0.5.18
 
@@ -534,6 +714,11 @@ instead.
 ### `regex-syntax` 0.8.12
 
 - Copyright (c) 2014 The Rust Project Developers
+
+### `reqwest` 0.13.5
+
+- Copyright 2016 Sean McArthur
+- Copyright (c) 2016-2026 Sean McArthur
 
 ### `rmcp` 3.12.1
 
@@ -611,6 +796,14 @@ instead.
 
 - Copyright (c) 2014 Alex Crichton
 
+### `sse-stream` 0.2.6
+
+- Copyright (c) 2024 4t145
+
+### `stable_deref_trait` 1.2.1
+
+- Copyright (c) 2017 Robert Grosse
+
 ### `static_assertions` 1.1.0
 
 - Copyright (c) 2017 Nikolai Vazquez
@@ -629,6 +822,14 @@ instead.
 
 - Authors from crate metadata (no copyright line in license files): `David Tolnay <dtolnay@gmail.com>`.
 
+### `sync_wrapper` 1.0.3
+
+- Authors from crate metadata (no copyright line in license files): `Actyx AG <developer@actyx.io>`.
+
+### `synstructure` 0.14.0
+
+- Copyright 2016 Nika Layzell
+
 ### `thiserror` 2.0.21
 
 - Authors from crate metadata (no copyright line in license files): `David Tolnay <dtolnay@gmail.com>`.
@@ -640,6 +841,10 @@ instead.
 ### `thread_local` 1.1.10
 
 - Copyright (c) 2016 The Rust Project Developers
+
+### `tinystr` 0.8.5
+
+- Copyright © 2020-2024 Unicode, Inc.
 
 ### `tinyvec` 1.13.3
 
@@ -662,6 +867,22 @@ instead.
 
 - Copyright (c) Tokio Contributors
 
+### `tower` 0.5.3
+
+- Copyright (c) 2019 Tower Contributors
+
+### `tower-http` 0.6.11
+
+- Copyright (c) 2019-2021 Tower Contributors
+
+### `tower-layer` 0.3.3
+
+- Copyright (c) 2019 Tower Contributors
+
+### `tower-service` 0.3.3
+
+- Copyright (c) 2019 Tower Contributors
+
 ### `tracing` 0.1.44
 
 - Copyright (c) 2019 Tokio Contributors
@@ -682,6 +903,11 @@ instead.
 
 - Copyright (c) 2019 Tokio Contributors
 
+### `try-lock` 0.2.5
+
+- Copyright (c) 2018-2023 Sean McArthur
+- Copyright (c) 2016 Alex Crichton
+
 ### `typenum` 1.20.1
 
 - Copyright 2014 Paho Lurie-Gregg
@@ -700,9 +926,21 @@ instead.
 - Copyright (c) 2015 The Rust Project Developers
 - Copyright © 1991-2023 Unicode, Inc.
 
+### `url` 2.5.9
+
+- Copyright (c) 2013-2025 The rust-url developers
+
+### `utf8_iter` 1.1.0
+
+- Authors from crate metadata (no copyright line in license files): `Henri Sivonen <hsivonen@hsivonen.fi>`.
+
 ### `utf8parse` 0.2.2
 
 - Copyright (c) 2016 Joe Wilm
+
+### `utf_types` 1.0.0
+
+- Authors from crate metadata (no copyright line in license files): `Henri Sivonen <hsivonen@hsivonen.fi>`.
 
 ### `uuid` 1.26.1
 
@@ -717,11 +955,19 @@ instead.
 
 - Copyright (c) 2017-2018 Sergio Benitez
 
+### `want` 0.3.2
+
+- Copyright (c) 2018-2019 Sean McArthur
+
 ### `wasi` 0.11.1+wasi-snapshot-preview1
 
 - Authors from crate metadata (no copyright line in license files): `The Cranelift Project Developers`.
 
 ### `wasm-bindgen` 0.2.130
+
+- Copyright (c) 2014 Alex Crichton
+
+### `wasm-bindgen-futures` 0.4.80
 
 - Copyright (c) 2014 Alex Crichton
 
@@ -734,6 +980,14 @@ instead.
 - Copyright (c) 2014 Alex Crichton
 
 ### `wasm-bindgen-shared` 0.2.130
+
+- Copyright (c) 2014 Alex Crichton
+
+### `wasm-streams` 0.5.0
+
+- Authors from crate metadata (no copyright line in license files): `Mattias Buelens <mattias@buelens.com>`.
+
+### `web-sys` 0.3.107
 
 - Copyright (c) 2014 Alex Crichton
 
@@ -752,6 +1006,38 @@ instead.
 ### `windows-sys` 0.61.2
 
 - Copyright (c) Microsoft Corporation.
+
+### `writeable` 0.6.4
+
+- Copyright © 2020-2024 Unicode, Inc.
+
+### `yoke` 0.8.4
+
+- Copyright © 2020-2024 Unicode, Inc.
+
+### `yoke-derive` 0.8.4
+
+- Copyright © 2020-2024 Unicode, Inc.
+
+### `zerofrom` 0.1.8
+
+- Copyright © 2020-2024 Unicode, Inc.
+
+### `zerofrom-derive` 0.1.8
+
+- Copyright © 2020-2024 Unicode, Inc.
+
+### `zerotrie` 0.2.5
+
+- Copyright © 2020-2024 Unicode, Inc.
+
+### `zerovec` 0.11.9
+
+- Copyright © 2020-2024 Unicode, Inc.
+
+### `zerovec-derive` 0.11.7
+
+- Copyright © 2020-2024 Unicode, Inc.
 
 ### `zmij` 1.0.23
 

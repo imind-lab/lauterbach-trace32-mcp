@@ -43,7 +43,7 @@ impl std::fmt::Display for Protocol {
 
 /// Raw command-line values. Every option is optional so that environment
 /// variables and defaults can be applied deterministically by [`Config::resolve`].
-#[derive(Debug, Clone, Parser)]
+#[derive(Clone, Parser)]
 #[command(
     name = "lauterbach-trace32-mcp",
     version,
@@ -101,6 +101,28 @@ pub struct Cli {
     /// Increase logging detail (repeat for more: -vv).
     #[arg(short, long, action = ArgAction::Count)]
     pub verbose: u8,
+}
+
+/// Debug output with the raw `--token` value redacted: the command line is
+/// the credential's source, and `{:?}` must never print it.
+impl std::fmt::Debug for Cli {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Cli")
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("protocol", &self.protocol)
+            .field("timeout", &self.timeout)
+            .field("execution_policy", &self.execution_policy)
+            .field("t32_dir", &self.t32_dir)
+            .field("hints", &self.hints)
+            .field("cache_dir", &self.cache_dir)
+            .field("skills", &self.skills)
+            .field("bind", &self.bind)
+            .field("token", &self.token.as_ref().map(|_| "<redacted>"))
+            .field("allow_origin", &self.allow_origin)
+            .field("verbose", &self.verbose)
+            .finish()
+    }
 }
 
 /// Resolved server configuration.

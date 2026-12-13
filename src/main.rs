@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Binary entry point: parse CLI/env, set up stderr logging, serve MCP on stdio.
+//! Binary entry point: parse CLI/env, set up stderr logging, serve MCP over
+//! stdio or, when `--bind` is set, Streamable HTTP.
 
 use std::process::ExitCode;
 
 use tracing_subscriber::EnvFilter;
 
 use lauterbach_trace32_mcp::config::Config;
+use lauterbach_trace32_mcp::mcp::http::serve_http;
 use lauterbach_trace32_mcp::mcp::{T32Server, serve};
 
 fn log_level(verbose: u8) -> &'static str {
@@ -40,9 +42,27 @@ async fn main() -> ExitCode {
         config.protocol
     );
 
+    // The HTTP options are moved out before the configuration is handed to the
+    // server: `serve_http` needs them, and the token must never be logged.
+    let bind = config.bind;
+    let token = config.token.clone();
+    let allow_origins = config.allow_origins.clone();
     let server = T32Server::new(config);
-    // Connection attempts happen in the background; startup and stdio serving
-    // are never blocked on TRACE32 being reachable.
+    // Connection attempts happen in the background; startup and serving are
+    // never blocked on TRACE32 being reachable.
     server.spawn_autoconnect();
-    serve(server).await
+
+    match bind {
+        Some(bind) => {
+            tracing::info!("serving MCP over Streamable HTTP on http://{bind}/mcp");
+            match serve_http(server, bind, token, allow_origins).await {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(error) => {
+                    tracing::error!("HTTP transport failed: {error}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        None => serve(server).await,
+    }
 }

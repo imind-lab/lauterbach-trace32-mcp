@@ -323,6 +323,27 @@ fn config_debug_redacts_the_token() {
 }
 
 #[test]
+fn cli_debug_redacts_the_token() {
+    let cli = Cli::try_parse_from([
+        "lauterbach-trace32-mcp",
+        "--bind",
+        "127.0.0.1:8123",
+        "--token",
+        "top-secret",
+    ])
+    .expect("arguments should parse");
+    let text = format!("{cli:?}");
+    assert!(
+        !text.contains("top-secret"),
+        "token must not appear in Debug: {text}"
+    );
+    assert!(
+        text.contains("<redacted>"),
+        "Debug must mark the token redacted: {text}"
+    );
+}
+
+#[test]
 fn invalid_bind_and_empty_token_are_rejected() {
     assert!(Config::from_iter(["lauterbach-trace32-mcp", "--bind", "nope"]).is_err());
     assert!(

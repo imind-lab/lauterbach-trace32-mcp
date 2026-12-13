@@ -124,3 +124,48 @@ async fn http_origin_allowlist_rejects_every_present_origin() {
         .expect("allowlisted origin must initialize");
     client.cancel().await.expect("cancel client");
 }
+
+#[tokio::test]
+async fn binary_serves_http_when_bind_is_set() {
+    use std::process::{Command, Stdio};
+
+    // Reserve a loopback port, then release it for the binary.
+    let probe = std::net::TcpListener::bind("127.0.0.1:0").expect("probe bind");
+    let port = probe.local_addr().expect("probe addr").port();
+    drop(probe);
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_lauterbach-trace32-mcp"))
+        .args(["--bind", &format!("127.0.0.1:{port}")])
+        .env_remove("T32_BIND")
+        .env_remove("T32_TOKEN")
+        .env_remove("T32_ALLOW_ORIGINS")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn server binary");
+
+    let uri = format!("http://127.0.0.1:{port}/mcp");
+    let mut connected = None;
+    for _ in 0..50 {
+        if let Ok(client) = ClientConfig::default()
+            .serve(http_client(uri.clone(), None))
+            .await
+        {
+            connected = Some(client);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let client = connected.unwrap_or_else(|| {
+        let _ = child.kill();
+        panic!("binary did not serve Streamable HTTP on {uri}");
+    });
+
+    let tools = client.list_tools(None).await.expect("list tools");
+    assert_eq!(tools.tools.len(), 60);
+    client.cancel().await.expect("cancel client");
+
+    child.kill().expect("kill server binary");
+    let _ = child.wait();
+}

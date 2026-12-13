@@ -46,6 +46,7 @@ Remote API 资料，未复制第三方实现代码；来源声明见 `NOTICE`，
 
 **其他关键行为：**
 - 服务器启动时**不**阻塞等待连接（后台每 5 秒自动尝试连接，失败不退出）；`connect` 工具可随时手动连接
+- **HTTP 传输安全模型**（`--bind`，端点固定 `/mcp`）：默认仍为 stdio；非回环绑定强制非空 token + 至少一个 allow-origin，`--token`/`--allow-origin` 无 `--bind` 也在启动期报错；token 常量时间比较、每个请求先经 Bearer 中间件（缺失/错误回 401 + `WWW-Authenticate: Bearer`）且不进日志/错误消息；Origin 校验**始终启用**（带 Origin 且不在白名单即拒绝，回环亦然；无 Origin 的 CLI 客户端放行）；具体 IP/回环绑定的 Host 白名单为绑定 IP + `localhost`/`127.0.0.1`/`::1`，`0.0.0.0`/`::` 关闭 Host 校验（公网主机名与部署相关，由 token + Origin 承担防护）；HTTP 会话共享同一 RCL 连接槽；不实现 TLS，公网部署置于 TLS 反向代理之后
 - 每个工具的错误响应为**结构化 JSON**：`{error, message, suggestion}`，并通过 `isError` 标记返回
 - Server instructions 指导 LLM：目标状态码（官方 `T32_GetState` 语义：0=down 1=bootstall 2=stopped 3=running）、地址访问类（`D:`/`P:` 前缀）、复合工具优先等；配置了 skills 根时在 policy 段之后、hints 之前追加固定 Skills 段（指向 `trace32://skills` 与 `run_skill_script`）
 - **skills 机制**：`--skills`/`T32_SKILLS` 配置技能根，`T32Server::new` 对每项做 `~/` 展开；资源与 `run_skill_script` 每次调用都用 `config.skills` 现构造 `SkillCatalog`，运营中途增删立即可见；技能名/脚本名仅限 `[A-Za-z0-9_-]`，目录与脚本经 canonicalize 保证不逃逸出根（`SKILL.md` 符号链接逃逸按不存在处理）；资源错误固定为 `no skills are configured` / `Unknown resource URI: <uri>` / `skill '<name>' is not configured` / `skill '<name>' is not readable: <error>`
@@ -67,7 +68,8 @@ Remote API 资料，未复制第三方实现代码；来源声明见 `NOTICE`，
 ## 技术栈与依赖
 
 - Rust **edition 2024**（本机工具链 rustc 1.100.1，`rust-version = "1.100"`）
-- `rmcp` 3.12（官方 MCP Rust SDK，stdio transport）；生产依赖只启用 `transport-io`，dev-dependencies 额外启用 `client`，供集成测试经 duplex 管道驱动进程内真实 MCP 客户端（compat/e2e/mcp/resources 等契约测试；Task 15 ledger 裁定批准的 dev-only 例外）
+- `rmcp` 3.12（官方 MCP Rust SDK，stdio（默认）或 Streamable HTTP（`--bind`）transport）；生产依赖启用 `transport-io` 与 `transport-streamable-http-server`，dev-dependencies 额外启用 `client` 与 `transport-streamable-http-client-reqwest`，供集成测试经 duplex 管道/HTTP 驱动进程内真实 MCP 客户端（compat/e2e/mcp/resources/http_transport 等契约测试；Task 15 ledger 裁定批准的 dev-only 例外）
+- `axum` 0.8（Streamable HTTP 监听；`http1` + `tokio`，不启用默认特性）
 - `tokio`（async runtime，`rt-multi-thread` `macros` `io-util` `net` `time` `sync`）
 - `serde` / `serde_json`（工具 schema 与结果序列化）
 - `clap`（命令行 CLI，derive 模式）
@@ -81,7 +83,7 @@ Remote API 资料，未复制第三方实现代码；来源声明见 `NOTICE`，
 
 ```
 src/
-  main.rs          # CLI 入口：解析参数/环境变量，初始化 stderr 日志，启动 MCP 服务
+  main.rs          # CLI 入口：解析参数/环境变量，初始化 stderr 日志，按 `--bind` 启动 stdio 或 Streamable HTTP MCP 服务
   lib.rs           # 模块导出（集成测试经 lib target 访问内部模块）
   config.rs        # 服务器配置（CLI + 环境变量，见下表）
   skills.rs        # 技能发现（SKILL.md/scripts）、路径包含性校验与清单渲染
@@ -125,6 +127,7 @@ src/
     translate.rs   #   address_translate
   mcp/
     server.rs      #   ServerHandler：工具分派、共享连接槽、错误包装
+    http.rs        #   Streamable HTTP 传输：rmcp 服务 + axum 监听、Bearer 中间件、Origin/Host 校验
     resources.rs   #   trace32://docs、trace32://skills[/<name>] 与 trace32://hints
     instructions.rs #   server instructions 基础文本 + policy/Skills 段 + hints 追加
 tests/
@@ -150,6 +153,8 @@ tests/
   compat_contract.rs        # 外部契约回归网（工具名/参数/资源/固定文本）
   mcp_contract.rs           # MCP 初始化握手、tools/list、分派错误、instructions
   resources_contract.rs     # docs/skills/hints 资源（真实进程内 MCP 客户端）
+  mcp_http.rs               # HTTP 传输纯函数（Bearer 解析、rmcp Origin/Host 配置映射）
+  http_transport.rs         # HTTP 端到端（真实 rmcp 客户端：token/Origin/进程级 --bind）
   tools_connection.rs       # 连接/执行工具与 Args/registry
   tools_disasm.rs           # AArch64 解码辅助纯函数（is_aarch64_cpu/decode_block）
   tools_memory.rs           # 内存工具纯结果构造与类型化辅助
@@ -188,9 +193,13 @@ tests/
 | `--hints` | `T32_HINTS` | 无 | 提示文件或目录（目录读取其中的 `AGENTS.md`） |
 | `--skills` | `T32_SKILLS` | 无 | 技能根目录（可重复；`T32_SKILLS` 为平台路径列表；每项在服务器构造时展开 `~/`） |
 | `--cache-dir` | `T32_CACHE_DIR` | `~/.cache/lauterbach-trace32-mcp` | PDF 文本缓存目录 |
+| `--bind` | `T32_BIND` | 无 | `IP:PORT`；设置后以 MCP Streamable HTTP 在 `/mcp` 提供服务，未设置走 stdio |
+| `--token` | `T32_TOKEN` | 无 | HTTP 每个请求要求的 Bearer token；非回环绑定必填；不进日志/错误消息 |
+| `--allow-origin` | `T32_ALLOW_ORIGINS` | 无 | 允许的浏览器 Origin（可重复；环境变量为逗号分隔）；非回环绑定至少一个 |
 | `-v` | — | off | 日志详细度（可重复 `-vv`） |
 
 命令行优先于环境变量，环境变量优先于默认值；`~/` 在服务器构造时展开。
+`--token`/`--allow-origin` 仅适用于 HTTP 传输：未配置 `--bind` 时在启动期报错。
 
 ## 常用命令
 
