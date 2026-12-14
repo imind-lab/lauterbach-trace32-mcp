@@ -6,7 +6,7 @@
 > （`config.t32`：`PBI=`+`USB`，`RCL=NETTCP`，`PACKLEN=1024`，`PORT=20000`）。
 >
 > 说明：本报告主体记录 2026-12-09 的 59 工具版本；此后新增的第 60 个工具
-> `run_skill_script` 及其资源探针见 §17（**未执行**）。
+> `run_skill_script` 及其资源探针见 §17（已于 2026-12-14 执行，结果见 §19.4）。
 
 ## 1. 项目分析小结
 
@@ -771,7 +771,7 @@ SPR 跨核需要**焦点切换/恢复**（`CO` 标签对 SPR 通道无效是真�
 （返回焦点核），用户侧将 `get_context(core=2)` 的输出当作"core 2 存在"
 的证据是本次误报链的起点——已在核范围建议中给出 `CORE()` 查询指引。
 
-## 15. 2026-12-12 P1-7 `run_command` device_prompt 探针（未执行）
+## 15. 2026-12-12 P1-7 `run_command` device_prompt 探针（2026-12-14 已执行，见 §19.4）
 
 `tests/live_probe.rs` 新增 `live_device_prompt_probe`（`#[ignore]`，需
 `T32_INTEGRATION=1 --ignored`）：依次以 `B::`、`::` 前缀执行
@@ -779,7 +779,7 @@ SPR 跨核需要**焦点切换/恢复**（`CO` 标签对 SPR 通道无效是真�
 文本，不因 T32 是否接受前缀而失败。本次实现环境无 TRACE32 会话，探针
 **未执行**；前缀在真机上的接受度与消息区表现留待下次联调采集。
 
-## 16. 2026-12-12 P1-5 `get_system_info` 结构化系统状态探针（未执行）
+## 16. 2026-12-12 P1-5 `get_system_info` 结构化系统状态探针（2026-12-14 已执行，见 §19.4）
 
 `tests/live_probe.rs` 新增 `live_system_status_probe`（`#[ignore]`，需
 `T32_INTEGRATION=1 --ignored`）：在真机上分别以默认参数与
@@ -788,7 +788,7 @@ SPR 跨核需要**焦点切换/恢复**（`CO` 标签对 SPR 通道无效是真�
 取值，以及 running 目标上寄存器快照的降级行为。本次实现环境无 TRACE32
 会话，探针**未执行**；结论留待下次联调采集。
 
-## 17. 2026-12-13 P2-8 `run_skill_script` / `trace32://skills` 探针（未执行）
+## 17. 2026-12-13 P2-8 `run_skill_script` / `trace32://skills` 探针（2026-12-14 已执行，见 §19.4）
 
 `tests/live_probe.rs` 新增 `live_skill_script_probe`（`#[ignore]`，需
 `T32_INTEGRATION=1 --ignored`）：在临时技能根写入 `probe/SKILL.md` 与声明
@@ -797,7 +797,7 @@ SPR 跨核需要**焦点切换/恢复**（`CO` 标签对 SPR 通道无效是真�
 Ok/Err 结果。本次实现环境无 TRACE32 会话，探针**未执行**；严格门控、引号
 `DO` 参数与脚本完成/中止语义的实机表现留待下次联调采集。
 
-## 18. 2026-12-13 P2-9 消息通道类型位探针（未执行）
+## 18. 2026-12-13 P2-9 消息通道类型位探针（2026-12-14 已执行，见 §19.4）
 
 `tests/live_probe.rs` 的既有 `live_message_semantics`（`#[ignore]`，需
 `T32_INTEGRATION=1 --ignored`）在 [1]–[5] 之后扩展了 [6]–[9] 四个场景：
@@ -829,3 +829,89 @@ T32_INTEGRATION=1 cargo test --test live_probe live_message_semantics -- --ignor
 `MESSAGE_ERROR_TYPE_BITS` 或任何运行时行为。编译证据：`cargo test --test
 live_probe --no-run` 通过；`#[ignore]` 保证常规 `cargo test` 不触碰硬件。
 C1 审计文档（`docs/message-channel-audit.md` §6）对本节的引用保持为“待执行”。
+
+## 19. 2026-12-14 第十一轮：61 工具全量复验与 §15–§18 探针补跑
+
+> 环境：Windows 11（rustc 1.100.1）、T32 R.2023.02（t32marm，`C:\T32`）、
+> PowerDebug PRO USB（RCL=NETTCP `localhost:20000`）、yunduh_asic 板卡
+> （CortexA53 双核）、`D:\yunduh_asic.elf`、`D:\yundu_fw_load.cmm`。
+> 命令：`T32_INTEGRATION=1 T32_LIVE_WRITES=1 T32_SETUP_CMM=D:\yundu_fw_load.cmm
+> T32SYS=C:\T32 cargo test --test live_t32 -- --ignored --nocapture`。
+
+### 19.1 基线回归修复（2 处，均仅测试侧；产品运行时代码零改动）
+
+1. **skill `DO` 路径期望值未同步 1194a1b（Windows 独有）**：`t32_path_text` 把
+   `canonicalize` 产生的 `\\?\` 前缀剥掉后，`tests/tools_skills.rs`（5 个）与
+   `tests/e2e_tools.rs`（1 个）用例仍期望带前缀路径 → `DO` 文本不匹配 mock 分支
+   → catch-all status 90（payload `unexpected request`）→ `practice_status_error`
+   按偏移 8 截出错误文本 `ed request`（即 `unexpected request` 的后 10 字节）。
+   修复：测试期望统一经 `t32_path_text`（`do_path_text` 辅助函数）。
+2. **回环拒绝延迟竞速（环境时序）**：本机过滤驱动将回环 RST 拒绝延迟到
+   ~2.04 s（5 个端口实测一致），与 `tests/tools_instances.rs` 两个用例的 2 s
+   拨号超时竞速 → `TimeoutError` 顶替 `ApiConnectionError`。修复：这两个用例
+   单独将拨号超时提到 10 s，让 OS 拒绝确定性先到（断言的行为不变）。
+
+修复后三门禁全绿：`cargo test` 43 套件、`clippy --all-targets -- -D warnings`、
+`fmt --check`。
+
+### 19.2 第一轮（板卡调试口不通）
+
+- 13 次 bring-up 全部 `script aborted: debug port fail`（`SYStem.Up` 物理层失败，
+  同 §4.2 形态）；完整 ELF 加载报 "target system down"，仅 `/NoCODE` 符号加载成功。
+- 64 次调用（61 工具 + `break_`×3）：**PASS=36 / ERROR=26 / TIMEOUT=1 / SKIP=1**。
+  26 个 ERROR 全部为契约正确的结构化错误（"target system down" `CommandError`、
+  `ApiError 4`（reset）专用建议等）——板卡 down 态的错误语义被完整覆盖。
+- 唯一 TIMEOUT 为 `search_trace32_docs`（纯文件系统工具）：冷缓存（`%TEMP%` 被
+  清理）首次查询需 `pdftotext` 提取全部 311 份 PDF，超出 35 s 单调用死线；提取
+  按原子写落盘（310 个缓存文件），第二轮热缓存即恢复——冷缓存首次成本，非缺陷。
+
+### 19.3 第二轮（板卡恢复在线）：61/61 达成
+
+板卡恢复（`live_up_check` OK、`get_system_info` state=2 stopped "system ready"）
+后复跑，141 s，64 次调用：**PASS=62 / ERROR=1 / TIMEOUT=0 / SKIP=1**。
+
+- 板级脚本本轮在中止点 `Warning: file D:\home\users\shuyuancui_sd\openclaw_yundu\
+  yundu\arch\aarch64\cortex_a53_smp\plat\startup.S not found`（板卡脚本引用的
+  构建机源码路径，本机不存在）处被中止检测诚实报告——§7.5 的旧中止点
+  （OCM-ECC 写 EZAXI:0x8204000 总线错误）本轮**成功通过**，板卡状态较 §10 的
+  20 秒存活窗口显著好转；harness 的 FINISH 回退完成完整 ELF 加载 + PC=0x4。
+- **60/61 工具 PASS**：唯一 ERROR 仍为 `run_lua_script`（`T32_ERR_STD_FATAL`，
+  该 T32 构建无 Lua，环境限制）；唯一 SKIP 为 `run_skill_script`（harness 配置
+  无 skills 根，按设计跳过；其全路径由 §19.4 探针以 strict 策略真机走通）。
+- 全部写入路径真实走通：`write_memory`（deadbeef → RW 段 0x41F000）、
+  `write_memory_typed`、`write_register`（X0=42）、`write_variable`（g_mode）、
+  `reset_cpu`。
+- 执行控制族在真实调用栈上成功（PC/function/source_line 均为真值）；`run_until`
+  超时分支按设计返回位置信息（pc 0x2c8）；`snapshot` backtrace 深度 5。
+
+### 19.4 §15–§18 探针补跑结果（探针 6 个 + `integration_t32` 全部通过）
+
+- **§15 device_prompt**：`B::` 与 `::` 前缀均被真机接受，回显
+  `Command executed: B::PRINT "device-prompt-probe"` / `::PRINT ...`。
+- **§16 system_status**：默认形态 `{big_endian:false, cpu:"CortexA53",
+  cpu_family:"ARM", instance:{name:"default",host:"localhost",port:20000,
+  protocol:"TCP"}, core:0, state:2, state_name:"stopped",
+  state_line:"system ready"}`；`include_registers=true` 返回 130+ 项真实寄存器
+  快照。
+- **§17 skill_script**：临时技能根 + 声明 `"strict": true` 头部的脚本经
+  `run_skill_script` 真机执行，返回 `Script completed: probe/ok`；`trace32://skills`
+  清单渲染正确（`probe: scripts: ok`）。严格门控、引号 `DO` 参数与完成语义实机
+  表现与契约一致。
+- **§18 message_semantics [1]–[9]**：[6] `PRINT` 后类型 64（Temporary Information）✓；
+  [7] 裸 `PRINT` 清行后三次读取均为 **type 64 空文本**（§18 预期为"空文本或
+  type 0"，观测为前者变体：类型位保留 64、文本为空，不构成对 `2|16` 中止掩码的
+  反例）；[8] `DO` 含 `FOOBAR.BOGUS.SYNTAX` 的 CRLF 脚本后 drain 到类型 **2**
+  （Error）✓；[9] 同一行连续三次读取文本/类型完全重复（"当前行"语义再证）✓。
+  另 [1] 基线噪声行按打开的 AREA 窗口数重复（15 份）、[5] 未清行时错误行持续
+  重复——与 §7.2 结论一致。`MESSAGE_ERROR_TYPE_BITS` 与运行时行为无需改动。
+- **fp_register 回归探针（bug #7）**：`read_register FP`、`evaluate Register(FP)`、
+  `write_register FP` 三条回退路径全部 PASS（0x24FF0 = X29 一致）。
+- **integration_t32**：握手 / `T32_Ping` / `get_state` 通过。
+
+### 19.5 结论
+
+**61 工具真机验证完成**：60 个功能通过 + 1 个环境限制（`run_lua_script`，该 T32
+构建未集成 Lua）；`run_skill_script` 经 strict 探针真机走通；板卡 down 态下 26 个
+目标类工具的结构化错误语义亦被覆盖。本轮另修复 2 处仅测试侧的回归（§19.1），
+产品运行时代码零改动；板卡状态较 §10 好转（OCM-ECC 写恢复、可撑完整 harness），
+但 `startup.S` 路径缺失使板级脚本仍在中途中止，harness 的 FINISH 回退按设计兜底。

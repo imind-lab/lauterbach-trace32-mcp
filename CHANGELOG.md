@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- 真机验证（2026-12-14 第十一轮）：61 工具全量 harness 两轮（板卡 down 态结构化
+  错误语义 + 在线态 60/61 功能通过）与 §15–§18 全部待执行探针补跑，报告见
+  `docs/live-verification-report.md` §19。
 - JSON 对象工具结果同时携带 MCP `structuredContent`（`text` 内容逐字节不变，
   非对象结果与错误结果保持 text-only）。
 - 工具注解（`ToolAnnotations`）：61 个工具按执行策略分类声明
@@ -54,6 +57,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `WWW-Authenticate: Bearer`，Host 不在绑定地址白名单时返回 403。
 
 ### Fixed
+- 测试期望值同步 1194a1b 引入的 `t32_path_text`：`tests/tools_skills.rs`（5 个）与
+  `tests/e2e_tools.rs`（1 个）的 skill `DO` 路径期望此前仍带 Windows `\\?\`
+  前缀，导致 6 个用例在 Windows 上失败（mock 落入 catch-all 后错误文本被
+  `practice_status_error` 按偏移 8 截断为 `ed request`）。
+- `tests/tools_instances.rs` 两个依赖回环“立即拒绝”的用例改为 10 s 拨号超时：
+  本机过滤驱动将回环 RST 拒绝延迟至 ~2 s，与默认 2 s 超时竞速出 `TimeoutError`。
 - `Cli` 的 `Debug` 输出与 `Config` 一致，将 Bearer token 显示为 `<redacted>`，
   避免 `{:?}` 调试输出泄漏凭据。
 - `connect` 的 `port: 0` 现在返回 `ValueError`
