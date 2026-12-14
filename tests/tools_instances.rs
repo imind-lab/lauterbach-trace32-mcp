@@ -560,7 +560,12 @@ async fn failed_reconnect_keeps_the_live_session() {
     });
 
     let default_port = unused_port().await;
-    let client = connect_server(test_config(default_port, vec![port])).await;
+    // A local filter driver (observed 2026-12-14) delays loopback refusals
+    // to ~2 s, racing the stock 2 s dial timeout into a TimeoutError. Give
+    // the dials headroom so the OS refusal deterministically wins.
+    let mut config = test_config(default_port, vec![port]);
+    config.timeout = Duration::from_secs(10);
+    let client = connect_server(config).await;
 
     let value = call(&client, "get_state", json!({"instance": port})).await;
     assert_eq!(value, json!({"state": 2, "state_name": "stopped"}));
@@ -706,7 +711,11 @@ async fn lazy_connect_failure_returns_the_structured_connection_error() {
     // structured connection error a `connect` call would.
     let unreachable = unused_port().await;
     let default_port = unused_port().await;
-    let client = connect_server(test_config(default_port, vec![unreachable])).await;
+    // Same filter-driver latency as above: keep the refusal ahead of the
+    // dial timeout so the error category stays deterministic.
+    let mut config = test_config(default_port, vec![unreachable]);
+    config.timeout = Duration::from_secs(10);
+    let client = connect_server(config).await;
 
     let payload = call_err(&client, "get_state", json!({"instance": unreachable})).await;
     assert_eq!(payload["error"], json!("ApiConnectionError"), "{payload}");

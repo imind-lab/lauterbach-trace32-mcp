@@ -22,6 +22,7 @@ use tokio::net::{TcpListener, TcpStream};
 use lauterbach_trace32_mcp::config::{Config, Protocol};
 use lauterbach_trace32_mcp::error::{Error, ToolErrorPayload};
 use lauterbach_trace32_mcp::rcl::RclClient;
+use lauterbach_trace32_mcp::skills::t32_path_text;
 use lauterbach_trace32_mcp::tools::instance::ClientSlot;
 use lauterbach_trace32_mcp::tools::policy::ExecutionPolicy;
 use lauterbach_trace32_mcp::tools::{self, ToolContext, ToolOutput};
@@ -79,6 +80,13 @@ fn write_script(skill_dir: &Path, script: &str, body: &str) -> PathBuf {
     let path = skill_dir.join("scripts").join(format!("{script}.cmm"));
     fs::write(&path, body).expect("write skill script");
     path.canonicalize().expect("canonical script path")
+}
+
+/// The path text the tool places inside the quoted `DO` argument: the
+/// canonical script path with Windows extended-length prefixes stripped
+/// (`t32_path_text`), so the wire assertions hold on every platform.
+fn do_path_text(path: &Path) -> String {
+    t32_path_text(&path.display().to_string())
 }
 
 fn frame(body: FrameBody, data: Vec<u8>) -> Vec<u8> {
@@ -308,7 +316,7 @@ async fn run_skill_script_sends_a_quoted_do_and_reports_the_skill_script_name() 
         "echo",
         "; {\"interface\": 1, \"strict\": true}\r\nPRINT \"ok\"\r\nENDDO\r\n",
     );
-    let expected_do = format!("DO \"{}\"", script.display());
+    let expected_do = format!("DO \"{}\"", do_path_text(&script));
 
     let (listener, port) = bind_tcp().await;
     let server = tokio::spawn(serve_script_run(listener, expected_do));
@@ -351,7 +359,7 @@ async fn run_skill_script_keeps_a_root_with_spaces_as_one_quoted_argument() {
         "the test root must contain a space: {}",
         script.display()
     );
-    let expected_do = format!("DO \"{}\"", script.display());
+    let expected_do = format!("DO \"{}\"", do_path_text(&script));
 
     let (listener, port) = bind_tcp().await;
     let server = tokio::spawn(serve_script_run(listener, expected_do));
@@ -392,7 +400,7 @@ async fn run_skill_script_appends_validated_script_args_after_the_quoted_path() 
         ),
     );
     // Declaration order: addr, n — not the argument object's key order.
-    let expected_do = format!("DO \"{}\" addr=D:0x10 n=7.", script.display());
+    let expected_do = format!("DO \"{}\" addr=D:0x10 n=7.", do_path_text(&script));
 
     let (listener, port) = bind_tcp().await;
     let server = tokio::spawn(serve_script_run(listener, expected_do));
@@ -430,7 +438,7 @@ async fn run_skill_script_unrestricted_runs_a_script_without_a_header() {
     let root = TempDir::new("no-header");
     let skill = make_skill(root.path(), "demo");
     let script = write_script(&skill, "echo", "PRINT \"ok\"\r\nENDDO\r\n");
-    let expected_do = format!("DO \"{}\"", script.display());
+    let expected_do = format!("DO \"{}\"", do_path_text(&script));
 
     let (listener, port) = bind_tcp().await;
     let server = tokio::spawn(serve_script_run(listener, expected_do));
@@ -688,7 +696,7 @@ async fn run_skill_script_strict_policy_runs_a_declared_strict_script() {
         "strict",
         "; {\"interface\": 1, \"strict\": true}\r\nPRINT \"ok\"\r\nENDDO\r\n",
     );
-    let expected_do = format!("DO \"{}\"", script.display());
+    let expected_do = format!("DO \"{}\"", do_path_text(&script));
 
     let (listener, port) = bind_tcp().await;
     let server = tokio::spawn(serve_script_run(listener, expected_do));

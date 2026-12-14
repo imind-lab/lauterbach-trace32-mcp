@@ -24,6 +24,7 @@ use std::time::Duration;
 use lauterbach_trace32_mcp::config::{Config, Protocol};
 use lauterbach_trace32_mcp::mcp::T32Server;
 use lauterbach_trace32_mcp::model::{Breakpoint, BreakpointKind};
+use lauterbach_trace32_mcp::skills::t32_path_text;
 use lauterbach_trace32_mcp::tools::connection::message_note;
 use lauterbach_trace32_mcp::wire::Reader;
 use rmcp::model::{CallToolRequestParams, CallToolResult, ClientConfig};
@@ -4202,10 +4203,9 @@ async fn run_skill_script_runs_a_strict_skill_script_end_to_end() {
         "; {\"interface\": 1, \"strict\": true}\r\nPRINT \"ok\"\r\nENDDO\r\n",
     )
     .expect("write skill script");
-    let expected_do = format!(
-        "DO \"{}\"",
-        script.canonicalize().expect("canonical script").display()
-    );
+    let canonical = script.canonicalize().expect("canonical script");
+    // The tool strips Windows extended-length prefixes before quoting.
+    let expected_do = format!("DO \"{}\"", t32_path_text(&canonical.display().to_string()));
 
     let sentinel = std::cell::Cell::new(String::new());
     let pumps = std::cell::Cell::new(0usize);
