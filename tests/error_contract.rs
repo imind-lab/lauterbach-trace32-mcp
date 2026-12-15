@@ -781,6 +781,10 @@ fn halt_rejection_suggestion_does_not_recommend_break_() {
         "suggestion must point at board recovery: {suggestion}"
     );
     assert!(
+        suggestion.contains("snoop_pc"),
+        "suggestion must offer the SNOOPer diagnosis path: {suggestion}"
+    );
+    assert!(
         !suggestion.contains("break_' first"),
         "a failing halt must not recommend calling break_: {suggestion}"
     );

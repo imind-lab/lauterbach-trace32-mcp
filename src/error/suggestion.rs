@@ -132,9 +132,10 @@ pub fn from_message(message: &str) -> Option<&'static str> {
             "The Break command was rejected even though the target reports running — the core \
              is likely not responding to the debug halt request (observed live after a session \
              left the target running on a degraded debug link). Retry break_ after a few \
-             seconds and check get_state; if halts keep failing, power-cycle the board or \
-             re-run your bring-up script (SYStem.Up) — the debug connection itself is fine \
-             and does not need reconnecting.",
+             seconds and check get_state; run the snoop_pc tool to sample where the cores are \
+             actually executing (SNOOPer in PC mode) and confirm the hang; if halts keep \
+             failing, power-cycle the board or re-run your bring-up script (SYStem.Up) — the \
+             debug connection itself is fine and does not need reconnecting.",
         );
     }
     if lower.contains("target running") || lower.contains("err_std_running") {

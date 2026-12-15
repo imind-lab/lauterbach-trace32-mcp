@@ -5,7 +5,7 @@
 ## 项目概述
 
 用 **Rust** 实现 Lauterbach TRACE32 调试器的 **MCP (Model Context Protocol) 服务器**，
-提供 61 个工具与 4 类 MCP 资源（docs/skills 目录/skills 单项/hints）的完整调试能力。
+提供 62 个工具与 4 类 MCP 资源（docs/skills 目录/skills 单项/hints）的完整调试能力。
 
 - 唯一的 MCP SDK 依赖：**[modelcontextprotocol/rust-sdk](https://github.com/modelcontextprotocol/rust-sdk)**（crate 名 `rmcp`，当前使用 3.12.x）
 - TRACE32 侧通过 **Remote API**（`RCL=NETASSIST`，默认 TCP 20000 端口）通信；线协议按 Lauterbach 官方 Remote API 文档在 `src/wire/`、`src/rcl/` 中自行实现
@@ -14,7 +14,7 @@
 Remote API 资料，未复制第三方实现代码；来源声明见 `NOTICE`，洁净室流程与
 相似度审计记录见 `docs/provenance.md`。许可证为 Apache-2.0。
 
-## 功能清单（61 个工具，17 类）
+## 功能清单（62 个工具，18 类）
 
 | 类别 | 工具 |
 |---|---|
@@ -33,6 +33,7 @@ Remote API 资料，未复制第三方实现代码；来源声明见 `NOTICE`，
 | 外设文件 | `list_per_files` `load_per_file` `per_read_register` |
 | trace 分析 | `get_trace_state` `read_trace` |
 | 窗口 | `get_window_content` |
+| SNOOPer 诊断 | `snoop_pc`（PC 采样 + `SNOOPer.List` 解析，诊断 break_ 停不住的 CPU hang） |
 | Lua | `run_lua_script` |
 | 地址翻译 | `address_translate` |
 
@@ -57,7 +58,7 @@ Remote API 资料，未复制第三方实现代码；来源声明见 `NOTICE`，
 - **`T32_GetMessage`（0x76）为当前行语义**（非 FIFO pop；真机验证），裸 `PRINT` 为官方清行手段
 - **跨核寄存器语义**（真机验证，双核 Cortex-A53）：窗口寄存器经 `CO` 标签按核读写（带 `ID` 标签反而回垃圾值 0，按名读不得携带）；SPR 访问类表达式 `d.l/d.q(spr:…)` 跟随 PowerView 焦点、`CO` 无效，显式 `core` 由 `switch_core_focus`/`restore_core_focus` 用 `CORE()`/`CORE <n>.` 切换并恢复；核号超范围回 FN2/status 91（`T32_ERR_READREGOBJ_MAXCORE`）→ 核范围建议；`get_context` 始终读焦点核（忽略 `core`）
 - **API 状态码 16 = `T32_ERR_STD_BUSERROR`**（真机验证）：读未映射地址回 code 16 空 detail 且连接健康，建议文案指明"勿重连、在映射区内读"，与 code 4（RESET）同为专用建议特例
-- **`break_` 有界重试 + 停机专属信封**（bug #11）：`Break` 被 "target running" 类拒绝（bug #8 真机观测的瞬态拒绝）时重试至多 3 次、间隔 100 ms（与 run_until 超时分支共用常量）；其他错误立即失败。持续拒绝（退化链路上核不响应停机）时 message 改写为 `halt was rejected while the target is running: …`，建议为断电重启/SYStem.Up——绝不命中"先调 break_"模式
+- **`break_` 有界重试 + 停机专属信封**（bug #11）：`Break` 被 "target running" 类拒绝（bug #8 真机观测的瞬态拒绝）时重试至多 3 次、间隔 100 ms（与 run_until 超时分支共用常量）；其他错误立即失败。持续拒绝（退化链路上核不响应停机）时 message 改写为 `halt was rejected while the target is running: …`，建议为重试/查 get_state/用 `snoop_pc` 采样实际执行地址（SNOOPer PC 模式确认 hang）/断电重启/SYStem.Up——绝不命中"先调 break_"模式
 - `get_system_info` 为**结构化系统状态**：`instance`/`core`/`state`/`state_name`/`state_line`，可选 `include_registers` 全寄存器快照；`instance` 报告所选端口，`name` 为 `default`/`instance-<port>`；`snapshot.system_info` 仍为三字段子集
 - 工具注解：`tools/list` 按执行策略分类（`policy::class_of`）为全部工具声明
   `ToolAnnotations`——Read 类只读/幂等，Control/Write/Practice 类保守标记
@@ -115,7 +116,7 @@ src/
     hex.rs         #   hex dump、hex 编解码、ASCII 渲染、parse_int
     typed.rs       #   类型化内存读写（宽度、字节序、范围检查）
     pdf.rs         #   pdftotext 提取 + MD5 校验 + 原子写缓存
-  schema/          # 61 个工具的 JSON Schema 声明，按类别分文件
+  schema/          # 62 个工具的 JSON Schema 声明，按类别分文件
   tools/           # 工具 handler 与分派注册表，按类别分文件
     args.rs        #   Args 类型化取值
     mod.rs         #   ToolContext / ToolOutput / registry()
@@ -127,6 +128,7 @@ src/
     control.rs     #   reset_cpu / stop_practice_script / get_practice_state
     trace.rs       #   get_trace_state / read_trace
     window.rs      #   get_window_content
+    snoop.rs       #   snoop_pc（SNOOPer PC 采样诊断 CPU hang）
     lua.rs         #   run_lua_script
     translate.rs   #   address_translate
   mcp/
@@ -153,7 +155,7 @@ tests/
   util_typed.rs             # 类型化内存读写
   util_pdf.rs               # PDF 缓存（注入假 pdftotext）
   error_contract.rs         # 错误 JSON 形状、类别名、状态映射、建议
-  schema_contract.rs        # 61 个工具声明对照冻结契约
+  schema_contract.rs        # 62 个工具声明对照冻结契约
   compat_contract.rs        # 外部契约回归网（工具名/参数/资源/固定文本）
   mcp_contract.rs           # MCP 初始化握手、tools/list、分派错误、instructions
   resources_contract.rs     # docs/skills/hints 资源（真实进程内 MCP 客户端）
@@ -172,17 +174,18 @@ tests/
   tools_trace.rs            # trace 工具（回环 + 冻结形状）
   tools_control.rs          # 目标控制工具（回环 + 未连接契约）
   tools_window.rs           # get_window_content（回环 + 布局）
+  tools_snoop.rs            # snoop_pc（回环：SNOOPer 命令序列 + 宽容解析 + 契约）
   tools_lua.rs              # run_lua_script（回环 + 约束）
   tools_translate.rs        # address_translate（回环 + 三方向）
   tools_policy.rs           # 执行策略分类表/严格白名单/门控纯函数契约
   tools_docs.rs             # 文档工具（回环，验证不发 RCL 请求）
   tools_peripheral.rs       # PER 工具（回环，验证列表不发 RCL 请求）
-  e2e_tools.rs              # 61 工具全栈端到端（进程内 rmcp + 回环 mock T32；含 manage_instances 生命周期）
+  e2e_tools.rs              # 62 工具全栈端到端（进程内 rmcp + 回环 mock T32；含 manage_instances 生命周期）
   smoke.rs                  # 二进制帮助/EOF 干净退出/日志走 stderr
   smoke_stdio.rs            # 真实 stdio MCP 握手 + tools/resources 列表
   integration_t32.rs        # #[ignore] 真机/模拟器联调（需 T32_INTEGRATION=1）
   live_probe.rs             # #[ignore] 硬件行为探针：宏机制/符号加载/断点清理/skill 脚本等（需 T32_INTEGRATION=1）
-  live_t32.rs               # #[ignore] 61 工具全量真机 harness（T32_LIVE_WRITES=1 开启真实写入；T32_SETUP_CMM=<board.cmm> 先跑板级脚本）
+  live_t32.rs               # #[ignore] 62 工具全量真机 harness（T32_LIVE_WRITES=1 开启真实写入；T32_SETUP_CMM=<board.cmm> 先跑板级脚本）
 ```
 
 ## 配置（CLI / 环境变量）
@@ -194,7 +197,7 @@ tests/
 | `--instance` | `T32_INSTANCES` | 无 | 额外实例 Remote API 端口（可重复；环境变量为逗号分隔；与默认端口合并去重，0 或非 u16 为配置错误） |
 | `--protocol` | `T32_PROTOCOL` | `TCP` | `TCP` 或 `UDP` |
 | `--timeout` | `T32_TIMEOUT` | `60.0` | 连接超时（秒，最小 0.1） |
-| `--execution-policy` | `T32_EXECUTION_POLICY` | `unrestricted` | `unrestricted`（全量 61 工具）/ `readonly`（仅读类）/ `strict`（被动白名单）；tools/list 过滤 + dispatch 门控，拒绝返回 `PolicyError`（见 §执行策略） |
+| `--execution-policy` | `T32_EXECUTION_POLICY` | `unrestricted` | `unrestricted`（全量 62 工具）/ `readonly`（仅读类）/ `strict`（被动白名单）；tools/list 过滤 + dispatch 门控，拒绝返回 `PolicyError`（见 §执行策略） |
 | `--t32-dir` | `T32SYS` | `~/t32` | TRACE32 安装目录（含 `pdf/`、`*.per`） |
 | `--hints` | `T32_HINTS` | 无 | 提示文件或目录（目录读取其中的 `AGENTS.md`） |
 | `--skills` | `T32_SKILLS` | 无 | 技能根目录（可重复；`T32_SKILLS` 为平台路径列表；每项在服务器构造时展开 `~/`） |
@@ -224,7 +227,7 @@ python3 scripts/generate_third_party_notices.py
 # 可选：真机/模拟器联调（默认 #[ignore]，常规 cargo test 不触碰硬件）
 T32_INTEGRATION=1 cargo test --test integration_t32 -- --ignored --nocapture
 
-# 可选：61 工具全量真机 harness（需运行中的 T32；真实写入与板级脚本可选）
+# 可选：62 工具全量真机 harness（需运行中的 T32；真实写入与板级脚本可选）
 T32_INTEGRATION=1 T32_LIVE_WRITES=1 T32_SETUP_CMM=D:/board.cmm \
   cargo test --test live_t32 -- --ignored --nocapture
 

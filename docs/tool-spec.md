@@ -1,6 +1,6 @@
 # TRACE32 MCP 服务器工具行为规范
 
-本文件定义 61 个 MCP 工具的外部行为契约：入参、成功结果 JSON 形状、错误语义、副作用、依赖条件与复合工具的降级规则。工具名、参数名、参数类型、默认值与枚举值以 `docs/baseline/contract.json` 为冻结基线；结果形状、固定文本与错误类别以本文件为准。
+本文件定义 62 个 MCP 工具的外部行为契约：入参、成功结果 JSON 形状、错误语义、副作用、依赖条件与复合工具的降级规则。工具名、参数名、参数类型、默认值与枚举值以 `docs/baseline/contract.json` 为冻结基线；结果形状、固定文本与错误类别以本文件为准。
 
 不在本文件范围内：MCP resources（`trace32://docs/<filename>`、`trace32://hints`）、server instructions 的基础文本（§执行策略 的 policy 段与 §server instructions 的 Instances 段除外）、CLI/环境变量、线协议字节格式。这些由独立文档或实现规范覆盖。
 
@@ -231,7 +231,7 @@ CLI `--execution-policy` / 环境变量 `T32_EXECUTION_POLICY`，**默认
 
 | 策略 | 允许的工具 | 用途 |
 |---|---|---|
-| `unrestricted`（默认） | 全部 61 个工具 | 与未配置策略时完全一致 |
+| `unrestricted`（默认） | 全部 62 个工具 | 与未配置策略时完全一致 |
 | `readonly` | 仅"读"类工具（见下） | 只读调查会话：禁止写目标/改执行/跑 PRACTICE |
 | `strict` | 仅被动白名单（见下） | 最高防护：只给状态与静态信息，不给目标内容读 |
 
@@ -241,7 +241,7 @@ CLI `--execution-policy` / 环境变量 `T32_EXECUTION_POLICY`，**默认
 |---|---|---|
 | `Control` | 改变目标执行或管理实例注册表 | `go` `break_` `step` `step_asm` `step_hll` `step_over` `go_up` `go_return` `reset_cpu` `run_until` `manage_instances` |
 | `Write` | 写目标/调试器状态 | `write_memory` `write_memory_typed` `write_register` `write_variable` `set_breakpoint` `delete_breakpoint` `set_breakpoint_at_symbol` `set_practice_macro` `load_per_file` |
-| `Practice` | 执行任意 PRACTICE/代码 | `run_command` `run_practice_script` `stop_practice_script` `evaluate_function` `evaluate_expression` `run_lua_script` `run_skill_script` `get_window_content` |
+| `Practice` | 执行任意 PRACTICE/代码 | `run_command` `run_practice_script` `stop_practice_script` `evaluate_function` `evaluate_expression` `run_lua_script` `run_skill_script` `get_window_content` `snoop_pc` |
 | `Read` | 其余全部 | `connect` `disconnect` `ping` `get_state` `get_message` 及全部只读工具 |
 
 **strict 白名单**（冻结；除 `run_skill_script`（Practice，自带 strict
@@ -258,7 +258,7 @@ CLI `--execution-policy` / 环境变量 `T32_EXECUTION_POLICY`，**默认
 - 直接调用不允许的工具 → 服务端返回结构化错误信封，`error` 类别
   `PolicyError`（`isError`），message 与 suggestion 见 §稳定文本；策略在
   运行期不可变更，须重启服务；
-- schema 契约（`docs/baseline/contract.json`）冻结**全量** 61 工具，与
+- schema 契约（`docs/baseline/contract.json`）冻结**全量** 62 工具，与
   策略无关（策略是运行时过滤，不改变声明面）；
 - server instructions 按固定顺序拼接：BASE → policy 段（仅非默认策略）→
   Skills 段（配置了 skill 根时）→ Instances 段（配置了额外实例端口时）→
@@ -274,7 +274,7 @@ CLI `--execution-policy` / 环境变量 `T32_EXECUTION_POLICY`，**默认
 
 #### 工具注解（ToolAnnotations）
 
-`tools/list` 为全部 61 个工具声明 MCP `ToolAnnotations`（提示性元数据，不改变
+`tools/list` 为全部 62 个工具声明 MCP `ToolAnnotations`（提示性元数据，不改变
 行为），由 `src/tools/policy.rs::class_of` 的执行策略分类派生。四个提示位恒定
 全部输出，`title` 不设置：
 
@@ -361,6 +361,7 @@ Instances
 | `big_endian` | bool/null | `get_system_info`：`SYSTEM.BIGENDIAN()` 原始结果 |
 | `breakpoint` | string | 断点 Display 文本（格式见 §稳定文本） |
 | `client_note` | string | `query_symbol_by_address`：name 为空时的说明 |
+| `columns` | array of string | `snoop_pc`：`SNOOPer.List` 表头列名（宽容解析，见 §`snoop_pc`） |
 | `configured` | bool | `manage_instances`：该端口是否为启动时配置的实例端口 |
 | `connected` | bool | `manage_instances`：该实例当前是否有活动会话（`connect`/`disconnect` 的结果亦为此字段） |
 | `context` | object/null | `snapshot`：`get_context` 结果 |
@@ -373,13 +374,16 @@ Instances
 | `depth` | integer | `backtrace`：返回帧数 |
 | `docs` | array | `list_trace32_docs`：文档对象数组 |
 | `dump` | string | `dump_memory_formatted`：hexdump 文本 |
+| `duration_ms` | integer | `snoop_pc`：实际采样窗口毫秒数 |
 | `enabled` | bool | `set_breakpoint_at_symbol`：恒为 `true` |
 | `error` | string | `evaluate_expression`：求值失败原因（成功结果内字段） |
 | `fallback` | string | `go_return` 退化时：`"go_up"` |
+| `fields` | object | `snoop_pc`：记录行按表头列解析的单元格（列数不符时为空对象） |
 | `files` | array | `list_per_files`：PER 文件对象数组 |
 | `filter` | string | `list_functions`/`list_global_variables`：实际过滤串 |
 | `found` | bool | `search_memory`：是否找到 |
 | `frame` | integer | `backtrace`：0 起始帧号 |
+| `mode` | string | `snoop_pc`：恒 `"PC"` |
 | `frames` | array | `backtrace`：帧对象数组 |
 | `function` | string/null 或原始 JSON | 当前函数名；`evaluate_function` 中输入表达式回显 |
 | `hex` | string/null | 原始字节小写 hex 或 `0x…` 数值 hex |
@@ -398,7 +402,9 @@ Instances
 | `pc` | string/null | 当前 PC 的 `0x…` 最小 hex |
 | `pc_fallback` | bool | `disassemble`：PC 读取失败并用 `0x0` 时为 `true` |
 | `query` | string | `search_trace32_docs`：入参 query 原样 |
+| `raw` | string | `snoop_pc`：采样记录整行原文（始终保留） |
 | `reached` | bool | `run_until`：是否在超时前观测到目标停止（官方状态 2 = stopped） |
+| `records` | array | `snoop_pc`：采样记录数组（`fields` + `raw`） |
 | `registers` | array/null | `snapshot`/`get_system_info`：`include_registers=true` 时存在 |
 | `result` | 任意 JSON | `evaluate_function`：函数求值结果 |
 | `search_range` | string | `search_memory`：`"<start>--<end>"` 原样拼接 |
@@ -715,7 +721,7 @@ halt was rejected while the target is running: {原始错误文本}
 ```
 
 ```text
-The Break command was rejected even though the target reports running — the core is likely not responding to the debug halt request (observed live after a session left the target running on a degraded debug link). Retry break_ after a few seconds and check get_state; if halts keep failing, power-cycle the board or re-run your bring-up script (SYStem.Up) — the debug connection itself is fine and does not need reconnecting.
+The Break command was rejected even though the target reports running — the core is likely not responding to the debug halt request (observed live after a session left the target running on a degraded debug link). Retry break_ after a few seconds and check get_state; run the snoop_pc tool to sample where the cores are actually executing (SNOOPer in PC mode) and confirm the hang; if halts keep failing, power-cycle the board or re-run your bring-up script (SYStem.Up) — the debug connection itself is fine and does not need reconnecting.
 ```
 
 ```text
@@ -1118,8 +1124,8 @@ running"类拒绝（瞬态拒绝，bug #8 真机观测）时**有界重试**—�
 
 - `CommandError`，message = `halt was rejected while the target is running: {原始错误文本}`（真机场景：上一会话遗留 running + 退化调试链路下，T32 每次约
   3 s 拒绝停机，直至断电重启才恢复）
-- suggestion = §稳定文本的停机请求被拒建议（重试/查 get_state/断电重启/
-  重新 SYStem.Up，勿重连——连接本身健康）
+- suggestion = §稳定文本的停机请求被拒建议（重试/查 get_state/用 `snoop_pc` 采样
+  实际执行地址确认 hang/断电重启/重新 SYStem.Up，勿重连——连接本身健康）
 
 **副作用**：目标停止执行。上下文读取失败不影响成功返回。
 
@@ -3019,7 +3025,61 @@ PRACTICE 代码），仅 `unrestricted` 可用。
 
 **降级**：无。
 
-## 15. Lua
+## 15. SNOOPer 诊断
+
+### `snoop_pc`
+
+**用途**：诊断 break_ 停不住的 CPU hang（真机故障场景：目标报告 running，但 Break
+请求被持续拒绝）。按 Lauterbach 文档化工作流驱动 SNOOPer：`SNOOPer.Mode PC` →
+`SNOOPer.Arm` → 采样窗口 → `SNOOPer.OFF`，然后经与 `get_window_content` 相同的窗口
+通道读取 `SNOOPer.List`，把采样记录解析成结构化结果——多核场景下能看到每个核
+实际执行的指令地址，不需要停机请求成功。
+
+**参数**
+
+| 参数 | 类型 | 必填 | 默认 | 允许值 / 说明 |
+|---|---|---|---|---|
+| `duration` | number | 否 | `2.0` | 采样窗口秒数，`0.1..=60`（`SNOOPer.Arm` 与 `SNOOPer.OFF` 之间的等待） |
+| `requested` | integer | 否 | `4096` | 从 `SNOOPer.List` 窗口读取的字节数 `1..=16000`；截断时用 `get_window_content` 分页 |
+
+**成功结果**
+
+```json
+{"mode":"PC","duration_ms":2000,"columns":["record","run","address","cycle","data","symbol","ti.back"],"records":[{"fields":{"record":"1","run":"RUN","address":"0x000000000040048C","cycle":"4231","data":"0x0000000000000000","symbol":"main","ti.back":"0x0000000000400480"},"raw":"        1*RUN*0x000000000040048C*  4231*0x0000000000000000*main*0x0000000000400480"}],"bytes_read":1234,"truncated":false}
+```
+
+- `mode`：恒 `"PC"`（程序计数器采样）。
+- `duration_ms`：实际采样窗口毫秒数（`duration × 1000` 取整）。
+- `columns`：表头列名（按 `*` 分列 trim；真机观测为
+  `record/run/address/cycle/data/symbol/ti.back`；首行命令回显与 `-`/`*` 分隔行不进列）。
+- `records`：每条采样记录 `fields`（列名 → 单元格字符串）+ `raw`（整行原文）。
+- `truncated` / `bytes_read`：与 `get_window_content` 同义。
+- `note`：仅在 `records` 为空时出现，提示目标可能 down/未运行或不支持 SNOOPer
+  （先查 `get_state`）。
+
+**宽容解析**：记录行的运行态格式尚未在真机观测到（探测时板卡物理层不通），解析
+不做硬性列格式断言——列数与表头不符的行只保留 `raw`（`fields` 为空对象），原始行
+始终不丢；表头行缺失时不产出记录（结果带 `note`）。板卡恢复在线后补真机样本回填
+本节（见 docs/live-verification-report.md §20.3）。
+
+**错误**
+
+- 未连接 → `RuntimeError`
+- `duration` 越界 → `ValueError`（冻结消息 `snoop_pc requires 'duration' between 0.1 and 60 seconds`）
+- `requested` 越界 → `ValueError`（冻结消息 `snoop_pc requires 'requested' between 1 and 16000 bytes`）
+- `SNOOPer.Mode`/`Arm`/`OFF` 任一被 T32 拒绝 → `CommandError`（透传命令族错误文本）
+- 窗口读取失败 → 同 `get_window_content` 的状态映射；传输失败 → `ApiConnectionError` / `TimeoutError`
+
+**副作用**：改变调试器侧 SNOOPer 状态（Arm → OFF），不停机、不写目标内存；三命令经
+`run_command` 同款 PRACTICE 通道执行、`SNOOPer.List` 经窗口命令开窗，因此本工具归
+`Practice` 类：`readonly`/`strict` 策略下不可用，仅 `unrestricted` 可用。整个序列
+（含采样等待）持实例锁完成，并发调用不会把其他 PRACTICE 命令交错进采样窗口。
+
+**依赖**：活动连接；SNOOPer 能力视设备（不支持时 Arm/OFF 回 `CommandError`）。
+
+**降级**：无（宽容解析兜底为 `raw`，捕获为空时用 `note` 说明，均不失败整个调用）。
+
+## 16. Lua
 
 ### `run_lua_script`
 

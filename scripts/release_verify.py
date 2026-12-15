@@ -2,7 +2,7 @@
 """Release-binary verification for lauterbach-trace32-mcp.
 
 Drives the release exe over stdio MCP and checks the surfaces that matter
-for a release: initialize handshake, tools/list (61 tools), resources/list,
+for a release: initialize handshake, tools/list (62 tools), resources/list,
 live tool calls against a running TRACE32 instance, structured error
 contract for unknown tools, and clean exit on stdin EOF.
 
@@ -138,10 +138,10 @@ check(
 )
 send({"jsonrpc": "2.0", "method": "notifications/initialized"})
 
-# 2. tools/list -> 61 tools, every one with an object inputSchema
+# 2. tools/list -> 62 tools, every one with an object inputSchema
 r = request("tools/list")
 tools = r.get("result", {}).get("tools", [])
-check("tools/list count == 61", len(tools) == 61, f"got {len(tools)}")
+check("tools/list count == 62", len(tools) == 62, f"got {len(tools)}")
 all_have_schema = all(t.get("inputSchema", {}).get("type") == "object" for t in tools)
 check("all tools have object inputSchema", all_have_schema)
 

@@ -99,8 +99,8 @@ async fn list_tools_returns_the_full_schema() {
     let result = client.list_tools(None).await.expect("list tools");
     assert_eq!(
         result.tools.len(),
-        61,
-        "server must expose exactly 61 tools"
+        62,
+        "server must expose exactly 62 tools"
     );
 
     let names: Vec<&str> = result.tools.iter().map(|tool| tool.name.as_ref()).collect();
@@ -540,8 +540,9 @@ async fn readonly_policy_filters_tools_list_and_dispatch() {
 
     let result = client.list_tools(None).await.expect("list tools");
     let names: Vec<&str> = result.tools.iter().map(|tool| tool.name.as_ref()).collect();
-    // 33 Read-class tools out of the full 61 (`get_window_content` is
-    // Practice-class: its command argument runs arbitrary PRACTICE).
+    // 33 Read-class tools out of the full 62 (`get_window_content` and
+    // `snoop_pc` are Practice-class: their command arguments run arbitrary
+    // PRACTICE).
     assert_eq!(names.len(), 33, "names: {names:?}");
     for allowed in ["read_memory", "get_state", "connect"] {
         assert!(names.contains(&allowed), "missing read tool {allowed}");

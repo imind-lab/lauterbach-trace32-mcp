@@ -3,7 +3,7 @@
 This repository contains an independent, unofficial Rust implementation of an
 MCP server for the Lauterbach TRACE32 debugger. MCP — the
 [Model Context Protocol](https://modelcontextprotocol.io) — lets AI assistants
-call the server's 61 tools and read its MCP resources. The server speaks the
+call the server's 62 tools and read its MCP resources. The server speaks the
 TRACE32 Remote API (RCL) directly, so no extra language runtime is involved.
 
 With an active TRACE32 session, an assistant can set breakpoints, inspect
@@ -14,7 +14,7 @@ scripts, and browse peripheral registers without leaving the conversation.
 
 ## Features
 
-**The server exposes 61 tools:**
+**The server exposes 62 tools:**
 
 | Area | Tools |
 |---|---|
@@ -33,6 +33,7 @@ scripts, and browse peripheral registers without leaving the conversation.
 | Peripheral descriptions | `list_per_files`, `load_per_file`, `per_read_register` |
 | Trace analysis | `get_trace_state`, `read_trace` |
 | Window content | `get_window_content` |
+| SNOOPer diagnosis | `snoop_pc` (samples the program counter through the SNOOPer workflow and parses `SNOOPer.List`, for targets that ignore `break_`) |
 | Lua scripting | `run_lua_script` (requires a TRACE32 build with integrated Lua) |
 | Address translation | `address_translate` |
 
@@ -47,7 +48,7 @@ scripts, and browse peripheral registers without leaving the conversation.
   the server instructions at startup.
 
 **Transport options.** The default transport is stdio. `--bind IP:PORT` serves
-the same 61 tools over MCP Streamable HTTP at the fixed `/mcp` endpoint, with
+the same 62 tools over MCP Streamable HTTP at the fixed `/mcp` endpoint, with
 an optional Bearer token and an Origin allowlist (see
 [HTTP transport](#http-transport)).
 
@@ -1144,7 +1145,7 @@ After changing dependencies, regenerate `THIRD_PARTY_NOTICES.md` with
 `python3 scripts/generate_third_party_notices.py`.
 
 The automated suite covers the wire codecs, RCL loopback behavior, model
-codecs, argument parsing, error mapping, the frozen 61-tool contract, the MCP
+codecs, argument parsing, error mapping, the frozen 62-tool contract, the MCP
 server/resources surface, all tool handlers (through pure helpers and loopback
 peers), and binary/stdio smoke tests. Code paths that need a real TRACE32
 (connection handshake against hardware, live register/memory access) are not
@@ -1156,7 +1157,7 @@ part of the default suite; the `#[ignore]` live tests additionally require
 T32_INTEGRATION=1 T32_HOST=localhost T32_PORT=20000 \
   cargo test --test integration_t32 -- --ignored --nocapture
 
-# Full 61-tool live harness: every tool against a running TRACE32.
+# Full 62-tool live harness: every tool against a running TRACE32.
 # T32_LIVE_WRITES=1 enables the real memory/register writes;
 # T32_SETUP_CMM=<board.cmm> brings the target up first (SYStem.Up + ELF load).
 T32_INTEGRATION=1 T32_LIVE_WRITES=1 T32_SETUP_CMM=D:/board.cmm \
@@ -1181,7 +1182,7 @@ later `run_skill_script` probe has not been executed yet).
 | `src/model/` | Address, register, breakpoint, symbol, variable, PRACTICE result, and AArch64 SPR models |
 | `src/error/` | Typed `Error` hierarchy, status mapping, and actionable suggestions |
 | `src/util/` | Hex/ASCII helpers, typed memory conversion, cached PDF extraction |
-| `src/schema/` | JSON declarations for all 61 tools, grouped by category |
+| `src/schema/` | JSON declarations for all 62 tools, grouped by category |
 | `src/tools/` | Tool handlers and the dispatch registry, grouped by category |
 | `src/mcp/` | `ServerHandler`, resources (docs, skills, hints), hints loading, server instructions, and the Streamable HTTP transport |
 | `tests/` | Wire/RCL/model/util contract tests, skill discovery and tool tests, tool and MCP contract tests, CLI and stdio smoke tests; opt-in live tests (`integration_t32` connectivity, `live_t32` full 61-tool harness, `live_probe` hardware-behavior probes) |

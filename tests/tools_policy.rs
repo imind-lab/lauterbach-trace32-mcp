@@ -50,6 +50,9 @@ const PRACTICE_TOOLS: &[&str] = &[
     // Its `command` argument is an arbitrary PRACTICE command, so a policy
     // promising no PRACTICE execution must deny the tool.
     "get_window_content",
+    // Same reason: the snoop workflow drives SNOOPer PRACTICE commands and
+    // opens the list window through the same channel.
+    "snoop_pc",
 ];
 
 fn all_registry_names() -> Vec<String> {
@@ -93,7 +96,7 @@ fn policy_names_and_parsing() {
 #[test]
 fn every_registry_tool_is_classified_and_unrestricted_allows_all() {
     let names = all_registry_names();
-    assert_eq!(names.len(), 61);
+    assert_eq!(names.len(), 62);
 
     for name in &names {
         let class = class_of(name);
@@ -113,7 +116,7 @@ fn every_registry_tool_is_classified_and_unrestricted_allows_all() {
         );
     }
 
-    // The three non-Read tables cover exactly 28 tools, all distinct.
+    // The three non-Read tables cover exactly 29 tools, all distinct.
     let mut union: BTreeSet<&str> = BTreeSet::new();
     for name in CONTROL_TOOLS
         .iter()
@@ -122,7 +125,7 @@ fn every_registry_tool_is_classified_and_unrestricted_allows_all() {
     {
         assert!(union.insert(name), "duplicate classification entry {name}");
     }
-    assert_eq!(union.len(), 28);
+    assert_eq!(union.len(), 29);
 }
 
 #[test]

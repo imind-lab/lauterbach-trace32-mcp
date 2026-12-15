@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Opt-in full live verification: drive all 61 tools through the real MCP
+//! Opt-in full live verification: drive all 62 tools through the real MCP
 //! dispatch path against a live TRACE32 Remote API endpoint.
 //!
 //! This is the companion of `integration_t32.rs` for whole-tool flushing.

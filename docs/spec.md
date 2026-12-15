@@ -10,7 +10,7 @@
 
 ## 1. 目的与权威链
 
-用 Rust 实现 Lauterbach TRACE32 调试器的 MCP 服务器，对外提供 61 个工具与
+用 Rust 实现 Lauterbach TRACE32 调试器的 MCP 服务器，对外提供 62 个工具与
 MCP Resources（`trace32://docs`、`trace32://skills[/<name>]`、`trace32://hints`）。行为依据按优先级：
 
 1. `docs/tool-spec.md` —— 工具入参、成功结果 JSON、错误语义、固定文本、降级规则；
@@ -26,7 +26,7 @@ MCP Resources（`trace32://docs`、`trace32://skills[/<name>]`、`trace32://hint
 
 ## 2. 范围
 
-- **61 个 MCP 工具**，声明在 `src/schema/`，实现在 `src/tools/`；
+- **62 个 MCP 工具**，声明在 `src/schema/`，实现在 `src/tools/`；
 - **MCP Resources**：`trace32://docs/<filename>`、`trace32://skills`、
   `trace32://skills/<name>`、`trace32://hints`（`src/mcp/resources.rs`，
   技能发现与路径校验在 `src/skills.rs`）；
@@ -53,7 +53,7 @@ MCP Resources（`trace32://docs`、`trace32://skills[/<name>]`、`trace32://hint
 | `src/model/` | 与目标状态无关的模型与对象编解码 | `Address`, `Register`, `Breakpoint`, `Symbol`, `decode_eval_result`, SPR 表 |
 | `src/error/` | 错误层级、类别名、状态码映射、建议生成 | `Error`, `ApiFamily`, `ToolErrorPayload` |
 | `src/util/` | 纯函数与本地文件辅助 | `hex_dump`/`parse_int`, `encode_typed`/`decode_typed`, `PdfCache`, `expand_tilde` |
-| `src/schema/` | 61 个工具的 JSON Schema 声明（按类别分文件；`instance` 选择器由 `schema::tool()` 统一注入） | `schema::all()` |
+| `src/schema/` | 62 个工具的 JSON Schema 声明（按类别分文件；`instance` 选择器由 `schema::tool()` 统一注入） | `schema::all()` |
 | `src/tools/` | 工具 handler、参数取值、分派注册表（按类别分文件）与实例注册表 | `ToolContext`, `ToolOutput`, `ToolDef`, `registry()`, `InstanceRegistry`, `ClientSlot` |
 | `src/mcp/` | `ServerHandler`、资源（docs/skills/hints）、server instructions、Streamable HTTP 传输 | `T32Server`, `serve`, `http::serve_http`, `resources::read`, `instructions` |
 
@@ -133,7 +133,7 @@ MCP Resources（`trace32://docs`、`trace32://skills[/<name>]`、`trace32://hint
 | 工具 handler | `tests/tools_*.rs`（纯辅助 + 回环/空连接路径） |
 | 多实例 | `tests/tools_instances.rs`（注册表/按调用选择/惰性连接/失败重连保留会话/`manage_instances` 回环与固定形状）、`tests/e2e_tools.rs`（`manage_instances` 生命周期全栈） |
 | 进程冒烟 | `tests/smoke.rs`、`tests/smoke_stdio.rs` |
-| 真机联调 | `tests/integration_t32.rs`（连接冒烟）、`tests/live_t32.rs`（61 工具全量 harness）、`tests/live_probe.rs`（硬件行为探针）——均 `#[ignore]`，需 `T32_INTEGRATION=1`；结果记录于 `docs/live-verification-report.md`（脚本消息通道审计见 `docs/message-channel-audit.md`，其探针记录位为该报告 §18，待执行） |
+| 真机联调 | `tests/integration_t32.rs`（连接冒烟）、`tests/live_t32.rs`（62 工具全量 harness）、`tests/live_probe.rs`（硬件行为探针）——均 `#[ignore]`，需 `T32_INTEGRATION=1`；结果记录于 `docs/live-verification-report.md`（脚本消息通道审计见 `docs/message-channel-audit.md`，其探针记录位为该报告 §18，待执行） |
 
 约束：
 

@@ -1,5 +1,5 @@
 {
-  "tool_count": 61,
+  "tool_count": 62,
   "tools": [
     {
       "additional_properties": null,
@@ -1505,6 +1505,39 @@
       ],
       "input_schema_type": "object",
       "name": "get_window_content"
+    },
+    {
+      "additional_properties": null,
+      "arguments": [
+        {
+          "name": "duration",
+          "required": false,
+          "schema": {
+            "default": 2.0,
+            "description": "Sampling window in seconds between SNOOPer.Arm and SNOOPer.OFF (0.1-60)",
+            "type": "number"
+          }
+        },
+        {
+          "name": "instance",
+          "required": false,
+          "schema": {
+            "type": "integer",
+            "description": "TRACE32 Remote API port of the target instance (defaults to the configured port)."
+          }
+        },
+        {
+          "name": "requested",
+          "required": false,
+          "schema": {
+            "default": 4096,
+            "description": "Bytes to read from the SNOOPer.List window (1-16000; truncated=true means page with get_window_content)",
+            "type": "integer"
+          }
+        }
+      ],
+      "input_schema_type": "object",
+      "name": "snoop_pc"
     },
     {
       "additional_properties": null,

@@ -8,6 +8,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- 新工具 `snoop_pc`（Practice 类）：诊断 `break_` 停不住的 CPU hang——按文档化
+  工作流驱动 SNOOPer（`SNOOPer.Mode PC` → `SNOOPer.Arm` → `duration` 秒采样 →
+  `SNOOPer.OFF`），经 `get_window_content` 同款窗口通道读取并宽容解析
+  `SNOOPer.List`（表头列名 + 每条记录的 `fields`/`raw`，列数不符的行保留原文；
+  空捕获时结果带 `note`）；整个序列持实例锁完成。运行态记录行格式待板卡恢复
+  在线后补真机样本（`docs/live-verification-report.md` §20.3）。
+- `break_` 停机失败信封的建议文案增加 `snoop_pc` 诊断路径（采样各核实际执行
+  地址以确认 hang），其余不变。
 - 真机验证（2026-12-14 第十一轮）：61 工具全量 harness 两轮（板卡 down 态结构化
   错误语义 + 在线态 60/61 功能通过）与 §15–§18 全部待执行探针补跑，报告见
   `docs/live-verification-report.md` §19。

@@ -2516,6 +2516,10 @@ async fn break_reports_a_halt_specific_envelope_when_the_rejection_persists() {
         "suggestion must point at recovery, not reconnecting: {suggestion}"
     );
     assert!(
+        suggestion.contains("snoop_pc"),
+        "suggestion must offer the SNOOPer diagnosis path: {suggestion}"
+    );
+    assert!(
         !suggestion.contains("break_' first"),
         "a failing halt must not recommend calling break_: {suggestion}"
     );
@@ -4267,6 +4271,43 @@ async fn get_window_content_reports_truncation() {
     assert_eq!(value["text"], json!("xxxxxxxxxxxxxxx"));
     assert_eq!(value["bytes_read"], json!(15));
     assert_eq!(value["truncated"], json!(true));
+
+    client.cancel().await.expect("cancel client");
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn snoop_pc_through_mcp() {
+    // The documented SNOOPer workflow on the wire: Mode PC, Arm, OFF as
+    // PRACTICE commands (0x72/0x04), then the SNOOPer.List window read
+    // (0x74/0x70), parsed into structured records.
+    let (client, server, _connected) = setup(|request| match (request.command, request.option) {
+        (0x72, 0x04) if request.text == "SNOOPer.Mode PC" => (0, Vec::new()),
+        (0x72, 0x04) if request.text == "SNOOPer.Arm" => (0, Vec::new()),
+        (0x72, 0x04) if request.text == "SNOOPer.OFF" => (0, Vec::new()),
+        (0x74, 0x70) => {
+            let text = "B::SNOOPer.List\r\n     record*run*address*cycle*data*symbol*ti.back\r\n-*****\r\n        1*RUN*0x40048C*4231*0x0*main*0x400480\r\n";
+            let mut payload = (text.len() as u32).to_le_bytes().to_vec();
+            payload.extend_from_slice(text.as_bytes());
+            (0, payload)
+        }
+        _ => (90, b"unexpected request".to_vec()),
+    })
+    .await;
+
+    let value = call(&client, "snoop_pc", json!({"duration": 0.1})).await;
+    assert_eq!(value["mode"], json!("PC"));
+    assert_eq!(value["duration_ms"], json!(100));
+    assert_eq!(
+        value["columns"],
+        json!([
+            "record", "run", "address", "cycle", "data", "symbol", "ti.back"
+        ])
+    );
+    assert_eq!(value["records"][0]["fields"]["symbol"], json!("main"));
+    assert_eq!(value["records"][0]["fields"]["address"], json!("0x40048C"));
+    assert_eq!(value["truncated"], json!(false));
+    assert!(value.get("note").is_none());
 
     client.cancel().await.expect("cancel client");
     server.await.unwrap();

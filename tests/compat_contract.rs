@@ -2,7 +2,7 @@
 
 //! Compatibility regression net over the frozen external contract.
 //!
-//! `docs/baseline/contract.json` freezes the 61-tool surface: names, argument
+//! `docs/baseline/contract.json` freezes the 62-tool surface: names, argument
 //! names, required flags, and each argument's JSON schema (type, default,
 //! enum). These tests project that file onto `schema::all()` and
 //! `tools::registry()`, pin the frozen no-skills resource surface
@@ -140,7 +140,7 @@ fn contract() -> Value {
 
 fn schema_tools_by_name() -> BTreeMap<String, Tool> {
     let tools = schema::all();
-    assert_eq!(tools.len(), 61, "server must expose exactly 61 tools");
+    assert_eq!(tools.len(), 62, "server must expose exactly 62 tools");
     let mut by_name = BTreeMap::new();
     for tool in tools {
         let name = tool.name.to_string();
@@ -155,12 +155,12 @@ fn schema_tools_by_name() -> BTreeMap<String, Tool> {
 #[test]
 fn schema_matches_the_frozen_contract() {
     let contract = contract();
-    assert_eq!(contract["tool_count"], Value::from(61));
+    assert_eq!(contract["tool_count"], Value::from(62));
 
     let entries = contract["tools"]
         .as_array()
         .expect("tools must be an array");
-    assert_eq!(entries.len(), 61, "contract must freeze 61 tools");
+    assert_eq!(entries.len(), 62, "contract must freeze 62 tools");
 
     let tools = schema_tools_by_name();
     let expected_names: BTreeSet<String> = entries
@@ -174,7 +174,7 @@ fn schema_matches_the_frozen_contract() {
         .collect();
     assert_eq!(
         expected_names.len(),
-        61,
+        62,
         "contract tool names must be unique"
     );
     assert_eq!(
@@ -300,8 +300,8 @@ fn registry_names_equal_the_schema_names() {
     let registry = tools::registry();
     assert_eq!(
         registry.len(),
-        61,
-        "registry must provide exactly 61 handlers"
+        62,
+        "registry must provide exactly 62 handlers"
     );
     let registry_names: BTreeSet<String> = registry
         .iter()
@@ -309,7 +309,7 @@ fn registry_names_equal_the_schema_names() {
         .collect();
     assert_eq!(
         registry_names.len(),
-        61,
+        62,
         "registry handler names must be unique"
     );
     assert_eq!(
@@ -615,5 +615,5 @@ async fn every_session_bound_tool_reports_the_frozen_not_connected_error() {
         checked, expected,
         "every tool except connect/disconnect/manage_instances must be covered"
     );
-    assert_eq!(checked.len(), 58, "58 session-bound tools must be checked");
+    assert_eq!(checked.len(), 59, "59 session-bound tools must be checked");
 }

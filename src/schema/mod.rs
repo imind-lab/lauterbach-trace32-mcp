@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Definitions of the 61 MCP tools.
+//! Definitions of the 62 MCP tools.
 //!
 //! Tool declarations are grouped by category. Each category module exposes a
 //! `tools()` function returning its slice of the registry; [`all`] concatenates
@@ -19,6 +19,7 @@ pub mod memory;
 pub mod practice;
 pub mod register;
 pub mod skills;
+pub mod snoop;
 pub mod symbol;
 pub mod trace;
 pub mod translate;
@@ -114,7 +115,7 @@ pub(crate) fn tool(
 
 /// Every tool exposed by the server, in dispatch order.
 pub fn all() -> Vec<Tool> {
-    let mut tools = Vec::with_capacity(61);
+    let mut tools = Vec::with_capacity(62);
     tools.extend(connection::tools());
     tools.extend(execution::tools());
     tools.extend(memory::tools());
@@ -129,6 +130,7 @@ pub fn all() -> Vec<Tool> {
     tools.extend(composite::tools());
     tools.extend(trace::tools());
     tools.extend(window::tools());
+    tools.extend(snoop::tools());
     tools.extend(lua::tools());
     tools.extend(translate::tools());
     tools
