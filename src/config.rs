@@ -221,6 +221,17 @@ impl Config {
     where
         F: Fn(&str) -> Option<String>,
     {
+        // Environment values are trimmed uniformly (T32_INSTANCES already
+        // documented this behavior): a whitespace-only value is absent, so
+        // `T32_PORT= 20000 ` configures port 20000 instead of failing (or
+        // worse, silently falling through to the default for a different
+        // variable).
+        let env = |name: &str| -> Option<String> {
+            env(name)
+                .map(|value| value.trim().to_owned())
+                .filter(|value| !value.is_empty())
+        };
+
         let host = cli
             .host
             .or_else(|| env("T32_HOST"))
@@ -395,7 +406,11 @@ impl Config {
 
         // A token that trims to nothing is treated as absent: an empty bearer
         // token would otherwise satisfy the non-loopback requirement while
-        // authenticating nothing.
+        // authenticating nothing. A CLI token that trims to nothing was
+        // still given, so it counts as configured for the HTTP-only gate
+        // below (it must not silently run stdio with no token at all);
+        // captured before the value is moved into the resolution.
+        let cli_token_given = cli.token.is_some();
         let token = cli
             .token
             .or_else(|| env("T32_TOKEN"))
@@ -427,7 +442,7 @@ impl Config {
         // explicit origin allowlist. Error text never echoes the token value.
         match bind {
             None => {
-                if token.is_some() || !allow_origins.is_empty() {
+                if cli_token_given || token.is_some() || !allow_origins.is_empty() {
                     return Err(ConfigError::Settings(
                         "--token and --allow-origin require --bind (they only apply to the HTTP transport)"
                             .to_owned(),
@@ -444,6 +459,25 @@ impl Config {
                 }
             }
             Some(_) => {}
+        }
+
+        // rmcp parses each origin as a URL and silently drops entries
+        // without a scheme, so `app.example` would pass the gates above and
+        // then reject every real request. Validate the shape here, where
+        // the operator still sees it.
+        for origin in &allow_origins {
+            let valid = origin
+                .strip_prefix("https://")
+                .or_else(|| origin.strip_prefix("http://"))
+                .is_some_and(|rest| {
+                    !rest.is_empty() && !rest.contains(['/', '?', '#']) && !rest.starts_with(':')
+                });
+            if !valid {
+                return Err(ConfigError::Settings(format!(
+                    "invalid --allow-origin (T32_ALLOW_ORIGINS) entry {origin:?}: an origin is \
+                     scheme://host[:port], like https://example.com"
+                )));
+            }
         }
 
         Ok(Self {

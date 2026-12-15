@@ -445,6 +445,106 @@ fn http_options_without_bind_are_rejected() {
 }
 
 #[test]
+fn a_whitespace_only_cli_token_is_rejected_instead_of_being_dropped() {
+    // A CLI token that trims to nothing was still given: it must trigger
+    // the HTTP-only gate instead of silently running stdio with no token.
+    let error = Config::from_iter(["lauterbach-trace32-mcp", "--token", "   "])
+        .expect_err("blank CLI token without --bind");
+    assert_eq!(
+        error.to_string(),
+        "--token and --allow-origin require --bind (they only apply to the HTTP transport)"
+    );
+
+    // With a non-loopback bind it fails the non-empty-token gate instead.
+    let error = Config::from_iter([
+        "lauterbach-trace32-mcp",
+        "--bind",
+        "0.0.0.0:8123",
+        "--token",
+        "  ",
+        "--allow-origin",
+        "https://app.example",
+    ])
+    .expect_err("blank CLI token with a non-loopback bind");
+    assert_eq!(
+        error.to_string(),
+        "binding a non-loopback address requires a non-empty --token (T32_TOKEN) and at least one \
+         --allow-origin (T32_ALLOW_ORIGINS)"
+    );
+}
+
+#[test]
+fn allow_origin_entries_must_carry_a_scheme_and_host() {
+    // rmcp parses each origin as a URL and silently drops entries without
+    // a scheme, so a typo like `app.example` would pass startup and then
+    // reject every real request; it must fail here, where the operator can
+    // still see it.
+    for bad in [
+        "app.example",
+        "https://",
+        "https://host/path",
+        "https://host?q=1",
+        "https://host#fragment",
+        "ftp://host",
+        ":8443",
+    ] {
+        let error = Config::from_iter([
+            "lauterbach-trace32-mcp",
+            "--bind",
+            "0.0.0.0:8123",
+            "--token",
+            "secret",
+            "--allow-origin",
+            bad,
+        ])
+        .unwrap_err();
+        assert!(
+            error.to_string().contains(&format!("entry {bad:?}")),
+            "origin {bad:?} should be named in the error: {error}"
+        );
+    }
+
+    // A well-formed origin still resolves.
+    let c = parse(&[
+        "--bind",
+        "0.0.0.0:8123",
+        "--token",
+        "secret",
+        "--allow-origin",
+        "https://app.example:8443",
+    ]);
+    assert_eq!(c.allow_origins, vec!["https://app.example:8443".to_owned()]);
+}
+
+#[test]
+fn environment_values_are_trimmed_and_blank_means_absent() {
+    // Environment values are trimmed uniformly (T32_INSTANCES always was):
+    // `T32_PORT= 20001 ` configures port 20001 instead of failing to parse.
+    let cli = Cli::try_parse_from(["lauterbach-trace32-mcp"]).expect("parse");
+    let c = Config::resolve(cli, |name| match name {
+        "T32_HOST" => Some(" 10.0.0.5 ".to_owned()),
+        "T32_PORT" => Some(" 20001 ".to_owned()),
+        "T32_PROTOCOL" => Some(" UDP ".to_owned()),
+        "T32_TIMEOUT" => Some(" 12.5 ".to_owned()),
+        _ => None,
+    })
+    .expect("resolve");
+    assert_eq!(c.host, "10.0.0.5");
+    assert_eq!(c.port, 20001);
+    assert_eq!(c.protocol, Protocol::Udp);
+    assert_eq!(c.timeout, Duration::from_secs_f64(12.5));
+
+    // A whitespace-only value counts as absent: the default applies.
+    let cli = Cli::try_parse_from(["lauterbach-trace32-mcp"]).expect("parse");
+    let c = Config::resolve(cli, |name| match name {
+        "T32_PORT" => Some("   ".to_owned()),
+        _ => None,
+    })
+    .expect("resolve");
+    assert_eq!(c.port, 20000);
+}
+
+#[test]
 fn config_debug_redacts_the_token() {
     let c = parse(&["--bind", "127.0.0.1:8123", "--token", "top-secret"]);
     let text = format!("{c:?}");
