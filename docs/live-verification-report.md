@@ -762,6 +762,12 @@ bug #11 与 bug #8 是同一真机失效模式（Break 被 "target running" 拒�
 错误信封从"自相矛盾的建议"改为可操作的恢复指引（重试/查状态/断电/重新
 拉起，勿重连）。`go` 的"先调 break_"建议语义正确，保持不变。
 
+截至 2026-12-15 §22.8：在健康目标上继续执行 60 余次 go/break、跨会话重连、
+双客户端、零延迟快速循环、60 s 持续运行与 `SYStem.LOCK` 诱发试验，仍未复现
+"运行态 Break 被 target running 拒绝"；工具侧失败分支（重试耗尽/停机专属信封）
+仍仅由自动化 mock 测试覆盖。该次补测另发现本板 `SYStem.LOCK ON/OFF` 可导致
+DAP 调试访问丢失并进入 down 态（`SYStem.Up` 可恢复），详见 §22.8。
+
 ### 13.4 结论
 
 bug #9 实为两件事：核号超范围（FN2）需要**可操作错误**而非"halt 提示"，
@@ -1163,3 +1169,61 @@ ARM #1`）；恢复动作由外部完成，不是本仓库工具发起。恢复�
   bring-up CMM 跑的 62 工具 harness 无超时、无新增错误。完整板级脚本路径在本次恢复后
   仍因 OCM/全量 ELF 加载的 bus error 与目标 down 不稳定，后续若必须以完整板级脚本
   作为唯一 bring-up，需要先解决/绕过该 bus error。
+
+### 22.8 2026-12-15 bug #11 故障态复现补测：原始停机拒绝未复现，SYStem.LOCK 诱发调试访问故障
+
+按"故障态真机复现验证"要求，在健康 up 态目标上继续用临时真机探针（经真实
+tool handler 与 `RclClient`，`localhost:20000`）复现 bug #11 的
+"上一会话遗留目标 running + 对已运行目标再 `go` 后 `break_` 持续被拒"场景。
+探针未提交，验证后已删除。以下结果均为真实执行：
+
+| 场景 | 轮次/条件 | 结果 |
+|---|---|---|
+| go-on-running | 3 轮：`go` → 100 ms → 再次 `go` → `break_` | 二次 `go` 返回 FN1 `target running`（约 11–24 ms）；`break_` 每轮首次成功（约 72–74 ms），state=stopped，PC=0x800d898 |
+| 跨会话切换 | 4 轮，延迟 0/100/1000/5000 ms；第一会话 `go` 后仅关闭 TCP，新 `RclClient`+`T32_Attach` | 新会话看到 running；`go` 被拒；`break_` 每次首次成功（约 72 ms） |
+| 双客户端 | 3 轮，双向 | 会话 A 启动、会话 B 先 `go` 被拒后 `break_` 成功；反向同样成功 |
+| 零延迟快速循环 | 50 轮：`go` → 立即 `go` → 立即 `break_` | 全部成功（约 83–94 ms），state=stopped |
+| 持续运行 | 1 次：`go` 后等待 60 s | 仍 running；`go` 被拒；`break_` 首次成功（约 72 ms） |
+
+累计 60 余次 `go`/`break_`、4 次跨会话重连、3 轮双客户端、50 轮快速循环、
+1 次 60 s 持续运行；`break_` 未出现任何 target-running 拒绝，也未进入
+重试耗尽 / `halt was rejected while the target is running` 停机专属错误信封路径。
+
+同轮的状态与调试权限检查（目标 stopped 时）：
+
+- PC=0x800d898；反汇编 0x800d894 为 `wfi`、0x800d898 为 `b #0x800d894`，
+  属正常 idle 循环（未解析到源码符号），未处于明显的异常入口。
+- 两个核的 EDSCR（`DAP:0x80410088`、`DAP:0x80510088`）均为 `0x03006313`：
+  NS=0（Secure）、EL=3、SDD=0、HDE=1；两个核的 AUTHSTATUS
+  （`DAP:0x80410FB8`、`DAP:0x80510FB8`）均为 `0xFF`（SI/SE/SNI/SNE/NSI/NSE
+  全 1），即 SPIDEN=1、Secure invasive debug 已使能。该样本不能归因为"未使能
+  安全调试"。
+- 运行态直接 `Data.Long(DAP:0x80410088)` 读 EDSCR 返回
+  `Function("access time-out, core running")`；这是直接调试寄存器读取在运行态的
+  超时，与 `break_` 的 target-running 拒绝是不同通道，本轮仅记录而未据此归因。
+- `SYStem.Up` 之后曾读到 EDSCR.HDE=0，但随后 `go` → `go`（被拒 target running）
+  → `break_` 仍首次成功，break 后 EDSCR 恢复为 `0x03006313`（HDE=1）；未将 HDE
+  作为根因。
+
+**SYStem.LOCK 暴露的另一类真实故障态（不是 bug #11）**：
+
+- 在 stopped 与 running 两种起始态下执行 `SYStem.LOCK ON`、等待约 100 ms、
+  再 `SYStem.LOCK OFF` 后，`get_state` 均变为 `0 (down)`。stopped 情形随后
+  `get_message` 为 `CO:1 Debug and DAP registers seem to be inaccessible
+  (EDPRSR, DBGAUTHSTATUS, CTRL/STAT)`（type 16），`read_register PC` 返回
+  TRACE32 API error 4；运行态情形则连续 6 次 `break_` 均立即（0 ms）返回
+  `Err target system down`，每次 `break_` 后状态仍为 down。T32 进程与 RCL 仍响应。
+- 该故障下 `break_` 走的是通用 `target system down` 路径，未进入 target-running
+  重试，也未产出 bug #11 的停机专属信封；因此它是真实的调试访问故障态，但
+  并非用户报告的"运行态 Break 被 target running 拒绝"。
+- `SYStem.Up` 可恢复：两次均返回 Ok（约 1.17 s），随后 `get_state`=stopped、PC
+  可读，再执行 go/break 正常。根因未进一步隔离；T32 帮助说明 LOCK 期间 JTAG
+  为三态，但本板在该序列后未自动恢复 DAP 访问，需要 `SYStem.Up` 重新拉起。
+  后续不应在正常运维中执行该 LOCK 序列。
+
+结论：截至本轮，bug #11 的原始"运行态停机被拒"故障态仍未在真机上复现；
+`break_` 的持久拒绝 / 重试耗尽 / 停机专属建议分支仍只有自动化 mock 测试覆盖，
+不能标记为"故障态已真机验证"。本轮额外确认的 `SYStem.LOCK` 故障态及
+`SYStem.Up` 恢复路径与 bug #11 修复分支不是同一路径，不能替代其验证。
+临时探针与临时文档抽取文件均已清理；最终目标状态为 stopped、PC=0x800d898，
+调试访问正常。

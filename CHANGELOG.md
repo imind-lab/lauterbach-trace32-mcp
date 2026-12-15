@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- 真机验证（2026-12-15 bug #11 故障态复现补测）：健康目标上 60 余次 `go`/`break_`
+  （go-on-running、4 次跨会话重连、双客户端、50 轮零延迟、60 s 持续运行）中
+  `break_` 均首次成功，原始"target running 拒绝 Break"仍未复现；确认本板
+  `SYStem.LOCK ON/OFF` 会使 DAP 调试访问丢失并进入 down（6 次 `break_` 均立即
+  返回 `target system down`），`SYStem.Up` 可恢复；临时探针未提交。报告见
+  `docs/live-verification-report.md` §22.8。
 - 真机验证（2026-12-15 第十四轮，目标板与 T32 再次断电重启）：up 态恢复后 62 工具
   全量 harness（含真实写入）PASS=59/ERROR=5/SKIP=1、无超时、无回归；`snoop_pc`
   首次拿到运行态双核 PC 样本并补齐解析（`record*run*` 固定列映射），`break_`
