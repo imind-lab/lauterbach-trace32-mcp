@@ -650,6 +650,83 @@ async fn a_dead_session_is_listed_as_disconnected() {
 }
 
 #[tokio::test]
+async fn manage_connect_redials_a_dead_session() {
+    // A connection-level failure leaves a closed client in the slot. The
+    // 'connect' action must not report that corpse as a live session: it
+    // dials again — 'list' already reports the slot as disconnected — and
+    // keeps the old slot only when the dial fails.
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mock_port = listener.local_addr().unwrap().port();
+    let accepts = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&accepts);
+    let drop_first = Arc::new(tokio::sync::Notify::new());
+    let dropper = Arc::clone(&drop_first);
+    let mock = tokio::spawn(async move {
+        // First session: serve one state read, then hold the stream open
+        // until the test consumed the response, and drop it (the session
+        // dies while the listener stays ready for the redial).
+        let (mut stream, _) = listener.accept().await.unwrap();
+        seen.fetch_add(1, Ordering::SeqCst);
+        tcp_handshake(&mut stream).await;
+        if let Some((_, body)) = try_read_tcp_frame(&mut stream).await {
+            let request = parse_request(&body);
+            let (status, payload) = state_responder(&request);
+            stream
+                .write_all(&response_frame(request.id, status, &payload))
+                .await
+                .ok();
+        }
+        dropper.notified().await;
+        drop(stream);
+
+        // Replacement session for the redial.
+        let (mut stream, _) = listener.accept().await.unwrap();
+        seen.fetch_add(1, Ordering::SeqCst);
+        tcp_handshake(&mut stream).await;
+        while let Some((_, body)) = try_read_tcp_frame(&mut stream).await {
+            let request = parse_request(&body);
+            let (status, payload) = state_responder(&request);
+            stream
+                .write_all(&response_frame(request.id, status, &payload))
+                .await
+                .ok();
+        }
+    });
+    let default_port = unused_port().await;
+    let client = connect_server(test_config(default_port, vec![mock_port])).await;
+
+    let value = call(&client, "get_state", json!({"instance": mock_port})).await;
+    assert_eq!(value, json!({"state": 2, "state_name": "stopped"}));
+    assert_eq!(accepts.load(Ordering::SeqCst), 1);
+
+    // The session dies; the next call fails but the dead client stays in
+    // its slot (the documented failed-reconnect behavior).
+    drop_first.notify_one();
+    let payload = call_err(&client, "get_state", json!({"instance": mock_port})).await;
+    assert_eq!(payload["error"], json!("ApiConnectionError"), "{payload}");
+
+    let value = call(
+        &client,
+        "manage_instances",
+        json!({"action": "connect", "port": mock_port}),
+    )
+    .await;
+    assert_eq!(value, json!({"port": mock_port, "connected": true}));
+    assert_eq!(
+        accepts.load(Ordering::SeqCst),
+        2,
+        "the connect action must dial again for a dead session"
+    );
+
+    // The redialed session actually answers.
+    let value = call(&client, "get_state", json!({"instance": mock_port})).await;
+    assert_eq!(value, json!({"state": 2, "state_name": "stopped"}));
+
+    client.cancel().await.expect("cancel client");
+    mock.abort();
+}
+
+#[tokio::test]
 async fn connect_port_zero_is_rejected_without_creating_a_slot() {
     // A sentinel `port: 0` is rejected before any slot exists, so it cannot
     // leave a phantom registry entry that survives until restart.

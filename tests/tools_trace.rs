@@ -341,6 +341,43 @@ async fn read_trace_rejects_mask_bits_above_31() {
 }
 
 #[tokio::test]
+async fn read_trace_rejects_mask_zero_without_a_request() {
+    // mask 0 selects no record field: every record would decode to zero
+    // bytes and the tool would answer 'records: []' while the trace buffer
+    // has data — silently useless. Reject it like the out-of-range masks.
+    let (listener, port) = bind_tcp().await;
+    let requests = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&requests);
+    let server = run_server(listener, move |_| {
+        seen.fetch_add(1, Ordering::SeqCst);
+        None
+    })
+    .await;
+
+    let context = connected_context(port).await;
+    let result = call("read_trace", &context, json!({"mask": 0})).await;
+    match result {
+        Err(Error::InvalidArgument(message)) => {
+            assert!(
+                message.contains("'mask' must select at least one record field bit"),
+                "unexpected message: {message}"
+            );
+        }
+        Ok(_) => panic!("mask 0 must be rejected"),
+        Err(other) => panic!("expected InvalidArgument, got {other:?}"),
+    }
+    assert_eq!(
+        requests.load(Ordering::SeqCst),
+        0,
+        "no RCL request may be sent"
+    );
+
+    let mut client = disconnect(&context).await;
+    client.disconnect().await.unwrap();
+    server.await.unwrap();
+}
+
+#[tokio::test]
 async fn read_trace_decodes_records_and_keeps_the_status_field() {
     let (listener, port) = bind_tcp().await;
     let facts = Arc::new(StdMutex::new(Vec::new()));

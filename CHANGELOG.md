@@ -64,6 +64,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   首次新写入后被清理，此前缓存的文本重新提取一次。
 - `get_window_content` 的 `requested` 在校验后由服务端钳制到 16000（RCL 单帧
   可携带的窗口字节上限），`truncated` 按钳制值判定。
+- `write_memory` 拒绝解码后超过 16 MiB 的 `data`（与 `read_memory` 对称：更大
+  写入会分块为数万次往返并长时间独占实例锁），发送任何请求前报
+  `ValueError`。
+- `read_trace` 的 `mask=0`（未选中任何记录字段位）在发送请求前报 `ValueError`。
+- 寄存器单元探针（`FPU(name)`/`VPU(name)`）与 AArch64 X29 ISA 探针按会话
+  缓存（目标属性在会话内不变，重拨后重新探测）：重复 `read_all_registers`/
+  `snapshot` 调用不再为每个寄存器重发两个 evaluate 探针。
+- `enumerate_register_names` 的重复名检测改用 `HashSet`（原为线性扫描，长枚举
+  O(n²)）。
+- 传输层内部优化：请求只编码一次（此前 TCP 路径为测量尺寸与实际发送各编码
+  一次）；UDP 接收缓冲按连接复用（原每次响应等待分配一次）；TCP 多地址拨号
+  把剩余期限均分给未试地址（首个被过滤、延迟而非拒绝的地址不再耗尽全部
+  拨号预算）。
 
 ### Fixed
 - 测试期望值同步 1194a1b 引入的 `t32_path_text`：`tests/tools_skills.rs`（5 个）与
@@ -183,6 +196,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `search_trace32_docs` 在查询有匹配文档但全部提取失败且零命中时输出
   tracing 警告（结果形状不变）。
 - `expand_tilde` 接受 Windows 式 `~\` 前缀（与 `~/` 一致展开）。
+- `manage_instances` 的 `connect` 动作对已关闭的会话重新拨号：槽内会话因
+  连接级错误关闭后（`list` 已报 `connected: false`），此前直接复用死会话并对
+  首个请求返回连接错误，现在重拨；拨号失败保留原槽内容。
+- 脚本头参数**名**（键）含 PRACTICE 元字符 `&`/`;`/`"` 或控制字符时在解析期
+  拒绝（此前只校验值；恶意键仍会进入 DO 命令行的 `name=value` 渲染）。
+- 脚本头解析剥离前导 UTF-8 BOM：PowerShell `Set-Content -Encoding UTF8` 写出的
+  脚本此前头部被静默丢弃（strict 声明失效、`script_args` 被无视）。
+- `trace_read` 分块响应短于请求条数（trace 缓冲耗尽）时保留已到达的完整记录
+  并停止后续分块（此前按原始偏移继续读，缺失记录使后续记录错位解码）；响应
+  超出请求条数的尾部字节被丢弃。
+- `lua_execute` 在发送前校验 `filename`/`input` 长度不超过 u16 线上字段
+  （65535 字节），直接使用库 API 时不再静默截断。
+- `--allow-origin` 的 authority 形状校验收紧：非数字端口（`host:abc`）、越界
+  端口（`host:99999`）、空端口（`host:`）、端口 0、`host:443:*` 与 userinfo
+  （`user@host`）在启动期报配置错误——rmcp（http::Uri）此前会静默丢弃这类
+  条目或把非数字端口当作未指定端口（匹配任意端口，比预期更宽松）；
+  `host:*`（任意端口）与带方括号的 IPv6 字面量（可带端口）保持合法。
 
 ## [0.1.0] - 2026-12-13
 

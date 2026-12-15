@@ -134,6 +134,11 @@ pub fn read_trace(context: ToolContext, arguments: Value) -> ToolFuture {
                 "read_trace 'mask' must fit the 32 record field bits".to_owned(),
             ));
         }
+        if mask == 0 {
+            return Err(Error::InvalidArgument(
+                "read_trace 'mask' must select at least one record field bit".to_owned(),
+            ));
+        }
         let mask = mask as u32;
 
         let raw = client

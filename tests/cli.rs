@@ -487,6 +487,13 @@ fn allow_origin_entries_must_carry_a_scheme_and_host() {
         "https://host#fragment",
         "ftp://host",
         ":8443",
+        "https://host:abc",
+        "https://host:99999",
+        "https://host:",
+        "https://host:0",
+        "https://host:443:*",
+        "https://user@host",
+        "https://[::1",
     ] {
         let error = Config::from_iter([
             "lauterbach-trace32-mcp",
@@ -514,6 +521,29 @@ fn allow_origin_entries_must_carry_a_scheme_and_host() {
         "https://app.example:8443",
     ]);
     assert_eq!(c.allow_origins, vec!["https://app.example:8443".to_owned()]);
+
+    // Port wildcards and bracketed IPv6 literals stay valid: rmcp matches
+    // 'host:*' against any port and parses bracketed literals natively.
+    let c = parse(&[
+        "--bind",
+        "0.0.0.0:8123",
+        "--token",
+        "secret",
+        "--allow-origin",
+        "https://app.example:*",
+        "--allow-origin",
+        "http://[::1]:8080",
+        "--allow-origin",
+        "http://[::1]",
+    ]);
+    assert_eq!(
+        c.allow_origins,
+        vec![
+            "https://app.example:*".to_owned(),
+            "http://[::1]:8080".to_owned(),
+            "http://[::1]".to_owned(),
+        ]
+    );
 }
 
 #[test]

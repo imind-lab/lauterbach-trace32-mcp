@@ -382,6 +382,50 @@ fn metacharacters_are_rejected_for_every_argument_kind() {
 }
 
 #[test]
+fn argument_names_with_metacharacters_are_rejected_at_parse_time() {
+    // The rendered 'name=value' pair is appended to a DO command line, so
+    // the name is as much of the injection surface as the value (frozen
+    // rule: keys and values must not carry PRACTICE metacharacters). A
+    // header declaring such a name is rejected when the header is parsed,
+    // before any call can pass a value for it.
+    // The names are embedded as JSON via `json!` so the quote and the
+    // control character are properly escaped in the script source (a raw
+    // quote would break the outer JSON object instead).
+    for name in ["x&bad", "x;bad", "x\"bad", "x\u{1}bad"] {
+        let script = format!(
+            "; {}\nPRINT \"x\"\n",
+            serde_json::json!({"arguments": {name: {"type": "string"}}})
+        );
+        let error =
+            parse_header(script.as_bytes()).expect_err("a metacharacter name must be rejected");
+        assert!(
+            error.contains("must not contain '&', ';', quotes, or control characters"),
+            "name {name:?}: {error}"
+        );
+    }
+}
+
+#[test]
+fn a_leading_utf8_bom_does_not_discard_the_header() {
+    // PowerShell's 'Set-Content -Encoding UTF8' writes a BOM, which is
+    // not whitespace: without stripping it the first line stops the
+    // comment-block scan and the header (a strict policy declaration, the
+    // argument contract) silently disappears — strict scripts would be
+    // rejected as undeclared and script_args silently dropped.
+    let script = "\u{feff}; {\"strict\": true, \"arguments\": {\"a\": {\"type\": \"symbol\"}}}\nPRINT \"x\"\n";
+    let header = parse_header(script.as_bytes())
+        .expect("the header must parse")
+        .expect("the header must be present");
+    assert!(header.strict);
+    validate_call(Some(&header), &args_object(&[("a", "sym")]))
+        .expect("a declared argument passes validation");
+    assert!(
+        validate_call(Some(&header), &args_object(&[("a", "a-b")])).is_err(),
+        "kind validation still applies behind a BOM"
+    );
+}
+
+#[test]
 fn predefined_types_match_their_frozen_character_classes() {
     assert!(ArgumentType::Address.matches("D:0x20000000"));
     assert!(ArgumentType::Address.matches("0x1000"));

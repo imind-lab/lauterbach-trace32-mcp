@@ -91,8 +91,12 @@ async fn list_instances(context: &ToolContext) -> Result<Value, Error> {
 
 /// Ensure a session exists on the selected instance.
 ///
-/// An existing session is reused, so repeated calls are harmless. The first
-/// call dials inside the slot lock; the registry guard is already released.
+/// An existing **live** session is reused, so repeated calls are harmless.
+/// A client left in the slot after a connection-level failure has a closed
+/// transport — `list` already reports it as disconnected — and is replaced
+/// by a fresh dial; on dial failure the previous slot content stays, like
+/// the `connect` tool. The first call dials inside the slot lock; the
+/// registry guard is already released.
 async fn connect_instance(context: &ToolContext, args: &Args) -> Result<Value, Error> {
     let port = resolve_port(args, &context.config)?;
     let registry = context.client.registry();
@@ -104,7 +108,7 @@ async fn connect_instance(context: &ToolContext, args: &Args) -> Result<Value, E
     };
 
     let mut slot = slot.lock().await;
-    if slot.is_none() {
+    if slot.as_ref().is_none_or(|client| client.is_closed()) {
         let connected = RclClient::connect(&host, port, protocol, timeout).await?;
         *slot = Some(connected);
     }

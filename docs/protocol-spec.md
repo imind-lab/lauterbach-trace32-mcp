@@ -518,12 +518,12 @@ RCL 响应没有长度字段；其边界由 TCP 帧的 payload length 给出：
 **`0x83` TRACE_READ（`read_trace`）**
 
 - 请求：`RequestFormat::CompactLen(14)`；payload `[tracetype:u8][0][start:u32][mask:u32][count:u16]`（共 12 字节；官方 `T32_ReadTrace` 布局，`start` 为 `int32_t` 以 `uint32_t` 补码传输）。
-- 响应：payload 为裸记录字节流；每条记录字节数 = `popcount(mask) × 4`。大读取按 `2048 / 记录字节数` 条/请求分块（`MAX_PACKET_SIZE`）。记录内位组布局由 `src/model/tracerecord.rs` 解码（status、external_data、timestamp、phys/logical addr、data、bus/cycle 等）。
+- 响应：payload 为裸记录字节流；每条记录字节数 = `popcount(mask) × 4`。大读取按 `2048 / 记录字节数` 条/请求分块（`MAX_PACKET_SIZE`）。响应短于请求块数（trace 缓冲耗尽）时客户端保留已到的完整记录并停止后续分块；超出于请求块数的尾部字节被丢弃。记录内位组布局由 `src/model/tracerecord.rs` 解码（status、external_data、timestamp、phys/logical addr、data、bus/cycle 等）。
 
 **`0xB0` LUA_EXECUTE（`run_lua_script`）**
 
 - 请求：`RequestFormat::Raw`（首字节 0，无通用长度字段）；payload `[filename_len:u16][input_len:u16][output_len:u16][mode:u8][保留:u8][filename][input]`（无 NUL；`mode` 写于 `OUTBUFFER[10]`、文件名起始于 `OUTBUFFER[12]`，`OUTBUFFER[11]` 为保留字节随消息发送，与官方 `T32_ExecuteLua` 逐字节一致）。
-- 约束：`filename ≤ 512`、`input < 0x1000`、`output_size 1..=4095`、`12 + filename_len + input_len ≤ 15360`。
+- 约束：`filename ≤ 512`、`input < 0x1000`、`output_size 1..=4095`、`12 + filename_len + input_len ≤ 15360`；`filename_len`/`input_len` 超过 `u16` 线上字段范围（65535）在发送前即被拒绝（防止直接使用库 API 时静默截断）。
 - 响应：payload 为输出缓冲，截断到 `output_size` 字节；**错误时只读取状态字节**（官方 `T32_Errno = INBUFFER[2]`，从不解析 payload）。
 
 ### 3.3 `RAPI_CMD_EXECUTE_PRACTICE` 的子命令

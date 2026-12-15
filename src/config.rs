@@ -463,15 +463,15 @@ impl Config {
 
         // rmcp parses each origin as a URL and silently drops entries
         // without a scheme, so `app.example` would pass the gates above and
-        // then reject every real request. Validate the shape here, where
-        // the operator still sees it.
+        // then reject every real request; a non-numeric port is either
+        // dropped the same way or treated as port-unspecified (matching
+        // every port, looser than intended). Validate the shape here,
+        // where the operator still sees it.
         for origin in &allow_origins {
             let valid = origin
                 .strip_prefix("https://")
                 .or_else(|| origin.strip_prefix("http://"))
-                .is_some_and(|rest| {
-                    !rest.is_empty() && !rest.contains(['/', '?', '#']) && !rest.starts_with(':')
-                });
+                .is_some_and(valid_origin_authority);
             if !valid {
                 return Err(ConfigError::Settings(format!(
                     "invalid --allow-origin (T32_ALLOW_ORIGINS) entry {origin:?}: an origin is \
@@ -497,4 +497,44 @@ impl Config {
             verbose: cli.verbose,
         })
     }
+}
+
+/// Validate the `host[:port]` remainder of an `--allow-origin` entry.
+///
+/// rmcp parses each entry with `http::Uri`: a port that is not a plain
+/// number is either dropped (the allowlist silently shrinks behind the
+/// startup gate) or treated as port-unspecified — matching every port,
+/// looser than the operator intended. A `:443:*` suffix is always dropped.
+/// Userinfo (`user@host`) never appears in an `Origin` header and hides the
+/// real host comparison. Reject those here, where the typo is still
+/// visible; `host:*` (any port) and bracketed IPv6 literals stay valid.
+fn valid_origin_authority(rest: &str) -> bool {
+    if rest.is_empty() || rest.contains(['/', '?', '#']) || rest.contains('@') {
+        return false;
+    }
+    let port = if let Some(literal) = rest.strip_prefix('[') {
+        // IPv6 literal: the host ends at `]`, and only an optional
+        // `:port` may follow.
+        let Some((host, tail)) = literal.split_once(']') else {
+            return false;
+        };
+        if host.is_empty() {
+            return false;
+        }
+        match tail.strip_prefix(':') {
+            Some(port) => port,
+            None => return tail.is_empty(),
+        }
+    } else if let Some((host, port)) = rest.split_once(':') {
+        if host.is_empty() {
+            return false;
+        }
+        port
+    } else {
+        return true;
+    };
+    if port == "*" {
+        return true;
+    }
+    port.parse::<u16>().is_ok_and(|number| number > 0)
 }

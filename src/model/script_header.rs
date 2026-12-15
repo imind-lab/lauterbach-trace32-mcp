@@ -155,6 +155,10 @@ fn type_regex() -> &'static [Regex; 5] {
 pub fn parse_header(bytes: &[u8]) -> Result<Option<ScriptHeader>, String> {
     let text = std::str::from_utf8(bytes)
         .map_err(|error| format!("script header is not valid JSON: {error}"))?;
+    // A UTF-8 BOM (PowerShell's `Set-Content -Encoding UTF8` default) is
+    // not whitespace, so it would otherwise stop the comment-block scan on
+    // the first line and silently discard the header.
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
 
     let mut block = String::new();
     for line in text.split('\n') {
@@ -288,6 +292,18 @@ fn header_from_value(value: Value) -> Result<ScriptHeader, String> {
 fn arguments_from_map(arguments: &Map<String, Value>) -> Result<Vec<ScriptArgument>, String> {
     let mut out = Vec::with_capacity(arguments.len());
     for (name, spec) in arguments {
+        // The name becomes the key of a rendered `name=value` pair on a DO
+        // command line, so it carries the same metacharacter exclusion as
+        // the values (docs/tool-spec.md: keys and values alike). Reject it
+        // at parse time, before any call can pass a value for it.
+        if name
+            .chars()
+            .any(|c| matches!(c, '&' | ';' | '"') || c.is_control())
+        {
+            return Err(format!(
+                "script header argument name {name:?} must not contain '&', ';', quotes, or control characters (PRACTICE command metacharacters)"
+            ));
+        }
         let Value::Object(spec) = spec else {
             return Err(format!("script header argument {name} must be an object"));
         };

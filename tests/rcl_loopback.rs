@@ -1622,6 +1622,151 @@ async fn read_memory_rejects_lengths_above_16_mib_without_sending() {
     server.await.unwrap();
 }
 
+#[tokio::test]
+async fn trace_read_stops_on_a_short_response() {
+    // mask 0xFFFF → 64-byte records, 32 per request. Request 96 records:
+    // the first chunk comes back full, the second only ten — the buffer
+    // has run out, so the client must keep the whole records that arrived
+    // and stop, instead of advancing past records the server never sent.
+    const RECORD_LEN: usize = 64;
+    let (listener, port) = bind_tcp().await;
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        tcp_handshake(&mut stream).await;
+
+        let (_, body) = read_tcp_frame(&mut stream).await;
+        let count = u16::from_le_bytes(body[14..16].try_into().unwrap());
+        assert_eq!(count, 32, "first chunk requests 32 records");
+        stream
+            .write_all(&response_frame(1, 0, &vec![1u8; 32 * RECORD_LEN]))
+            .await
+            .unwrap();
+
+        let (_, body) = read_tcp_frame(&mut stream).await;
+        let count = u16::from_le_bytes(body[14..16].try_into().unwrap());
+        assert_eq!(count, 32, "second chunk requests the remaining 32");
+        let start = u32::from_le_bytes(body[6..10].try_into().unwrap());
+        assert_eq!(start, 32, "start advances by the requested chunk");
+        stream
+            .write_all(&response_frame(2, 0, &vec![2u8; 10 * RECORD_LEN]))
+            .await
+            .unwrap();
+
+        // No third request: the client must stop after the short chunk.
+        let mut buffer = [0u8; 8];
+        assert_eq!(
+            stream.read(&mut buffer).await.unwrap(),
+            0,
+            "no third request may follow a short chunk"
+        );
+    });
+
+    let mut client = connect_client(port).await;
+    let data = client.trace_read(0, 0, 96, 0xFFFF).await.unwrap();
+    assert_eq!(data.len(), 42 * RECORD_LEN, "32 full + 10 short records");
+    client.disconnect().await.unwrap();
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn trace_read_truncates_an_overlong_response() {
+    // A peer must not be able to inflate the record stream beyond the
+    // requested count: extra payload bytes beyond chunk_count × record
+    // bytes are dropped, exactly like read_memory ignores extra bytes.
+    const RECORD_LEN: usize = 64; // mask 0xFFFF
+    let (listener, port) = bind_tcp().await;
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        tcp_handshake(&mut stream).await;
+        let (_, body) = read_tcp_frame(&mut stream).await;
+        let count = u16::from_le_bytes(body[14..16].try_into().unwrap());
+        assert_eq!(count, 4, "per_chunk is capped by the requested count");
+        // Six records arrive although only four were requested.
+        stream
+            .write_all(&response_frame(1, 0, &vec![7u8; 6 * RECORD_LEN]))
+            .await
+            .unwrap();
+        stream.shutdown().await.ok();
+    });
+
+    let mut client = connect_client(port).await;
+    let data = client.trace_read(0, 0, 4, 0xFFFF).await.unwrap();
+    assert_eq!(data.len(), 4 * RECORD_LEN, "only the requested records");
+    client.disconnect().await.unwrap();
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn lua_execute_rejects_sizes_that_do_not_fit_the_wire_fields() {
+    // filename_len/input_len are u16 wire fields; sizes above must be
+    // rejected before the request is built instead of silently wrapping.
+    let (listener, port) = bind_tcp().await;
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        tcp_handshake(&mut stream).await;
+        let mut buffer = [0u8; 8];
+        assert_eq!(
+            stream.read(&mut buffer).await.unwrap(),
+            0,
+            "no request may be sent"
+        );
+    });
+
+    let mut client = connect_client(port).await;
+    let long_name = "a".repeat(u16::MAX as usize + 1);
+    let error = client.lua_execute(&long_name, 1, b"Hi", 2048).await;
+    match error {
+        Err(Error::InvalidArgument(text)) => {
+            assert!(text.contains("filename"), "{text}")
+        }
+        Err(other) => panic!("expected InvalidArgument, got {other:?}"),
+        Ok(_) => panic!("an oversized filename must be rejected"),
+    }
+    let error = client
+        .lua_execute("demo.lua", 1, &vec![0u8; u16::MAX as usize + 1], 2048)
+        .await;
+    match error {
+        Err(Error::InvalidArgument(text)) => {
+            assert!(text.contains("input"), "{text}")
+        }
+        Err(other) => panic!("expected InvalidArgument, got {other:?}"),
+        Ok(_) => panic!("an oversized input must be rejected"),
+    }
+    client.disconnect().await.unwrap();
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn write_memory_rejects_a_total_above_the_read_cap() {
+    // The write path chunks like the read path; a total above
+    // MAX_MEMORY_READ_TOTAL would mean tens of thousands of round trips
+    // while holding the instance lock, so it is rejected up front.
+    let (listener, port) = bind_tcp().await;
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        tcp_handshake(&mut stream).await;
+        let mut buffer = [0u8; 8];
+        assert_eq!(
+            stream.read(&mut buffer).await.unwrap(),
+            0,
+            "no request may be sent"
+        );
+    });
+
+    let mut client = connect_client(port).await;
+    let oversized = vec![0u8; 16 * 1024 * 1024 + 1];
+    let error = client
+        .write_memory(&address(Some("D"), 0x1000), &oversized)
+        .await
+        .unwrap_err();
+    match &error {
+        Error::InvalidArgument(text) => assert!(text.contains("16777216"), "{text}"),
+        other => panic!("expected InvalidArgument, got {other:?}"),
+    }
+    client.disconnect().await.unwrap();
+    server.await.unwrap();
+}
+
 /// MMU translation failure comes back as `Error::Api` with the FN1 status
 /// and the official error text.
 #[tokio::test]

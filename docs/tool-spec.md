@@ -57,7 +57,9 @@
 - 非默认实例在首次调用时惰性连接；连接失败返回与 `connect` 同款结构化错误。
   默认实例仍由启动后台任务自动连接，未连接时**不**触发惰性连接，返回
   `RuntimeError`（行为与单实例版本一致）。`connect`/`disconnect`/
-  `manage_instances` 自行管理连接，不经过惰性连接路径。
+  `manage_instances` 自行管理连接，不经过惰性连接路径。惰性路径不自动重拨：
+  槽内会话已因连接级错误关闭时，调用返回连接级错误（与连接失败同款），
+  须显式 `connect` 或 `manage_instances` 的 `connect` 动作重新建立会话。
 - `connect` 的 `port` 在未提供 `instance` 时同时作为实例选择器（会话存入该端口
   的连接槽）；两者同时给出且不一致 → `ValueError`
   `Invalid arguments: connect instance and port must match when both are given`。
@@ -945,7 +947,7 @@ op0<<16 | op1<<12 | CRn<<8 | CRm<<4 | op2
 {"port":20001,"connected":true}
 ```
 
-已有会话时复用，不重复连接。
+已有**活动**会话时复用，不重复连接；槽内会话已因连接级错误关闭（`list` 报告 `connected:false`）时重新拨号，拨号失败保留原槽并返回连接错误。
 
 `disconnect`：
 
@@ -1454,7 +1456,7 @@ AArch64 SPR 回退：
 
    - `pattern` → 全匹配（正则锚定 `\A(?:…)\z`）；**解析期即校验裸形式与锚定形式**，二者任一编译失败 → `ValueError`（例如 `(?x)…# 注释` 的裸形式合法，但闭括号会被注释吞掉，必须在此拒绝而不是调用期 panic）；`enum` → 值必须在列表中；
    - **键与值均不得含空白字符**（传参行按空格分词的硬边界；含空白 → 拒绝，建议改用 `set_practice_macro`）。
-   - **键与值（无论 `type`/`pattern`/`enum` 哪种校验方式）均不得含 PRACTICE 元字符 `&`、`;`、`"` 或控制字符**（拼接进 `DO` 参数行/宏定义的注入硬边界 → 拒绝）。
+   - **键与值（无论 `type`/`pattern`/`enum` 哪种校验方式）均不得含 PRACTICE 元字符 `&`、`;`、`"` 或控制字符**（拼接进 `DO` 参数行/宏定义的注入硬边界 → 拒绝）；**含元字符的键在脚本头解析期即拒绝**（消息含 `must not contain '&', ';', quotes, or control characters`），值在调用期校验。
 5. 校验通过 → 传参：`DO` 命令追加一行 `key=value key=value ...`（键值按声明顺序）；脚本侧以 `ENTRY %LINE` 接收整行（与官方一致）。传参行语义（`DO` 参数行 + `ENTRY %LINE`）列入真机复核待办。
 
 **中止清栈**：真机验证（R.2023.02）中止的脚本会留下未闭合的 PRACTICE 栈帧（`PRACTICE.SD()` 保持 >0，且 `PMACRO.RESet` 无法清除），污染后续所有命令（错误行洪流、宏表不可清）；**顶层单行 `ENDDO` 可关闭该残留帧（SD 1→0）**。因此等待模式检测到脚本中止后，先尽力发送 `ENDDO`（结果忽略）再返回错误。
@@ -2376,7 +2378,7 @@ PowerView 核焦点、目标状态与状态行，以及可选的寄存器快照�
 | 参数 | 类型 | 必填 | 默认 | 允许值 / 说明 |
 |---|---|---|---|---|
 | `address` | string | 是 | — | 地址形式见 §参数校验 |
-| `data` | string | 是 | — | 十六进制串，允许空白，大小写均可，长度为偶数；不接受 `0x` 前缀 |
+| `data` | string | 是 | — | 十六进制串，允许空白，大小写均可，长度为偶数；不接受 `0x` 前缀；解码后总长上限 16777216（16 MiB），与 `read_memory` 对称 |
 
 **成功结果**
 
@@ -2390,6 +2392,7 @@ PowerView 核焦点、目标状态与状态行，以及可选的寄存器快照�
 
 - 未连接 → `RuntimeError`
 - `address` 解析失败、`data` 缺失或 hex 非法 → `ValueError`
+- `data` 解码后超过 16777216 字节 → `ValueError`（`Invalid arguments: write_memory 'data' above 16777216 bytes is not supported`）
 - 内存写失败（族 MemoryWrite）→ `MemoryWriteAccessError`；其他状态按映射
 
 **副作用**：修改目标内存。空 `data` 解码为 0 字节（此时 T32 的行为见 §待确认项）。
@@ -2941,7 +2944,7 @@ PowerView 核焦点、目标状态与状态行，以及可选的寄存器快照�
 | `tracetype` | integer | 否 | `0` | `0..=255` |
 | `start_record` | integer | 否 | `0` | 起始记录号：`-2^31..=2^32-1`（可负 = 按官方 C API 的 `int32_t` 语义从尾部寻址；线上按 `u32` 补码传输） |
 | `count` | integer | 否 | `16` | `1..=65535` |
-| `mask` | integer | 否 | `0xFFFF` | 记录字段掩码（位 0..31），每选中一位 = 4 字节（`popcount(mask) * 4` 条记录字节）；位 32+ 被拒绝 |
+| `mask` | integer | 否 | `0xFFFF` | 记录字段掩码（位 0..31），每选中一位 = 4 字节（`popcount(mask) * 4` 条记录字节）；位 32+ 被拒绝；`0`（未选中任何字段位）亦被拒绝 |
 
 **成功结果**
 
@@ -2950,7 +2953,7 @@ PowerView 核焦点、目标状态与状态行，以及可选的寄存器快照�
 ```
 
 - `records`：每条含 `status`（恒在）；选中位组对应的字段有值才带，无则省略：`external_data`、`timestamp`（u64）、`phys_addr` / `logical_addr`（渲染为 `0x` + 16 位小写 hex）、`phys_access` / `logical_access`、`data`（字节数组）、`bus_mask`、`cycle_type`（`data`/`program`/`first_cycle`/`breakpoint`/`write` 布尔）、`bus_width`、`port_data`。
-- 请求按 `2048 / 记录字节数` 分块发送；截断的尾部记录被丢弃。
+- 请求按 `2048 / 记录字节数` 分块发送；截断的尾部记录被丢弃。分块响应短于请求数（trace 缓冲耗尽）时保留已到的完整记录并提前停止；超长于请求数的响应字节被丢弃。
 
 **错误**
 
@@ -2958,6 +2961,7 @@ PowerView 核焦点、目标状态与状态行，以及可选的寄存器快照�
 - `tracetype` 越界 → `ValueError`（冻结消息 `tracetype must be between 0 and 255`）
 - `count` 越界 → `ValueError`（冻结消息 `read_trace requires 'count' between 1 and 65535`）
 - `mask` 含位 32+ → `ValueError`（冻结消息 `read_trace 'mask' must fit the 32 record field bits`）
+- `mask` 为 0 → `ValueError`（冻结消息 `read_trace 'mask' must select at least one record field bit`，请求前拒绝）
 - T32 拒绝（族 State）→ `ApiError`；其他状态按映射
 - 传输失败 → `ApiConnectionError` / `TimeoutError`
 

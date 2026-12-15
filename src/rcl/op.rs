@@ -22,6 +22,7 @@
 //! A nonzero response status is converted through [`status_error`] with the
 //! operation family, so `90..=93` resolve to the expected typed error.
 
+use std::collections::HashMap;
 use std::time::Duration;
 
 use serde_json::Value;
@@ -41,9 +42,10 @@ use crate::wire::{Reader, Request, RequestFormat, Response, Writer};
 /// Official `MAXPACKETSIZE`: the largest memory transfer per request.
 pub const MAX_PACKET_SIZE: u32 = 2048;
 
-/// Largest total `read_memory` accepted in one call (`16 MiB`); larger
-/// requests are rejected before a single byte is sent, since they would
-/// otherwise chunk into tens of thousands of round trips.
+/// Largest total memory transfer accepted in one call (`16 MiB`), for both
+/// `read_memory` and `write_memory`; larger requests are rejected before a
+/// single byte is sent, since they would otherwise chunk into tens of
+/// thousands of round trips.
 pub const MAX_MEMORY_READ_TOTAL: u32 = 16 * 1024 * 1024;
 
 /// Send grace period for a zero-timeout (fire-and-forget) request: the
@@ -173,6 +175,13 @@ pub struct RclClient {
     timeout: Duration,
     /// Request id of the most recent operation; `0` before the first one.
     id: u8,
+    /// Session-stable `FPU(name)`/`VPU(name)` probe outcomes (see
+    /// [`Self::unit_probe`]); a redial starts empty.
+    unit_probes: HashMap<String, (bool, bool)>,
+    /// Cached AArch64 ISA probe outcome (`None` = not probed yet); the
+    /// target's ISA cannot change during a session, and a redial starts
+    /// fresh.
+    aarch64: Option<bool>,
 }
 
 impl RclClient {
@@ -198,6 +207,8 @@ impl RclClient {
             transport,
             timeout,
             id: 0,
+            unit_probes: HashMap::new(),
+            aarch64: None,
         };
         let response = client
             .transact(
@@ -224,6 +235,33 @@ impl RclClient {
     /// must treat it as disconnected.
     pub fn is_closed(&self) -> bool {
         self.transport.is_closed()
+    }
+
+    /// Cached `FPU(name)`/`VPU(name)` probe outcome for this session.
+    ///
+    /// The register-unit classification is a property of the connected
+    /// target, so it stays valid for the connection's lifetime; a redial
+    /// starts fresh. The cache keeps repeated `read_all_registers`/
+    /// `snapshot` calls from spending two evaluates per register on the
+    /// probes again.
+    pub fn unit_probe(&self, name: &str) -> Option<(bool, bool)> {
+        self.unit_probes.get(name).copied()
+    }
+
+    /// Remember the `FPU(name)`/`VPU(name)` probe outcome for this session.
+    pub fn remember_unit_probe(&mut self, name: &str, outcome: (bool, bool)) {
+        self.unit_probes.insert(name.to_owned(), outcome);
+    }
+
+    /// Cached AArch64 ISA probe outcome for this session (`None` = not
+    /// probed yet).
+    pub fn aarch64_probe(&self) -> Option<bool> {
+        self.aarch64
+    }
+
+    /// Remember the AArch64 ISA probe outcome for this session.
+    pub fn remember_aarch64(&mut self, value: bool) {
+        self.aarch64 = Some(value);
     }
 
     /// Closes the transport. Calling it more than once is a no-op.
@@ -405,10 +443,17 @@ impl RclClient {
     ///
     /// Every request keeps the fixed length byte `10`; the data follows the
     /// eight fixed bytes and is not counted by that byte. Empty data is a
-    /// no-op. The access class mapping is the same as [`Self::read_memory`].
+    /// no-op. A total above [`MAX_MEMORY_READ_TOTAL`] is rejected before
+    /// anything is sent, symmetric with [`Self::read_memory`]. The access
+    /// class mapping is the same as [`Self::read_memory`].
     pub async fn write_memory(&mut self, addr: &Address, data: &[u8]) -> Result<()> {
         if data.is_empty() {
             return Ok(());
+        }
+        if data.len() > MAX_MEMORY_READ_TOTAL as usize {
+            return Err(Error::InvalidArgument(format!(
+                "write_memory 'data' above {MAX_MEMORY_READ_TOTAL} bytes is not supported"
+            )));
         }
         let access = memory_access(addr)?;
         let mut address_value = addr.value;
@@ -475,7 +520,11 @@ impl RclClient {
     /// records per request), until `count` records are collected. The payload
     /// is `[tracetype, 0, start:u32, mask:u32, count:u16]` with the fixed
     /// length byte 14; the response is the raw record stream, decoded by the
-    /// tool layer.
+    /// tool layer. A response shorter than the requested chunk means the
+    /// trace buffer ran out: the whole records that arrived are kept and the
+    /// read stops instead of skipping the missing ones; payload bytes beyond
+    /// the requested chunk are dropped, like [`Self::read_memory`] ignores
+    /// extra response bytes.
     pub async fn trace_read(
         &mut self,
         tracetype: u8,
@@ -509,7 +558,24 @@ impl RclClient {
                 )
                 .await?;
             let response = ensure_success(ApiFamily::State, response)?;
-            records.extend_from_slice(&response.payload);
+            if record_bytes == 0 {
+                // mask 0 selects no record fields: there is nothing to
+                // decode or advance on (the single request still runs,
+                // matching the official API shape).
+                records.extend_from_slice(&response.payload);
+                remaining -= chunk_count;
+                continue;
+            }
+
+            let record_bytes = record_bytes as usize;
+            let expected = chunk_count as usize * record_bytes;
+            if response.payload.len() >= expected {
+                records.extend_from_slice(&response.payload[..expected]);
+            } else {
+                let whole = response.payload.len() / record_bytes * record_bytes;
+                records.extend_from_slice(&response.payload[..whole]);
+                break;
+            }
 
             // The record number wraps mod 2^32, matching the official
             // `(uint32_t) StartRecord` semantics.
@@ -661,7 +727,9 @@ impl RclClient {
     /// 11 travels with the message; the total length is
     /// `12 + filename_len + input_len`. The response is `output_len` bytes
     /// of script output, truncated by the client to what actually arrived.
-    /// Size constraints are validated by the tool layer.
+    /// The `filename` and `input` lengths must fit their `u16` wire fields
+    /// (the tool layer enforces far tighter bounds; this guards direct
+    /// library use against silent truncation).
     pub async fn lua_execute(
         &mut self,
         filename: &str,
@@ -669,6 +737,16 @@ impl RclClient {
         input: &[u8],
         output_size: u16,
     ) -> Result<Vec<u8>> {
+        if filename.len() > u16::MAX as usize {
+            return Err(Error::InvalidArgument(
+                "lua_execute filename exceeds the 65535-byte wire field".to_owned(),
+            ));
+        }
+        if input.len() > u16::MAX as usize {
+            return Err(Error::InvalidArgument(
+                "lua_execute input exceeds the 65535-byte wire field".to_owned(),
+            ));
+        }
         let mut payload = Vec::with_capacity(11 + filename.len() + input.len());
         payload.extend_from_slice(&(filename.len() as u16).to_le_bytes());
         payload.extend_from_slice(&(input.len() as u16).to_le_bytes());
