@@ -160,9 +160,10 @@ fn scan_docs_in(t32_dir: &std::path::Path, cache: &PdfCache) -> Vec<DocEntry> {
         let Ok(metadata) = entry.metadata() else {
             continue;
         };
-        // The real cache file is `<stem>.<md5>.txt` (PdfCache's content
-        // addressing); the path is found by name, without hashing the whole
-        // PDF on every listing.
+        // The real cache file is `<stem>.<directory token>.<md5>.txt`
+        // (PdfCache's content addressing plus the directory token that
+        // separates same-named PDFs from different roots); the path is
+        // found by name, without hashing the whole PDF on every listing.
         let txt_path = cache.existing_cache_path(&path);
 
         docs.push(DocEntry {

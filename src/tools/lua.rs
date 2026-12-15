@@ -63,6 +63,9 @@ pub fn run_lua_script(context: ToolContext, arguments: Value) -> ToolFuture {
             Error::InvalidArgument("run_lua_script 'mode' must be between 0 and 255".to_owned())
         })?;
 
+        // Defense in depth: the 512-byte path and 4095-byte input bounds
+        // above already keep the total far below the budget, so this is
+        // only reached if those bounds are ever relaxed.
         if 12 + script_path.len() + input.len() > LUA_TOTAL_BUDGET {
             return Err(Error::InvalidArgument(
                 "run_lua_script request exceeds the 15360-byte total budget".to_owned(),
