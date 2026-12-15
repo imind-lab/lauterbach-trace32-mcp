@@ -1029,4 +1029,89 @@ run_lua_script/run_until），SKIP 为写路径与 reset_cpu（未设 `T32_LIVE_
 down 态全部可验证路径（含新工具 `snoop_pc`）通过、无回归；目标物理层仍不通，
 运行态 snoop 记录样本与 §20.3 调查项待硬件恢复后执行（tool-spec §15 的宽容
 解析注记继续有效）。
+## 22. 2026-12-15 第十四轮：目标板与 T32 再次断电重启后 62 工具全量真机验证（up 态恢复）
 
+背景：用户再次断电重启目标板与 T32。本轮拿到 up 态，完成 62 工具全量 harness
+（含真实写入），并首次观测到 `snoop_pc` 运行态记录行；随后一次 `requested=16000`
+的 `SNOOPer.List` 窗口读取触发 T32 崩溃，剩余复查顺延。
+
+### 22.1 物理层与目标拉起
+
+- T32 在线（端口 20000），但裸 `run_command("SYStem.Up")` 仍回 `CommandError:
+  debug port fail`；`get_state` 为 down。
+- 板级脚本 `DO D:/yundu_fw_load.cmm` 成功后 `get_state` = `stopped`（state 2），
+  说明本次物理链路已恢复、目标可由板级脚本拉起（裸 `SYStem.Up` 的失败不等同于
+  链路不通）。加载后 `get_message` 为 `bus error at address NSX:0x0--0xFF`
+  （type 16），与既往板级/OCM 观测一致，不影响本轮工具验证。
+- `go` → `{"action":"go","status":"running"}`。
+
+### 22.2 `snoop_pc` 运行态（首次真机样本）与 `break_`
+
+- 运行态 `snoop_pc duration=2.0`（默认 `requested=4096`）返回 38 条记录、
+  `bytes_read=4095`、`truncated=true`。真实记录行（逐字）：
+  - `-0000007552* 0*              R:0007799C snoop`
+  - `-0000007550* 0*              R:0007799C snoop                                                     555.238us`
+  - `-0000007549* 1*              R:000779A8 snoop                                                     548.660us`
+- 观测结论：记录行只有 `record`/`run` 后的两个 `*`；`run`=核号（0/1 交替），
+  `address`=`R:<hex>`，`cycle`=`snoop`、`data` 空、`symbol` 空（未加载符号），
+  `ti.back` 形如 `555.238us`（最早几条无该值）。该格式已在本轮补入解析：按表头
+  列宽切分映射回 `fields`，并有真机样本单测/回环契约（见 §22.5）。
+- 采样地址区间 `R:00077998..R:000779B0` 与随后 `break_` 一次成功的
+  `pc: "0x779b0"`（state=2 stopped）一致，交叉验证采样有效（本轮未复现“停不住”
+  的 hung 场景，`break_` 未触发“停机被拒”退化分支）。
+
+### 22.3 62 工具全量 harness（up 态，含真实写入）
+
+命令：`T32_INTEGRATION=1 T32_LIVE_WRITES=1 T32_SETUP_CMM=D:/yundu_fw_load.cmm`
+`cargo test --test live_t32 -- --ignored --nocapture`。65 次调用（62 工具 +
+`break_`×3 场景）：**PASS=59 / ERROR=5 / TIMEOUT=0 / SKIP=1**，`test result:
+ok`（44.91s）。
+
+5 个 ERROR 均为已知契约/环境路径，非回归：
+
+- `go_up` / `go_return`：`CommandError: no such stack frame`（当前停机位置不在
+  调用栈帧，harness 预期错误路径）
+- `read_variable` / `write_variable`：`VariableError: symbol not found`（板级
+  脚本未加载符号，契约建议文案正确）
+- `run_lua_script`：`FunctionError: T32_ERR_STD_FATAL (255)`（无 Lua 的 T32
+  构建，已知环境限制）
+
+唯一 SKIP 为 `run_skill_script`（harness 无 skills 根）。真实写入路径
+（`write_memory`/`write_memory_typed`/`write_register`）、`reset_cpu`、`snoop_pc`
+均 PASS。
+
+### 22.4 事故：大窗口读取导致 T32 崩溃，剩余复查顺延
+
+- 为取全量 `SNOOPer.List` 原文，stdio 探针在运行态以
+  `get_window_content {"command":"SNOOPer.List","requested":16000,"offset":0}`
+  读取；连接被 T32 强制关闭（TCP 10054），随后 20000 端口拒绝连接、`t32marm.exe`
+  进程消失。
+- Windows 应用事件 2026-12-15 17:46:15：`t32marm.exe` 版本 2023.2.15.9199，
+  异常代码 `0xc0000409`，偏移 `0x10818f1`。T32 崩溃前最后一次请求即上述 16000 字节
+  窗口读取（同一轮 `snoop_pc` 默认 4096 已成功，此前全部 harness 已通过）；因此
+  怀疑 T32 侧对该窗口大 `requested` 读取的稳定性问题，尚需重启后复现确认。
+- 之后尝试用 `C:\T32\bin\windows64\t32marm.exe -c C:\T32\config.t32` 自恢复：
+  进程能启动并显示窗口，但弹出 `FATAL ERROR from PODBUS-driver: TRACE32 device
+  already used by other GUI. Aborting.` 对话框、20000 端口未监听；关闭该对话框
+  （非 force-kill）后再次启动仍复现同一错误。说明崩溃后 PODBUS 固件会话锁仍在，
+  需要人工给 PowerDebug 断电/重新上电（并重启 T32），按 §4.4 的 PODBUS 锁提示。
+- 顺延：§20.3 的 up 态 `run_command Data.LOAD.Elf` 复查（本轮未直接测该命令；
+  但 `T32_SETUP_CMM` 通过 `DO` 板级脚本加载固件已成功，且 harness 后续内存/
+  寄存器/符号工具全部可用）；以及解析增强后在新 T32 上的运行态复测。
+- 教训/约束：后续对 `SNOOPer.List` 窗口保持默认 `requested=4096`，需要更多记录
+  时用 `offset` 分页，避免一次 16000 字节读取。
+
+### 22.5 本轮代码变更
+
+- `src/tools/snoop.rs`：`parse_snoop_list` 支持真机运行态 PC 记录行（固定列映射），
+  新增 `parse_maps_the_live_running_state_pc_rows`；`tests/tools_snoop.rs` 的回环
+  契约示例改为真机记录。对应提交 `feat: parse live running-state SNOOPer PC records`。
+- `docs/tool-spec.md` §15：回填运行态格式、真实成功示例与已知限制。
+
+### 22.6 结论
+
+62 工具在 up 态全量 harness 无回归（59 通过 / 5 已知契约错误 / 1 无 skills SKIP，
+0 超时），真实写入与 `reset_cpu` 通过；`snoop_pc` 首次拿到运行态双核 PC 样本并完成
+解析增强与真机样例测试，`break_` 一次成功与采样地址互相印证。T32 在后续探针中
+因大 `requested` 的 `SNOOPer.List` 窗口读取崩溃，需人工给 PowerDebug 断电/重启 T32
+后完成 §20.3 复查与解析增强的在线复测；建议后续避免对 `SNOOPer.List` 使用 16000 字节单次读取。
