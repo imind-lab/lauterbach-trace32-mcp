@@ -11,6 +11,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - 真机验证（2026-12-14 第十一轮）：61 工具全量 harness 两轮（板卡 down 态结构化
   错误语义 + 在线态 60/61 功能通过）与 §15–§18 全部待执行探针补跑，报告见
   `docs/live-verification-report.md` §19。
+- 真机验证（2026-12-15 第十二轮，全部修复后复验）：两轮 128 次调用——在线态
+  57/61 功能通过（变量两工具因板级脚本符号未加载走契约错误路径、`run_lua_script`
+  环境限制）、down 态 27 项结构化错误语义、全部真实写入路径复验通过，无回归；
+  另记录 up 态 `run_command` 的 `Data.LOAD.Elf` 无响应待调查现象，报告见
+  `docs/live-verification-report.md` §20。
 - JSON 对象工具结果同时携带 MCP `structuredContent`（`text` 内容逐字节不变，
   非对象结果与错误结果保持 text-only）。
 - 工具注解（`ToolAnnotations`）：61 个工具按执行策略分类声明

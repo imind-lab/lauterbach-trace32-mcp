@@ -915,3 +915,75 @@ C1 审计文档（`docs/message-channel-audit.md` §6）对本节的引用保持
 目标类工具的结构化错误语义亦被覆盖。本轮另修复 2 处仅测试侧的回归（§19.1），
 产品运行时代码零改动；板卡状态较 §10 好转（OCM-ECC 写恢复、可撑完整 harness），
 但 `startup.S` 路径缺失使板级脚本仍在中途中止，harness 的 FINISH 回退按设计兜底。
+
+## 20. 2026-12-15 第十二轮：全部修复后的 61 工具全量复验
+
+> 环境：同 §19（Windows 11、rustc 1.100.1、T32 R.2023.02、PowerDebug PRO USB、
+> yunduh_asic 双核 Cortex-A53）。
+> 命令：`T32_INTEGRATION=1 T32_LIVE_WRITES=1 T32_SETUP_CMM=D:\yundu_fw_load.cmm
+> T32SYS=C:\T32 cargo test --test live_t32 -- --ignored --nocapture`。
+> 本轮为纯验证轮：产品代码零改动（本轮 10 个提交仅含 5eaf53c/058a03d 两轮
+> 行为修复与优化的复验）。
+
+### 20.1 第一轮（板卡 down 态）：错误语义复验
+
+- 13 次 bring-up 与 §19.2 形态不同：setup 脚本本轮全部 `Script completed`
+  （不再 `debug port fail`），但 FINISH 的 `register.set pc 0x4` 报
+  "target system down"——脚本跑完、目标未起，FINISH 的 `/NoCODE` 符号加载
+  成功兜底。
+- 64 次调用（61 工具 + `break_`×3）：**PASS=35 / ERROR=27 / TIMEOUT=1 /
+  SKIP=1**，91 s。
+- 27 个 ERROR 全部为契约正确的 down 态结构化错误："target system down"
+  `CommandError`（执行控制/run_until）、`ApiError 4`（reset）专用建议
+  （内存/寄存器读写、disassemble、search_memory、per_read_register、dump）、
+  `VariableError`/`FunctionError` down 态文案、`go_up`/`go_return` 的
+  "target running" 拒绝（T32 内部状态在 down 态的真实行为，工具如实映射）。
+- `reset_cpu` 为 `TimeoutError`（down 态 reset 无 RCL 响应，超时语义正确）。
+- 唯一 TIMEOUT 为 `search_trace32_docs`：`%TEMP%` 缓存再次被清，冷缓存首次
+  提取全部 PDF 超出单调用死线（同 §19.2）；第二轮热缓存即恢复 PASS，非缺陷。
+
+### 20.2 第二轮（板卡恢复在线）：57/61 功能通过
+
+- 42 s，64 次调用：**PASS=60 / ERROR=3 / TIMEOUT=0 / SKIP=1**（工具级
+  57 PASS + 3 次额外 `break_` 调用）。
+- 在线路径全部复验通过：`get_state` state=2 stopped、`get_context` 真值
+  （pc 0x2cc、lr/sp）、`snapshot` backtrace 深度 2、执行控制族、全部内存/
+  寄存器写入（`write_memory` deadbeef → 0x41F000、`write_register` X0=42）、
+  断点三件套、trace、窗口、文档检索（热缓存）、`address_translate`、
+  `manage_instances`、`reset_cpu`。
+- 3 个 ERROR：
+  1. `run_lua_script`：`T32_ERR_STD_FATAL`——该 T32 构建无 Lua，环境限制
+     （同 §19.3，非缺陷）。
+  2. `read_variable`/`write_variable`："symbol not found"——本轮 setup 脚本
+     `Script completed` 后 harness 按设计跳过 FINISH 的 ELF 补载（§19.3 是
+     脚本中止才触发补载），而脚本自身的符号加载未生效（旁证：
+     `query_symbol_by_name main` → `EA:0xffffffffffffffff`、
+     `set_breakpoint_at_symbol` 断点设在 -1）。错误类别与建议文案契约正确；
+     两工具的成功路径于 §19.3 在线轮已验证，本轮 `write_variable` 的 >64 位
+     整数保真路径另由单元测试覆盖（`write_variable_keeps_integers_beyond_
+64_bits_verbatim`）。
+- 唯一 SKIP 为 `run_skill_script`（harness 无 skills 根，同 §19.3；其全路径
+  由 §19.4 探针以 strict 策略真机走通）。
+
+### 20.3 新观测：up 态 `run_command` 的 `Data.LOAD.Elf` 无响应（待调查）
+
+stdio 顺序探针（进程内 stdio MCP 客户端，逐请求等响应）补充调查变量工具时
+观测到：`connect` → `run_command SYStem.Up` 成功后，`run_command
+Data.LOAD.Elf D:\yunduh_asic.elf /NoCODE` 长时间无响应——默认 60 s 客户端
+超时与显式 `timeout: 240` 均未观察到该请求的响应（230 s 等待无果），而后续
+`read_variable`/`write_variable`/`disconnect` 均正常响应（symbol not found）。
+
+- 与 §20.1 FINISH 的 `/NoCODE` 加载（down 态、秒级成功）对照，差异仅在
+  `SYStem.Up` 后的目标态；不排除 T32 侧对 up 态会话的该命令挂起。
+- 与 `reset_cpu`（超时有 `TimeoutError` 响应）不同，该路径连客户端超时响应
+  都未返回——`run_command` 长命令的超时传递待后续调查（harness 的
+  `run_tool` 外部死线覆盖了该场景，不影响本轮 61 工具验证结论；纯验证轮
+  不改产品代码）。
+
+### 20.4 结论
+
+两轮共 128 次调用：在线态 57/61 工具功能通过（`run_lua_script` 环境限制、
+变量两工具因符号未加载走契约错误路径、`run_skill_script` 探针路径已验证），
+down 态 27 项结构化错误语义复验通过，全部真实写入路径（内存/寄存器/
+reset_cpu）在线复验通过。本轮（5eaf53c 精度/重拨/UDP/地址修复 + 058a03d
+预编译/缓冲优化后）产品运行时行为与 §19 基线一致，无回归。
