@@ -63,7 +63,7 @@ Remote API 资料，未复制第三方实现代码；来源声明见 `NOTICE`，
 - 工具注解：`tools/list` 按执行策略分类（`policy::class_of`）为全部工具声明
   `ToolAnnotations`——Read 类只读/幂等，Control/Write/Practice 类保守标记
   destructive；`openWorldHint` 恒为 false
-- 真机验证方法与结论（2026-12-15 第十四轮：目标恢复 up 态，62 工具全量 harness（含真实写入）59 PASS/5 已知契约错误/1 SKIP 无回归；`snoop_pc` 首次拿到运行态双核 PC 样本并补上解析，`break_` 一次成功；随后 16000 字节 `SNOOPer.List` 读取触发 T32 崩溃（PODBUS 会话锁，需给 PowerDebug 断电），§20.3 复查顺延；2026-12-15 第十三轮：`snoop_pc` down 态真机通过，62 工具 down 态 harness 无回归；目标物理层仍不通，up 态复验顺延；2026-12-14 复验：61 个工具中 60 个真机通过，`run_lua_script` 受无 Lua 的 T32 构建限制；`run_skill_script` 经 strict 探针真机走通；板卡 down 态下目标类工具的结构化错误语义亦已覆盖）见 `docs/live-verification-report.md`
+- 真机验证方法与结论（2026-12-15 第十四轮：目标恢复 up 态，62 工具全量 harness（含真实写入）59 PASS/5 已知契约错误/1 SKIP 无回归；`snoop_pc` 首次拿到运行态双核 PC 样本并补上解析，`break_` 一次成功；随后 16000 字节 `SNOOPer.List` 读取触发 T32 崩溃（PODBUS 会话锁，需给 PowerDebug 断电）；T32 恢复后补测：up 态 `run_command Data.LOAD.Elf ... /NoCODE` 69.5 ms 成功（§20.3 挂起未复现）、运行态 `snoop_pc` 38 条记录 `fields` 映射在线通过，最小 bring-up CMM 下 62 工具 harness 为 61 PASS/3 已知契约错误/1 SKIP 无超时（完整板级脚本因 OCM/全量加载 bus error 仍不稳定）；2026-12-15 第十三轮：`snoop_pc` down 态真机通过，62 工具 down 态 harness 无回归；目标物理层仍不通，up 态复验顺延；2026-12-14 复验：61 个工具中 60 个真机通过，`run_lua_script` 受无 Lua 的 T32 构建限制；`run_skill_script` 经 strict 探针真机走通；板卡 down 态下目标类工具的结构化错误语义亦已覆盖）见 `docs/live-verification-report.md`
 - 工具结果：JSON 对象结果在 text 块之外同时携带 MCP `structuredContent`
   （两者同源，text 逐字节不变；非对象 JSON、纯文本与错误结果不带）
 

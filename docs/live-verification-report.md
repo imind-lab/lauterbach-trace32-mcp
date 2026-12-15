@@ -980,6 +980,10 @@ Data.LOAD.Elf D:\yunduh_asic.elf /NoCODE` 长时间无响应——默认 60 s �
   `run_tool` 外部死线覆盖了该场景，不影响本轮 61 工具验证结论；纯验证轮
   不改产品代码）。
 
+> 后续：2026-12-15 第十四轮补测（见 §22.7）中，T32 恢复后同一 up 态路径的
+> `run_command Data.LOAD.Elf D:\yunduh_asic.elf /NoCODE` 在 69.5 ms 返回并报告
+> 加载成功，未复现上述长时间无响应；原因仍未确定。
+
 ### 20.4 结论
 
 两轮共 128 次调用：在线态 57/61 工具功能通过（`run_lua_script` 环境限制、
@@ -1096,8 +1100,9 @@ ok`（44.91s）。
   （非 force-kill）后再次启动仍复现同一错误。说明崩溃后 PODBUS 固件会话锁仍在，
   需要人工给 PowerDebug 断电/重新上电（并重启 T32），按 §4.4 的 PODBUS 锁提示。
 - 顺延：§20.3 的 up 态 `run_command Data.LOAD.Elf` 复查（本轮未直接测该命令；
-  但 `T32_SETUP_CMM` 通过 `DO` 板级脚本加载固件已成功，且 harness 后续内存/
-  寄存器/符号工具全部可用）；以及解析增强后在新 T32 上的运行态复测。
+  经 `T32_SETUP_CMM` 走 `DO` 板级脚本启动的 harness 正常结束，但不等于
+  `run_command` 直接加载路径）；以及解析增强后在新 T32 上的运行态复测。两项的
+  后续补测见 §22.7。
 - 教训/约束：后续对 `SNOOPer.List` 窗口保持默认 `requested=4096`，需要更多记录
   时用 `offset` 分页，避免一次 16000 字节读取。
 
@@ -1114,4 +1119,47 @@ ok`（44.91s）。
 0 超时），真实写入与 `reset_cpu` 通过；`snoop_pc` 首次拿到运行态双核 PC 样本并完成
 解析增强与真机样例测试，`break_` 一次成功与采样地址互相印证。T32 在后续探针中
 因大 `requested` 的 `SNOOPer.List` 窗口读取崩溃，需人工给 PowerDebug 断电/重启 T32
-后完成 §20.3 复查与解析增强的在线复测；建议后续避免对 `SNOOPer.List` 使用 16000 字节单次读取。
+后完成 §20.3 复查与解析增强的在线复测（T32 后续恢复，补测结果见 §22.7）；建议后续
+避免对 `SNOOPer.List` 使用 16000 字节单次读取。
+
+### 22.7 T32 恢复后的补测（2026-12-15 晚）
+
+T32 随后恢复在线（端口 20000 监听，`t32marm.exe` 窗口为 `TRACE32 PowerView for
+ARM #1`）；恢复动作由外部完成，不是本仓库工具发起。恢复后的观测顺序如下。
+
+- 先用原板级脚本 `T32_SETUP_CMM=D:/yundu_fw_load.cmm` 重跑 62 工具 harness：
+  **PASS=45 / ERROR=19 / TIMEOUT=0 / SKIP=1**（29.44s）。错误集中在
+  `target system down`：板级脚本虽报 `Script completed`，但随后 `register.set pc`
+  等目标类操作回 down；随后直接 `run_command("DO D:/yundu_fw_load.cmm")` 得到
+  `get_message: target reset fail`，`get_state` 仍为 down。说明恢复初期的目标/
+  调试链路不稳定，不是工具回归。
+- 随后 `live_up_check`（按板级配置后裸 `SYStem.Up`，随后 `SYStem.Down`）返回
+  `UP-CHECK: OK`。再用真实工具 handler 做定向探针（临时探针，未提交）：按板级配置
+  逐条下发后 `run_command("SYStem.Up")` 成功，`get_state` = stopped。
+  - `run_command("Data.LOAD.Elf D:\yunduh_asic.elf /NoCODE")` **69.5 ms** 返回
+    `Command executed: ...`，`get_message` 为
+    `file 'D:\yunduh_asic.elf' (ELF/DWARF2) loaded.`；§20.3 记录的 up 态
+    `run_command Data.LOAD.Elf ... /NoCODE` “长时间无响应”在本轮未复现。
+  - 完整加载 `run_command("Data.LOAD.Elf D:\yunduh_asic.elf")` 仍回
+    `bus error at address NSX:0x0--0xFF`（type 16），状态仍为 stopped；与板级脚本
+    中 OCM 写入/全量加载的已知 bus error 一致，说明全量加载依赖当前目标内存/OCM
+    状态，而 `/NoCODE` 的符号加载路径可用。
+  - `go` 后 `snoop_pc {"duration":0.5}`（默认 `requested=4096`）得到 38 条记录、
+    `bytes_read=4095`、`truncated=true`；`fields` 已正确映射，例如
+    `{"record":"-0000002010","run":"0","address":"R:000779B0","cycle":"snoop","data":"","symbol":"","ti.back":""}`，
+    以及带 `"ti.back":"549.180us"` 的记录；随后 `break_` 成功（`pc: "0x779ac"`，
+    state=2）。解析增强在恢复后的 T32 上在线通过。
+- 为在恢复后完成 62 工具全量复验，使用一个临时最小 bring-up CMM（仅做板级配置、
+  `SYStem.UP`、`Data.LOAD.Elf ... /NoCODE`、设置 PC 0x4，不含会触发 bus error 的
+  OCM 写入/全量加载；文件未提交）作为 `T32_SETUP_CMM` 重跑 harness：
+  **PASS=61 / ERROR=3 / TIMEOUT=0 / SKIP=1**（35.19s，`test result: ok`）。
+  3 个 ERROR 仍为已知契约/环境路径：`read_variable` 与 `write_variable`
+  （`symbol not found`）、`run_lua_script`（`T32_ERR_STD_FATAL (255)`，无 Lua 构建）；
+  唯一 SKIP 为 `run_skill_script`（无 skills）。本轮 `go_up`/`go_return` 通过（停在
+  有栈帧的位置），真实写入与 `reset_cpu`、`snoop_pc` 均 PASS。harness 内的
+  `snoop_pc` 本次仍拿到 0 条（该节采样时刻目标状态不同），运行态记录解析以本节的
+  38 条定向探针结果为准。
+- 结论：T32 恢复后，§20.3 的 `/NoCODE` 复查未复现挂起；解析增强在线通过；以最小
+  bring-up CMM 跑的 62 工具 harness 无超时、无新增错误。完整板级脚本路径在本次恢复后
+  仍因 OCM/全量 ELF 加载的 bus error 与目标 down 不稳定，后续若必须以完整板级脚本
+  作为唯一 bring-up，需要先解决/绕过该 bus error。

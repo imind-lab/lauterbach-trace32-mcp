@@ -12,8 +12,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   全量 harness（含真实写入）PASS=59/ERROR=5/SKIP=1、无超时、无回归；`snoop_pc`
   首次拿到运行态双核 PC 样本并补齐解析（`record*run*` 固定列映射），`break_`
   一次成功与采样地址一致。随后以 `requested=16000` 读取 `SNOOPer.List` 触发
-  T32 崩溃（`0xc0000409`），§20.3 复查待人工给 PowerDebug 断电/重启 T32 后完成；报告见
-  `docs/live-verification-report.md` §22。
+  T32 崩溃（`0xc0000409`）。T32 随后恢复，补测：up 态
+  `run_command Data.LOAD.Elf ... /NoCODE` 在 69.5 ms 返回成功（§20.3 的挂起未复现）、
+  运行态 `snoop_pc` 38 条记录的 `fields` 映射在线通过；以最小 bring-up CMM 重跑
+  62 工具 harness 为 PASS=61/ERROR=3/SKIP=1、无超时（完整板级脚本路径因 OCM/全量
+  ELF 加载 bus error 仍不稳定）；报告见 `docs/live-verification-report.md` §22（含 §22.7）。
 - 真机验证（2026-12-15 第十三轮，`snoop_pc` 集成后；目标板与 T32 断电重启）：
   物理层仍不通（`SYStem.Up` → `debug port fail`，up 态验证顺延）；`snoop_pc`
   down 态真机通过（序列/表头解析/空捕获 note 逐项对照），62 工具 down 态全量
