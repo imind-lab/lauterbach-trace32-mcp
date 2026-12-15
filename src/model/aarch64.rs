@@ -43,7 +43,7 @@ pub const SPR_NAMES: &[(&str, u32, usize)] = &[
     ("CONTEXTIDR_EL1", 0x30D01, 8),
     ("MIDR_EL1", 0x30000, 4),
     ("MPIDR_EL1", 0x30005, 8),
-    ("CPACR_EL1", 0x30102, 4),
+    ("CPACR_EL1", 0x30112, 4),
     ("CNTKCTL_EL1", 0x30E10, 4),
     // EL2 system registers.
     ("ESR_EL2", 0x34520, 4),
@@ -68,9 +68,9 @@ pub const SPR_NAMES: &[(&str, u32, usize)] = &[
     ("CNTVCT_EL0", 0x33E02, 8),
     ("CNTFRQ_EL0", 0x33E00, 8),
     ("CNTP_CTL_EL0", 0x33E21, 4),
-    ("CNTV_CTL_EL0", 0x33E22, 4),
+    ("CNTV_CTL_EL0", 0x33E31, 4),
     ("CNTP_TVAL_EL0", 0x33E20, 4),
-    ("CNTV_TVAL_EL0", 0x33E23, 4),
+    ("CNTV_TVAL_EL0", 0x33E30, 4),
 ];
 
 /// Normalize the AArch64 register alias.

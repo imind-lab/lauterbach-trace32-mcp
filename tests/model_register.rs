@@ -323,21 +323,66 @@ fn looks_up_spr_byte_widths_case_insensitively() {
 
 #[test]
 fn spr_addresses_match_the_mrs_encoding() {
+    // Every table row is derived from its architectural (op0, op1, CRn,
+    // CRm, op2) tuple (ARM DDI 0487), so a mistyped encoding cannot hide
+    // behind an untested row: CNTV_CTL_EL0 at the CNTP_CVAL_EL0 encoding
+    // (0x33E22) or CPACR_EL1 at ACTLR_EL1's (0x30102) would read the
+    // wrong physical register with no error.
     fn mrs(op0: u32, op1: u32, crn: u32, crm: u32, op2: u32) -> u32 {
         (op0 << 16) | (op1 << 12) | (crn << 8) | (crm << 4) | op2
     }
 
     let documented = [
-        ("ESR_EL1", mrs(3, 0, 5, 2, 0)),
-        ("FAR_EL1", mrs(3, 0, 6, 0, 0)),
+        // EL1 (op0=3, op1=0).
+        ("MIDR_EL1", mrs(3, 0, 0, 0, 0)),
+        ("MPIDR_EL1", mrs(3, 0, 0, 0, 5)),
         ("SCTLR_EL1", mrs(3, 0, 1, 0, 0)),
-        ("VBAR_EL1", mrs(3, 0, 12, 0, 0)),
+        ("CPACR_EL1", mrs(3, 0, 1, 1, 2)),
         ("TTBR0_EL1", mrs(3, 0, 2, 0, 0)),
         ("TTBR1_EL1", mrs(3, 0, 2, 0, 1)),
         ("TCR_EL1", mrs(3, 0, 2, 0, 2)),
+        ("AFSR0_EL1", mrs(3, 0, 5, 1, 0)),
+        ("AFSR1_EL1", mrs(3, 0, 5, 1, 1)),
+        ("ESR_EL1", mrs(3, 0, 5, 2, 0)),
+        ("FAR_EL1", mrs(3, 0, 6, 0, 0)),
+        ("PAR_EL1", mrs(3, 0, 7, 4, 0)),
         ("MAIR_EL1", mrs(3, 0, 10, 2, 0)),
+        ("VBAR_EL1", mrs(3, 0, 12, 0, 0)),
+        ("CONTEXTIDR_EL1", mrs(3, 0, 13, 0, 1)),
+        ("CNTKCTL_EL1", mrs(3, 0, 14, 1, 0)),
+        // EL2 (op0=3, op1=4).
+        ("SCTLR_EL2", mrs(3, 4, 1, 0, 0)),
+        ("TTBR0_EL2", mrs(3, 4, 2, 0, 0)),
+        ("TTBR1_EL2", mrs(3, 4, 2, 0, 1)),
+        ("TCR_EL2", mrs(3, 4, 2, 0, 2)),
+        ("ESR_EL2", mrs(3, 4, 5, 2, 0)),
+        ("FAR_EL2", mrs(3, 4, 6, 0, 0)),
+        ("MAIR_EL2", mrs(3, 4, 10, 2, 0)),
+        ("VBAR_EL2", mrs(3, 4, 12, 0, 0)),
+        // EL3 (op0=3, op1=6).
+        ("SCTLR_EL3", mrs(3, 6, 1, 0, 0)),
+        ("TTBR0_EL3", mrs(3, 6, 2, 0, 0)),
+        ("TTBR1_EL3", mrs(3, 6, 2, 0, 1)),
+        ("TCR_EL3", mrs(3, 6, 2, 0, 2)),
+        ("ESR_EL3", mrs(3, 6, 5, 2, 0)),
+        ("FAR_EL3", mrs(3, 6, 6, 0, 0)),
+        ("MAIR_EL3", mrs(3, 6, 10, 2, 0)),
+        ("VBAR_EL3", mrs(3, 6, 12, 0, 0)),
+        // EL0 counters (op0=3, op1=3, CRn=14).
+        ("CNTFRQ_EL0", mrs(3, 3, 14, 0, 0)),
+        ("CNTPCT_EL0", mrs(3, 3, 14, 0, 1)),
         ("CNTVCT_EL0", mrs(3, 3, 14, 0, 2)),
+        ("CNTP_TVAL_EL0", mrs(3, 3, 14, 2, 0)),
+        ("CNTP_CTL_EL0", mrs(3, 3, 14, 2, 1)),
+        ("CNTV_TVAL_EL0", mrs(3, 3, 14, 3, 0)),
+        ("CNTV_CTL_EL0", mrs(3, 3, 14, 3, 1)),
     ];
+
+    assert_eq!(
+        documented.len(),
+        SPR_NAMES.len(),
+        "test must cover every row"
+    );
 
     for (name, encoding) in documented {
         assert_eq!(spr_address(name), Some(encoding), "name {name}");
@@ -390,8 +435,8 @@ fn spr_table_rows_carry_the_documented_byte_widths() {
     assert_eq!(spr_entry("ESR_EL1"), Some((0x30520, 4)));
     assert_eq!(spr_entry("FAR_EL1"), Some((0x30600, 8)));
     assert_eq!(spr_entry("AFSR0_EL1"), Some((0x30510, 8)));
-    assert_eq!(spr_entry("CPACR_EL1"), Some((0x30102, 4)));
-    assert_eq!(spr_entry("CNTV_TVAL_EL0"), Some((0x33E23, 4)));
+    assert_eq!(spr_entry("CPACR_EL1"), Some((0x30112, 4)));
+    assert_eq!(spr_entry("CNTV_TVAL_EL0"), Some((0x33E30, 4)));
 }
 
 #[test]
