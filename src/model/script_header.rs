@@ -56,9 +56,46 @@ pub enum ArgumentKind {
     /// One of the five predefined types.
     Type(ArgumentType),
     /// A user-supplied regular expression, matched against the full value.
-    Pattern(String),
+    Pattern(PatternConstraint),
     /// A closed list of allowed values.
     Enum(Vec<String>),
+}
+
+/// A declared `pattern` constraint: the author's source plus the anchored
+/// form compiled once at header-parse time, so validating a call never
+/// recompiles the regex.
+#[derive(Debug, Clone)]
+pub struct PatternConstraint {
+    source: String,
+    regex: Regex,
+}
+
+impl PatternConstraint {
+    /// Compile the anchored form of a pattern.
+    fn new(source: &str) -> Result<Self, regex::Error> {
+        Ok(Self {
+            source: source.to_owned(),
+            regex: Regex::new(&anchored_pattern(source))?,
+        })
+    }
+
+    /// The pattern source exactly as the header declared it.
+    pub fn source(&self) -> &str {
+        &self.source
+    }
+
+    /// Whether the full value matches the declared pattern.
+    fn is_match(&self, value: &str) -> bool {
+        self.regex.is_match(value)
+    }
+}
+
+impl PartialEq for PatternConstraint {
+    fn eq(&self, other: &Self) -> bool {
+        // The same source is the same constraint, regardless of the
+        // compiled program.
+        self.source == other.source
+    }
 }
 
 /// The five predefined argument types with their frozen character classes
@@ -347,21 +384,19 @@ fn arguments_from_map(arguments: &Map<String, Value>) -> Result<Vec<ScriptArgume
             };
             // Validate the regex eagerly so a malformed header fails at
             // parse time ("invalid pattern") rather than at call time. The
-            // anchored form must be validated too: `check_kind` compiles
-            // `\A(?:pattern)\z`, and a verbose-mode pattern ending in a
-            // `# comment` is valid bare while the closing `)\z` is swallowed
-            // by the comment.
+            // anchored form is compiled once right here: `check_kind` matches
+            // with it on every validated call, and a verbose-mode pattern
+            // ending in a `# comment` is valid bare while the closing `)\z`
+            // is swallowed by the comment.
             if let Err(error) = Regex::new(pattern) {
                 return Err(format!(
                     "script header argument {name} declares an invalid pattern: {error}"
                 ));
             }
-            if let Err(error) = Regex::new(&anchored_pattern(pattern)) {
-                return Err(format!(
-                    "script header argument {name} declares an invalid pattern: {error}"
-                ));
-            }
-            ArgumentKind::Pattern(pattern.clone())
+            let constraint = PatternConstraint::new(pattern).map_err(|error| {
+                format!("script header argument {name} declares an invalid pattern: {error}")
+            })?;
+            ArgumentKind::Pattern(constraint)
         } else if let Some(enum_values) = spec.get("enum") {
             let Value::Array(enum_values) = enum_values else {
                 return Err(format!(
@@ -506,15 +541,8 @@ fn check_kind(kind: &ArgumentKind, value: &str, name: &str) -> Result<(), String
             }
         }
         ArgumentKind::Pattern(pattern) => {
-            // The anchored form was validated when the header was parsed; a
-            // failure here is impossible but must never panic the request
-            // task (the client would hang waiting for a response).
-            let Ok(regex) = Regex::new(&anchored_pattern(pattern)) else {
-                return Err(format!(
-                    "script argument {name} declares a pattern that cannot be anchored"
-                ));
-            };
-            if !regex.is_match(value) {
+            // The anchored form was compiled when the header was parsed.
+            if !pattern.is_match(value) {
                 return Err(format!(
                     "script argument {name} does not match its declared pattern"
                 ));

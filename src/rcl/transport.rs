@@ -103,6 +103,9 @@ enum Inner {
 struct TcpTransport {
     stream: TcpStream,
     decoder: FrameDecoder,
+    /// Scratch buffer for socket reads, allocated once per connection and
+    /// reused across every response instead of per-read stack space.
+    recv_buffer: Box<[u8; 8192]>,
 }
 
 #[derive(Debug)]
@@ -311,6 +314,7 @@ impl TcpTransport {
         let mut transport = Self {
             stream,
             decoder: FrameDecoder::new(),
+            recv_buffer: Box::new([0u8; 8192]),
         };
         if let Err(error) = transport.handshake(deadline).await {
             let _ = transport.stream.shutdown().await;
@@ -410,8 +414,7 @@ impl TcpTransport {
                 }
             }
 
-            let mut buffer = [0u8; 8192];
-            let length = timeout_at(deadline, self.stream.read(&mut buffer))
+            let length = timeout_at(deadline, self.stream.read(self.recv_buffer.as_mut()))
                 .await
                 .map_err(|_| {
                     Error::Timeout(format!(
@@ -424,7 +427,7 @@ impl TcpTransport {
                     "TRACE32 closed the TCP connection".to_owned(),
                 ));
             }
-            self.decoder.push(&buffer[..length]);
+            self.decoder.push(&self.recv_buffer[..length]);
         }
     }
 }

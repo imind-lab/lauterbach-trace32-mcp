@@ -74,9 +74,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `enumerate_register_names` 的重复名检测改用 `HashSet`（原为线性扫描，长枚举
   O(n²)）。
 - 传输层内部优化：请求只编码一次（此前 TCP 路径为测量尺寸与实际发送各编码
-  一次）；UDP 接收缓冲按连接复用（原每次响应等待分配一次）；TCP 多地址拨号
+  一次）；UDP 接收缓冲按连接复用（原每次响应等待分配一次）；TCP 接收缓冲
+  按连接分配复用（原每次读取 8 KiB 栈缓冲）；TCP 多地址拨号
   把剩余期限均分给未试地址（首个被过滤、延迟而非拒绝的地址不再耗尽全部
   拨号预算）。
+- 脚本头 `pattern` 参数声明的锚定正则在解析头部时编译一次并随声明携带
+  （`ArgumentKind::Pattern`），此前每次参数校验都重新编译。
 
 ### Fixed
 - 测试期望值同步 1194a1b 引入的 `t32_path_text`：`tests/tools_skills.rs`（5 个）与

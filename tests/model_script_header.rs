@@ -147,7 +147,7 @@ fn parses_a_full_header_with_all_argument_kinds() {
     ));
 
     let p = &arguments[3];
-    assert!(matches!(&p.kind, ArgumentKind::Pattern(text) if text == "^[a-z]{2,4}$"));
+    assert!(matches!(&p.kind, ArgumentKind::Pattern(text) if text.source() == "^[a-z]{2,4}$"));
 
     let n = &arguments[4];
     assert!(matches!(n.kind, ArgumentKind::Type(ArgumentType::Number)));
