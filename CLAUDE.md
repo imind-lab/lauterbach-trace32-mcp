@@ -63,7 +63,7 @@ Remote API 资料，未复制第三方实现代码；来源声明见 `NOTICE`，
 - 工具注解：`tools/list` 按执行策略分类（`policy::class_of`）为全部工具声明
   `ToolAnnotations`——Read 类只读/幂等，Control/Write/Practice 类保守标记
   destructive；`openWorldHint` 恒为 false
-- 真机验证方法与结论（2026-12-14 复验：61 个工具中 60 个真机通过，`run_lua_script` 受无 Lua 的 T32 构建限制；`run_skill_script` 经 strict 探针真机走通；板卡 down 态下目标类工具的结构化错误语义亦已覆盖）见 `docs/live-verification-report.md`
+- 真机验证方法与结论（2026-12-15 第十三轮：`snoop_pc` down 态真机通过，62 工具 down 态 harness 无回归；目标物理层仍不通，up 态复验顺延；2026-12-14 复验：61 个工具中 60 个真机通过，`run_lua_script` 受无 Lua 的 T32 构建限制；`run_skill_script` 经 strict 探针真机走通；板卡 down 态下目标类工具的结构化错误语义亦已覆盖）见 `docs/live-verification-report.md`
 - 工具结果：JSON 对象结果在 text 块之外同时携带 MCP `structuredContent`
   （两者同源，text 逐字节不变；非对象 JSON、纯文本与错误结果不带）
 

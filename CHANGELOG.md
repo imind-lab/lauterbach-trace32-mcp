@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- 真机验证（2026-12-15 第十三轮，`snoop_pc` 集成后；目标板与 T32 断电重启）：
+  物理层仍不通（`SYStem.Up` → `debug port fail`，up 态验证顺延）；`snoop_pc`
+  down 态真机通过（序列/表头解析/空捕获 note 逐项对照），62 工具 down 态全量
+  harness 65 调用无回归，报告见 `docs/live-verification-report.md` §21。
 - 新工具 `snoop_pc`（Practice 类）：诊断 `break_` 停不住的 CPU hang——按文档化
   工作流驱动 SNOOPer（`SNOOPer.Mode PC` → `SNOOPer.Arm` → `duration` 秒采样 →
   `SNOOPer.OFF`），经 `get_window_content` 同款窗口通道读取并宽容解析

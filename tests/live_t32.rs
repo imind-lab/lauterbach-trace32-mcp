@@ -496,6 +496,10 @@ async fn all_tools_against_a_live_debugger() {
     // Window + Lua + translate.
     bring_up_target(&client).await;
     verdicts.push(run_tool(&client, "get_window_content", json!({"command": "List"})).await);
+    // SNOOPer diagnosis: the workflow runs regardless of the target state;
+    // on a down target the capture is empty and the result carries the
+    // empty-capture note (on a running target it samples PC records).
+    verdicts.push(run_tool(&client, "snoop_pc", json!({"duration": 0.5})).await);
     let lua = std::env::temp_dir().join("t32-mcp-live-hello.lua");
     std::fs::write(&lua, "return 1+1\n").expect("write scratch lua");
     verdicts.push(

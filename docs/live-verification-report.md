@@ -987,3 +987,46 @@ Data.LOAD.Elf D:\yunduh_asic.elf /NoCODE` 长时间无响应——默认 60 s �
 down 态 27 项结构化错误语义复验通过，全部真实写入路径（内存/寄存器/
 reset_cpu）在线复验通过。本轮（5eaf53c 精度/重拨/UDP/地址修复 + 058a03d
 预编译/缓冲优化后）产品运行时行为与 §19 基线一致，无回归。
+## 21. 2026-12-15 第十三轮：snoop_pc 集成后的真机验证（目标板与 T32 断电重启）
+
+背景：`snoop_pc` 工具（e33b191）落地后，用户断电重启了目标板与 T32，要求全部
+真机验证。`tests/live_t32.rs` 同时补上了 `snoop_pc` 用例（down 态空捕获路径）。
+
+### 21.1 物理层状态：断电重启未恢复
+
+- T32 在线：`connect` PASS（Remote API 20000 正常）。
+- 目标仍 down：裸 `run_command("SYStem.Up")` → `CommandError`：`debug port fail`
+  （消息区 `get_message` 同样为 `debug port fail`，type 16），与 §20/§16 探测一致。
+- 板级脚本 `DO D:/yundu_fw_load.cmm` 回 "Command executed" 但 `get_state` 仍
+  `state 0`（脚本内 `SYStem.Up` 失败）。
+- 结论：目标 JTAG/物理链路问题未随断电重启解决，需硬件侧检查（探针/供电/连接器）；
+  up 态验证（snoop_pc 运行态记录样本、§20.3 `Data.LOAD.Elf` 复查、在线态功能
+  复验）继续顺延。
+
+### 21.2 snoop_pc 真机验证（down 态）：通过
+
+两次独立调用（MCP stdio 探针 + harness）结果一致：
+
+```json
+{"mode":"PC","duration_ms":500,"columns":["record","run","address","cycle","data","symbol","ti.back"],"records":[],"bytes_read":767,"truncated":false,"note":"no SNOOPer records were captured; the target may be down or halted, or the device may not support SNOOPer (check get_state)"}
+```
+
+- 完整序列在真机走通：`SNOOPer.Mode PC` → `SNOOPer.Arm` → 500 ms 采样 →
+  `SNOOPer.OFF` → `SNOOPer.List` 窗口读取（与 `get_window_content` 原文 767 字节
+  逐行对照：回显行/表头/分隔行/49 个空行全部正确处理）。
+- `columns` 与真机表头逐列一致；空捕获 `records: []` + `note` 语义正确。
+
+### 21.3 62 工具全量 harness（down 态）
+
+65 次调用（62 工具 + `break_`×3 场景）：**PASS=37 / ERROR=23 / TIMEOUT=0 /
+SKIP=5**，`test result: ok`——全部 ERROR 均为目标 down 的预期结构化错误路径
+（执行控制/内存/寄存器/变量/disassemble/search_memory/per_read_register/
+run_lua_script/run_until），SKIP 为写路径与 reset_cpu（未设 `T32_LIVE_WRITES=1`）。
+与 §20.1 down 态基线相比无回归；新增 `snoop_pc` PASS。
+
+### 21.4 结论
+
+down 态全部可验证路径（含新工具 `snoop_pc`）通过、无回归；目标物理层仍不通，
+运行态 snoop 记录样本与 §20.3 调查项待硬件恢复后执行（tool-spec §15 的宽容
+解析注记继续有效）。
+
