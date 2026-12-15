@@ -199,11 +199,11 @@ tests/
 | `--skills` | `T32_SKILLS` | 无 | 技能根目录（可重复；`T32_SKILLS` 为平台路径列表；每项在服务器构造时展开 `~/`） |
 | `--cache-dir` | `T32_CACHE_DIR` | `~/.cache/lauterbach-trace32-mcp` | PDF 文本缓存目录 |
 | `--bind` | `T32_BIND` | 无 | `IP:PORT`；设置后以 MCP Streamable HTTP 在 `/mcp` 提供服务，未设置走 stdio |
-| `--token` | `T32_TOKEN` | 无 | HTTP 每个请求要求的 Bearer token（首尾空白修剪，修剪后为空视为未配置）；非回环绑定必填；不进日志/错误消息 |
-| `--allow-origin` | `T32_ALLOW_ORIGINS` | 无 | HTTP Origin 准入校验放行的 Origin（非 CORS；可重复；环境变量为逗号分隔）；非回环绑定至少一个 |
+| `--token` | `T32_TOKEN` | 无 | HTTP 每个请求要求的 Bearer token（首尾空白修剪，修剪后为空视为未配置；但 CLI 显式传入的空白 token 仍算"已提供"，会触发"需要 --bind"的启动错误而非静默走 stdio）；非回环绑定必填；不进日志/错误消息 |
+| `--allow-origin` | `T32_ALLOW_ORIGINS` | 无 | HTTP Origin 准入校验放行的 Origin（非 CORS；可重复；环境变量为逗号分隔）；每条必须为 `http(s)://host[:port]` 形（无 scheme 条目启动期报配置错误——rmcp 会静默丢弃）；非回环绑定至少一个 |
 | `-v` | — | off | 日志详细度（可重复 `-vv`） |
 
-命令行优先于环境变量，环境变量优先于默认值；`~/` 在服务器构造时展开。
+命令行优先于环境变量，环境变量优先于默认值；环境变量值统一做首尾空白修剪（空白即视为未设置）；`~/`（及 Windows 式 `~\\`）在服务器构造时展开。
 `--token`/`--allow-origin` 仅适用于 HTTP 传输：未配置 `--bind` 时在启动期报错。
 
 ## 常用命令

@@ -415,7 +415,7 @@ Instances
 | `total` | integer | 文档/PER 列表或搜索结果数量 |
 | `truncated` | bool | `backtrace`：`帧数 >= depth` |
 | `type` | string 或整数 | 断点类型/内存类型回显；`get_message` 消息类型码 |
-| `txt_path` | string | 文档文本缓存文件路径；仅当扫描时缓存已存在（名为 `<stem>.<pdf MD5>.txt`） |
+| `txt_path` | string | 文档文本缓存文件路径；仅当扫描时缓存已存在（名为 `<stem>.<目录 token>.<pdf MD5>.txt`） |
 | `unit` | string | 寄存器单元：`CPU`/`FPU`/`VPU`/`SPR` |
 | `value` | 任意 JSON | 变量/宏/寄存器/内存标量/PER 寄存器值 |
 | `warning` | string | `disassemble`：PC 读取失败说明 |
@@ -818,7 +818,7 @@ op0<<16 | op1<<12 | CRn<<8 | CRm<<4 | op2
 | `CONTEXTIDR_EL1` | 0x30D01 | 8 | 64 | `d.q(spr:0x30D01)` |
 | `MIDR_EL1` | 0x30000 | 4 | 32 | `d.l(spr:0x30000)` |
 | `MPIDR_EL1` | 0x30005 | 8 | 64 | `d.q(spr:0x30005)` |
-| `CPACR_EL1` | 0x30102 | 4 | 32 | `d.l(spr:0x30102)` |
+| `CPACR_EL1` | 0x30112 | 4 | 32 | `d.l(spr:0x30112)` |
 | `CNTKCTL_EL1` | 0x30E10 | 4 | 32 | `d.l(spr:0x30E10)` |
 | `ESR_EL2` | 0x34520 | 4 | 32 | `d.l(spr:0x34520)` |
 | `FAR_EL2` | 0x34600 | 8 | 64 | `d.q(spr:0x34600)` |
@@ -840,9 +840,9 @@ op0<<16 | op1<<12 | CRn<<8 | CRm<<4 | op2
 | `CNTVCT_EL0` | 0x33E02 | 8 | 64 | `d.q(spr:0x33E02)` |
 | `CNTFRQ_EL0` | 0x33E00 | 8 | 64 | `d.q(spr:0x33E00)` |
 | `CNTP_CTL_EL0` | 0x33E21 | 4 | 32 | `d.l(spr:0x33E21)` |
-| `CNTV_CTL_EL0` | 0x33E22 | 4 | 32 | `d.l(spr:0x33E22)` |
+| `CNTV_CTL_EL0` | 0x33E31 | 4 | 32 | `d.l(spr:0x33E31)` |
 | `CNTP_TVAL_EL0` | 0x33E20 | 4 | 32 | `d.l(spr:0x33E20)` |
-| `CNTV_TVAL_EL0` | 0x33E23 | 4 | 32 | `d.l(spr:0x33E23)` |
+| `CNTV_TVAL_EL0` | 0x33E30 | 4 | 32 | `d.l(spr:0x33E30)` |
 
 别名规则：`FP`（大小写不敏感、忽略首尾空白）是 `X29` 的 ABI 别名，指同一物理寄存器；`FP` 不作为 SPR 查询，回退时按真名 `X29` 读取，并附加 `alias_of: "X29"` 与说明文本。`X29` 本身不是别名。
 
@@ -1424,6 +1424,7 @@ AArch64 SPR 回退：
 - 检测到错误行 → `PracticeError`，消息为 `script aborted: <错误行；错误行…>`（行文本去除首尾空白）；报告错误前发送一条顶层 `ENDDO`（见下方"中止清栈"）；
 - 读数达到上限仍未见到哨兵行 → 无法归因，按成功返回（文档化限制）；
 - 消息区同一行会被 T32 重复返回多次（每个打开的 AREA 窗口一份），去重依赖文本比较而非读数。
+- 当前行语义下，同一（类型, 文本）行连续 4 次相同即视为消息区已稳定，提前结束排干（重复读只会空转剩余上限）。
 
 **LF 行尾兼容**：T32（R.2023.02 真机验证）对 **LF-only** 脚本文件解析错乱（例如 `GLOBAL &g1=4711` 报 "illegal macro name"，宏赋值失效、脚本文本错位执行——实测一块来自 Linux 环境的 LF 板级脚本因此从未加载 ELF）。工具在 `DO` 前读取脚本文件字节：检测到裸 `\n`（前一字节非 `\r`）时，把全部行尾归一为 CRLF 写入唯一的临时副本（`%TEMP%/t32-mcp-script-<pid>-<n>-<nonce>-<attempt>.cmm`，以 `create_new`/O_EXCL 创建——绝不跟随或覆盖已存在的文件/符号链接）并 `DO` 该副本（副本路径以双引号包裹：Windows `%TEMP%` 可能含空格，未加引号会被 T32 截断；调用方原始路径仍按原样发送）；否则直接 `DO` 原路径。等待模式在 `DO` 完成后删除副本；fire-and-forget 模式保留副本（T32 可能仍在读取）。文件不可打开（缺失/权限）或副本写入失败 → 回退 `DO` 原路径（由 T32 报告其自身错误，保持既有行为）。真实存在的**非常规文件**（FIFO、目录、设备）与超过 `MAX_SCRIPT_BYTES = 16 MiB` 的文件在读取前即拒绝（`ValueError`，不会阻塞 worker）。成功文本仍报**原始** `script_path`。等待与 fire-and-forget 两种模式同样处理。
 
@@ -1453,6 +1454,7 @@ AArch64 SPR 回退：
 
    - `pattern` → 全匹配（正则锚定 `\A(?:…)\z`）；**解析期即校验裸形式与锚定形式**，二者任一编译失败 → `ValueError`（例如 `(?x)…# 注释` 的裸形式合法，但闭括号会被注释吞掉，必须在此拒绝而不是调用期 panic）；`enum` → 值必须在列表中；
    - **键与值均不得含空白字符**（传参行按空格分词的硬边界；含空白 → 拒绝，建议改用 `set_practice_macro`）。
+   - **键与值（无论 `type`/`pattern`/`enum` 哪种校验方式）均不得含 PRACTICE 元字符 `&`、`;`、`"` 或控制字符**（拼接进 `DO` 参数行/宏定义的注入硬边界 → 拒绝）。
 5. 校验通过 → 传参：`DO` 命令追加一行 `key=value key=value ...`（键值按声明顺序）；脚本侧以 `ENTRY %LINE` 接收整行（与官方一致）。传参行语义（`DO` 参数行 + `ENTRY %LINE`）列入真机复核待办。
 
 **中止清栈**：真机验证（R.2023.02）中止的脚本会留下未闭合的 PRACTICE 栈帧（`PRACTICE.SD()` 保持 >0，且 `PMACRO.RESet` 无法清除），污染后续所有命令（错误行洪流、宏表不可清）；**顶层单行 `ENDDO` 可关闭该残留帧（SD 1→0）**。因此等待模式检测到脚本中止后，先尽力发送 `ENDDO`（结果忽略）再返回错误。
@@ -2118,7 +2120,7 @@ JSON 数组；每项：
 | 参数 | 类型 | 必填 | 默认 | 允许值 / 说明 |
 |---|---|---|---|---|
 | `name` | string | 是 | — | 宏名（不带前导 `&`） |
-| `value` | string | 是 | — | 宏值；PRACTICE 中始终按字符串处理；数字/bool 会转为字符串 |
+| `value` | string | 是 | — | 宏值；PRACTICE 中始终按字符串处理；数字/bool 会转为字符串；含控制字符（U+0000..=U+001F/U+007F）→ `ValueError`（定义为单行 PRACTICE 命令） |
 
 **成功结果**
 
@@ -2445,7 +2447,7 @@ PowerView 核焦点、目标状态与状态行，以及可选的寄存器快照�
 
 - `start_address`：入参地址原样；省略时为 PC 最小 hex。
 - `cpu`（string|null）：`CPU()` 结果的 **JSON 文本**；字符串结果会带首尾双引号（如 `"\"Cortex-A53\""`）；失败为 `null`。
-- `instructions`：按 4 字节切块；`address` 为 `0x` + 最小 hex，`hex` 为该块小写字节串（末块可不足 4 字节）；`text`（可选）为服务端解码的 A64 助记文本，仅当 cpu 判定为 AArch64 且解码成功时出现。
+- `instructions`：按 4 字节切块；`address` 为 `0x` + 最小 hex，`hex` 为该块小写字节串（末块不足 4 字节的短读块被丢弃，与 `count` 的 `len/4` 取整一致）；`text`（可选）为服务端解码的 A64 助记文本，仅当 cpu 判定为 AArch64 且解码成功时出现。
 - `count`：`实际字节数 / 4` 向下取整。
 - `note`：固定文本。
 - `pc_fallback`（bool）/`warning`（string）：仅当地址省略且 PC 读取失败时出现；此时 `start_address="0x0"`。
@@ -2662,7 +2664,7 @@ PowerView 核焦点、目标状态与状态行，以及可选的寄存器快照�
 | 参数 | 类型 | 必填 | 默认 | 允许值 / 说明 |
 |---|---|---|---|---|
 | `end_address` | string | 是 | — | 区间结束地址；先按地址语法解析（访问类 `D:`/`P:` 取其数值），否则 `parse_int` 解析，失败按 0，负值按 `u64` 回绕 |
-| `pattern` | string | 是 | — | 十六进制字节串（规则同 §参数校验） |
+| `pattern` | string | 是 | — | 十六进制字节串（规则同 §参数校验）；解码后上限 1 MiB |
 | `start_address` | string | 是 | — | 区间起始地址；先按地址语法解析（访问类 `D:`/`P:` 取其数值），否则 `parse_int` 解析，失败按 0，负值按 `u64` 回绕 |
 
 **限制**：区间跨度（`end - start`）超过 16 MiB 时返回 `ValueError`，防止一次调用独占共享连接。
@@ -2674,12 +2676,12 @@ PowerView 核焦点、目标状态与状态行，以及可选的寄存器快照�
 ```
 
 - `found`（bool）；`address`（string|null，最小 hex）；`pattern`（入参原样）；`search_range`（`"<start>--<end>"` 原样拼接）。
-- 若 `end <= start` 或模式为空：`found=false`、`address=null`，其余字段照常。
+- 若 `end <= start`、模式为空、或模式长于整个区间（不可能容纳）：`found=false`、`address=null`，其余字段照常（后两者不发出任何内存读请求）。
 
 **错误**
 
 - 未连接 → `RuntimeError`
-- `pattern` hex 非法 → `ValueError`
+- `pattern` hex 非法或解码后超过 1 MiB → `ValueError`（上限消息冻结：`search_memory 'pattern' must decode to at most 1048576 bytes`）
 - 扫描期间内存读失败（族 MemoryRead）→ `MemoryReadAccessError`（整个调用失败）；其他状态按映射
 
 **副作用**：无（只读）。
@@ -2743,7 +2745,7 @@ PowerView 核焦点、目标状态与状态行，以及可选的寄存器快照�
 ```
 
 - 文档对象字段：`category`（string）、`name`（string）、`pdf_path`（string）、`size_kb`（integer，字节/1024 向下取整）。
-- `txt_path`（string，可选）：扫描时磁盘上已存在该 PDF 的文本缓存文件时出现，值为缓存 txt 路径。缓存文件名为 `<stem>.<pdf 内容 MD5>.txt`（与 `src/util/pdf.rs` 的内容寻址一致，不同版本同一文档缓存于不同文件）。
+- `txt_path`（string，可选）：扫描时磁盘上已存在该 PDF 的文本缓存文件时出现，值为缓存 txt 路径。缓存文件名为 `<stem>.<目录 token>.<pdf 内容 MD5>.txt`（目录 token 为 PDF 所在目录路径 MD5 的前 8 个十六进制字符——各 T32 安装的同名 PDF 共享一个缓存目录时互不清除对方条目；与 `src/util/pdf.rs` 的内容寻址一致，不同版本同一文档缓存于不同文件）。
 - 列表按文件名升序（字节序）；无 `_` 的文件名类别为 `other`，否则为第一个 `_` 前的前缀（保留原大小写）。
 - 过滤规则：`category` 小写后与文件名类别小写后的前缀匹配。
 
@@ -2809,7 +2811,7 @@ PowerView 核焦点、目标状态与状态行，以及可选的寄存器快照�
 ```
 
 - `name`（string）、`path`（string）、`size_kb`（integer）、`title`（string）。
-- 按文件名升序；扫描递归包含子目录；`title` 实测为空字符串（来源见 §待确认项）。
+- 按文件名升序；扫描递归包含子目录；扩展名 `per` 大小写不敏感（与文档工具的 `pdf` 处理一致）；`title` 实测为空字符串（来源见 §待确认项）。
 
 **错误**
 
@@ -2976,7 +2978,7 @@ PowerView 核焦点、目标状态与状态行，以及可选的寄存器快照�
 | 参数 | 类型 | 必填 | 默认 | 允许值 / 说明 |
 |---|---|---|---|---|
 | `command` | string | 是 | — | PRACTICE 窗口命令（如 `List`）；≤ 240 字节 |
-| `requested` | integer | 否 | `4096` | 读取字节上限 `1..=65535`；截断判定依据 |
+| `requested` | integer | 否 | `4096` | 读取字节上限 `1..=65535`（服务端再钳制到 16000——RCL 单帧可携带的窗口字节上限；截断判定依据钳制值） |
 | `offset` | integer | 否 | `0` | 起始偏移，负数按 0；`0..=4294967295` |
 | `print_code` | string | 否 | `"ascii"` | `ascii` / `asciie` / `asciip` / `csv` / `xml` |
 

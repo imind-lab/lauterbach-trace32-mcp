@@ -244,7 +244,9 @@ Every request must send `Authorization: Bearer <token>` when a token is
 configured; a missing or wrong token is answered with `401 Unauthorized` and
 `WWW-Authenticate: Bearer` before any MCP processing. The token never appears
 in logs or error messages. Leading and trailing whitespace is trimmed from the
-configured token; a value that trims to empty is treated as absent.
+configured token; a value that trims to empty is treated as absent (a CLI
+`--token` that trims to empty still counts as supplied, so it fails the
+HTTP-only startup gate instead of silently running stdio with no token).
 
 Origin validation is always enabled. A request that carries an `Origin` header
 must match one of the `--allow-origin` values. With no allowlist configured,
@@ -255,7 +257,9 @@ by default.
 
 Each `--allow-origin` value is a full origin with a scheme and host, for
 example `https://app.example` or `http://localhost:3000`; an entry without a
-scheme (such as `app.example`) never matches. An entry without a port
+scheme (such as `app.example`) never matches and is rejected at startup with a
+configuration error (rmcp would silently drop it, so it could never protect
+anything). An entry without a port
 currently matches that scheme and host on any port (rmcp 3.12 semantics, with
 a deprecation warning), so include the port when only one is intended.
 
@@ -305,7 +309,8 @@ validation.
 | `--verbose` | `-v` | | off | Verbosity; repeat the flag for more detail |
 
 Command-line values take precedence over environment variables, which take
-precedence over defaults. The `connect` tool can override host, port, protocol,
+precedence over defaults. Environment values are whitespace-trimmed; a
+whitespace-only value counts as unset. The `connect` tool can override host, port, protocol,
 and timeout for one call; every tool can select a configured instance with the
 `instance` argument.
 

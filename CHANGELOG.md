@@ -55,6 +55,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   语法（必须带 scheme；无端口条目匹配任意端口）与 token 首尾空白修剪说明。
 - 新增裸 HTTP 安全响应契约测试：缺失/错误 token 返回 401 +
   `WWW-Authenticate: Bearer`，Host 不在绑定地址白名单时返回 403。
+- `disassemble` 丢弃不足 4 字节的短读尾块（与 `count` 的 `len/4` 取整一致），
+  `instructions` 不再包含非完整指令的块。
+- `list_per_files` 的 `.per` 扩展名匹配改为大小写不敏感（`UPPER.PER` 现在会
+  列出，与文档工具的 `pdf` 处理一致）。
+- PDF 文本缓存文件名加入目录 token（`<stem>.<目录 token>.<md5>.txt`）：多个
+  T32 安装共享一个 `--cache-dir` 时同名 PDF 互不清除对方条目；旧格式条目在
+  首次新写入后被清理，此前缓存的文本重新提取一次。
+- `get_window_content` 的 `requested` 在校验后由服务端钳制到 16000（RCL 单帧
+  可携带的窗口字节上限），`truncated` 按钳制值判定。
 
 ### Fixed
 - 测试期望值同步 1194a1b 引入的 `t32_path_text`：`tests/tools_skills.rs`（5 个）与
@@ -131,6 +140,49 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `docs/tool-spec.md` 与实现对齐：状态码 6/90–93 按操作族映射、PRACTICE 结果
   `0x0002`/`0x0004` 的 u64 回退、JSON 键序不是跨工具契约、`get_context`
   示例按键插入序排列。
+- AArch64 SPR 表三处编码修正：`CNTV_CTL_EL0` 0x33E31（原误作 CNTP_CVAL 的
+  0x33E22）、`CNTV_TVAL_EL0` 0x33E30、`CPACR_EL1` 0x30112（原误作 ACTLR 的
+  0x30102）；`docs/tool-spec.md` 同步，SPR 表测试改为按 MRS 编码全量推导。
+- `manage_instances` 的 `list` 不再把已断开的会话报为 `connected: true`
+  （传输层新增 closed 探测）。
+- `delete_breakpoint` 在预列表失败时的降级路径改为按地址逐类删除全部四种
+  断点类型（PROGRAM/READ/WRITE/ReadWrite），不再假成功。
+- HTTP 监听失败与 stdio 传输初始化失败改为输出到 stderr 后退出，致命启动
+  错误不再被静默吞掉。
+- `backtrace` 的 `depth=0` 不再误报 `truncated: true`。
+- UDP 原始响应状态码 4（RESET）/16（BUSERROR）纳入可识别集合，不再被当作
+  未知状态丢弃。
+- 脚本头参数的键与值（`type`/`pattern`/`enum` 任一校验方式）拒绝 PRACTICE
+  元字符 `&`/`;`/`"` 与控制字符；`set_practice_macro` 的 `value` 拒绝控制
+  字符（宏定义为单行 PRACTICE 命令）。
+- `read_register` 的 `probe_unit` 探针对非标识符（含非 ASCII 字母/数字/`_`）
+  的 `name` 直接回退，不再把调用方文本拼进 PRACTICE 探针命令。
+- `per_read_register` 对短读（返回字节少于寄存器宽度）报 `MemoryRead` 错误，
+  不再按前缀字节截断解释。
+- `get_window_content` 的超长窗口命令报 `ValueError`（RCL 长度字节是 u8，
+  超过 240 字节的命令此前会回绕成短命令）。
+- 环境变量值统一做首尾空白修剪（`T32_PORT`/`T32_PROTOCOL`/`T32_TIMEOUT` 此前
+  不修剪，带空白的值会解析失败）；CLI 显式传入的空白 `--token` 触发"需要
+  --bind"的启动错误而非静默走 stdio；`--allow-origin` 条目必须为
+  `http(s)://host[:port]` 形，无 scheme 的条目在启动期报配置错误（rmcp 会
+  静默丢弃它们，使白名单形同虚设）。
+- `load_per_file` 的文件存在性探测移出实例连接锁并放入 `spawn_blocking`
+  （冷目录不再阻塞同实例的其他工具调用）。
+- `search_memory` 拒绝解码后超过 1 MiB 的 `pattern`；`pattern` 长于整个区间
+  时直接返回未找到，不发出任何内存读请求。
+- `run_practice_script` 的消息区排干在同一（类型, 文本）行连续 4 次相同后
+  提前收敛（当前行语义下的稳定信号），不再空转剩余读数上限。
+- PDF 提取后的 TOCTOU 复查绕过校验和缓存：复查命中缓存会返回提取前的
+  校验和，使保护静默通过。
+- `trace32://hints`、`trace32://skills`（目录与单项）与 `trace32://docs/<name>`
+  的资源读取把文件系统操作（提示文件、技能清单与 SKILL.md、文档
+  canonicalize）移入 `spawn_blocking`，不再阻塞异步 worker。
+- `list_trace32_docs`/`search_trace32_docs` 只列出资源读取器可读的文档名
+  （含冒号等非法名字的文件不再被工具面广告而资源面拒绝）；工具面与资源面
+  共享同一名字谓词。
+- `search_trace32_docs` 在查询有匹配文档但全部提取失败且零命中时输出
+  tracing 警告（结果形状不变）。
+- `expand_tilde` 接受 Windows 式 `~\` 前缀（与 `~/` 一致展开）。
 
 ## [0.1.0] - 2026-12-13
 
