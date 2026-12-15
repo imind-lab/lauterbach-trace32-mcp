@@ -1217,6 +1217,57 @@ async fn read_all_registers_enumerates_two_names_then_stops() {
 }
 
 #[tokio::test]
+async fn register_unit_probes_are_cached_across_calls() {
+    // The FPU()/VPU() classification is a property of the connected
+    // target, so it is remembered for the session: the first
+    // read_all_registers spends two evaluate probes on R0, and a second
+    // call answers from the cache with zero further probes and the same
+    // result.
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static PROBES: AtomicUsize = AtomicUsize::new(0);
+    let (client, server, _connected) = setup(move |request| {
+        match (request.command, request.option) {
+            (0x72, 0x05) if request.text == r#"Register.LIST("")"# => {
+                (0, function_payload(0, "R0"))
+            }
+            (0x72, 0x05) if request.text == r#"Register.LIST("R0")"# => {
+                // Empty-result type code: JSON null, no next name, stop.
+                (0, function_payload(0x8000, ""))
+            }
+            (0x72, 0x05)
+                if request.text.starts_with("FPU(") || request.text.starts_with("VPU(") =>
+            {
+                // Both probes fail: R0 is a CPU register.
+                PROBES.fetch_add(1, Ordering::SeqCst);
+                (90, b"not a window register\0".to_vec())
+            }
+            (0x74, 0x25) => register_responses(b"R0", &[0x01, 0x02, 0x03, 0x04])(request),
+            _ => (90, b"unexpected request".to_vec()),
+        }
+    })
+    .await;
+
+    let expected = json!([{"name": "R0", "unit": "CPU", "value": 0x04030201}]);
+    let first = call(&client, "read_all_registers", json!({})).await;
+    assert_eq!(first, expected);
+    let after_first = PROBES.load(Ordering::SeqCst);
+    let second = call(&client, "read_all_registers", json!({})).await;
+    assert_eq!(second, expected);
+    assert_eq!(
+        after_first, 2,
+        "the first call probes FPU() and VPU() exactly once each"
+    );
+    assert_eq!(
+        PROBES.load(Ordering::SeqCst),
+        2,
+        "the second call answers from the session probe cache"
+    );
+
+    client.cancel().await.expect("cancel client");
+    server.await.unwrap();
+}
+
+#[tokio::test]
 async fn read_all_registers_keeps_a_failed_entry_as_null() {
     // A listed register whose read fails must still appear, as null, so a
     // partial enumeration is distinguishable from a complete one

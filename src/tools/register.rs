@@ -18,6 +18,8 @@
 //! other than R32/R64 fall back to the integer view. `write_register` encodes
 //! a JSON number back into 32 or 64 bits and rejects wider registers.
 
+use std::collections::HashSet;
+
 use serde_json::{Map, Number, Value};
 
 use crate::error::{Error, Result};
@@ -307,11 +309,21 @@ async fn probe_unit(client: &mut RclClient, name: &str) -> RegisterUnit {
     if !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
         return unit_from_probes(false, false);
     }
-    if client.evaluate(&format!("FPU({name})")).await.is_ok() {
-        return RegisterUnit::Fpu;
+    // The classification is session-stable: a cached probe keeps repeated
+    // read_all_registers/snapshot calls from spending two evaluates per
+    // register again (the cache lives in the client, so a redial starts
+    // fresh).
+    if let Some((fpu_ok, vpu_ok)) = client.unit_probe(name) {
+        return unit_from_probes(fpu_ok, vpu_ok);
     }
-    let vpu_ok = client.evaluate(&format!("VPU({name})")).await.is_ok();
-    unit_from_probes(false, vpu_ok)
+    let fpu_ok = client.evaluate(&format!("FPU({name})")).await.is_ok();
+    let vpu_ok = if fpu_ok {
+        false
+    } else {
+        client.evaluate(&format!("VPU({name})")).await.is_ok()
+    };
+    client.remember_unit_probe(name, (fpu_ok, vpu_ok));
+    unit_from_probes(fpu_ok, vpu_ok)
 }
 
 /// Whether a failed register read should trigger the AArch64 fallbacks.
@@ -342,7 +354,15 @@ fn is_register_not_found(error: &Error) -> bool {
 /// the original error instead of sending AArch64-only expressions to the
 /// wrong target.
 pub(crate) async fn target_is_aarch64(client: &mut RclClient) -> bool {
-    client.read_register_on("X29", None).await.is_ok()
+    // The ISA does not change during a session; remembering the probe
+    // keeps a later fallback (or another failed register in the same
+    // enumeration) from re-reading X29.
+    if let Some(cached) = client.aarch64_probe() {
+        return cached;
+    }
+    let aarch64 = client.read_register_on("X29", None).await.is_ok();
+    client.remember_aarch64(aarch64);
+    aarch64
 }
 
 /// Decode the core focus reported by `CORE()`.
@@ -620,6 +640,7 @@ pub fn read_all_registers(context: ToolContext, arguments: Value) -> ToolFuture 
 /// Enumerate names through `Register.LIST`, stopping on empty/repeat/limit.
 async fn enumerate_register_names(client: &mut RclClient) -> Result<Vec<String>> {
     let mut names: Vec<String> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
     let mut previous = String::new();
 
     loop {
@@ -636,7 +657,7 @@ async fn enumerate_register_names(client: &mut RclClient) -> Result<Vec<String>>
         let Some(name) = next_register_name(&value) else {
             break;
         };
-        if names.iter().any(|seen| seen == &name) {
+        if !seen.insert(name.clone()) {
             break;
         }
         names.push(name.clone());

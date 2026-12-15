@@ -120,6 +120,9 @@ struct UdpTransport {
     /// When the last duplicate-triggered replay happened; throttles replays
     /// so a mirroring peer cannot force a resend livelock.
     last_resend: Option<Instant>,
+    /// Scratch buffer for `recv`, sized once for the largest legal
+    /// datagram and reused across calls.
+    recv_buffer: Vec<u8>,
 }
 
 impl Transport {
@@ -167,19 +170,20 @@ impl Transport {
         }
         // The encoded request defines both the TCP frame body and the UDP
         // message size, so one bound covers both transports. Encoding once
-        // here to measure is cheap; the transport re-encodes below.
-        let encoded_len = request
-            .encode(format)
-            .map_err(|error| Error::InvalidArgument(format!("cannot encode RCL request: {error}")))?
-            .len();
+        // here also feeds the transport senders below: the request is never
+        // encoded twice.
+        let encoded = request.encode(format).map_err(|error| {
+            Error::InvalidArgument(format!("cannot encode RCL request: {error}"))
+        })?;
+        let encoded_len = encoded.len();
         if encoded_len > MAX_FRAME_BODY {
             return Err(Error::InvalidArgument(format!(
                 "request too large for the Remote API frame ({encoded_len} bytes, maximum {MAX_FRAME_BODY}); keep commands under 16000 bytes"
             )));
         }
         let result = match &mut self.inner {
-            Inner::Tcp(tcp) => tcp.send_request(request, format).await,
-            Inner::Udp(udp) => udp.send_request(request, format).await,
+            Inner::Tcp(tcp) => tcp.send_request(&encoded).await,
+            Inner::Udp(udp) => udp.send_request(&encoded).await,
         };
         self.note_send(&result);
         result
@@ -265,20 +269,37 @@ impl TcpTransport {
         // may listen on the IPv4 loopback only. The whole resolution-and-
         // connect phase shares one deadline.
         let mut last_error: Option<String> = None;
+        let mut timed_out = false;
         let mut stream = None;
-        for address in addresses {
-            match timeout_at(deadline, TcpStream::connect(address)).await {
+        let addresses: Vec<std::net::SocketAddr> = addresses.collect();
+        let total = addresses.len();
+        for (index, address) in addresses.iter().enumerate() {
+            // Each address gets an equal share of the remaining deadline:
+            // one unreachable address (a filtered host that delays instead
+            // of refusing) must not consume the budget of the addresses
+            // behind it — "localhost" commonly lists ::1 first, and only
+            // the IPv4 loopback may have a listener.
+            let share = u128::from((total - index) as u32);
+            let budget = Duration::from_nanos(
+                deadline
+                    .saturating_duration_since(Instant::now())
+                    .as_nanos()
+                    .div_ceil(share) as u64,
+            );
+            let per_address = Instant::now().checked_add(budget).unwrap_or(deadline);
+            match timeout_at(per_address, TcpStream::connect(address)).await {
                 Ok(Ok(connected)) => {
                     stream = Some(connected);
                     break;
                 }
                 Ok(Err(error)) => last_error = Some(error.to_string()),
-                Err(_) => {
-                    return Err(Error::Timeout(format!(
-                        "TCP connection to {host}:{port} timed out"
-                    )));
-                }
+                Err(_) => timed_out = true,
             }
+        }
+        if stream.is_none() && timed_out {
+            return Err(Error::Timeout(format!(
+                "TCP connection to {host}:{port} timed out"
+            )));
         }
         let Some(stream) = stream else {
             let detail = last_error.unwrap_or_else(|| "no connectable address".to_owned());
@@ -323,13 +344,10 @@ impl TcpTransport {
         validate_server_info(&frame)
     }
 
-    async fn send_request(&mut self, request: &Request, format: RequestFormat) -> Result<()> {
-        let encoded = request.encode(format).map_err(|error| {
-            Error::InvalidArgument(format!("cannot encode RCL request: {error}"))
-        })?;
+    async fn send_request(&mut self, encoded: &[u8]) -> Result<()> {
         let wire = Frame {
             body: FrameBody::Request,
-            data: encoded,
+            data: encoded.to_vec(),
         }
         .encode()
         .map_err(|error| match error {
@@ -491,6 +509,9 @@ fn check_version(layer: &str, client: u32, server: u32) -> Result<()> {
         (version >> 24) & 0xff
     }
     fn minor(version: u32) -> u32 {
+        // The 12-bit minor layout is an unverified reconstruction from the
+        // observed version words (protocol-spec §1.2); only the major byte
+        // is officially documented.
         (version >> 12) & 0x0fff
     }
 
@@ -555,14 +576,12 @@ impl UdpTransport {
             transmit_seq: UDP_INITIAL_SEQ,
             last_sent: None,
             last_resend: None,
+            recv_buffer: vec![0u8; udp::MAX_PACKLEN],
         })
     }
 
-    async fn send_request(&mut self, request: &Request, format: RequestFormat) -> Result<()> {
-        let encoded = request.encode(format).map_err(|error| {
-            Error::InvalidArgument(format!("cannot encode RCL request: {error}"))
-        })?;
-        let message = udp::wrap_client_message(&encoded);
+    async fn send_request(&mut self, encoded: &[u8]) -> Result<()> {
+        let message = udp::wrap_client_message(encoded);
         let fragments = udp::fragment_message(&message, self.packet_size, self.transmit_seq)
             .map_err(|error| Error::Connection(format!("cannot fragment RCL request: {error}")))?;
 
@@ -585,7 +604,6 @@ impl UdpTransport {
     }
 
     async fn recv_response(&mut self, id: u8, deadline: Instant) -> Result<Response> {
-        let mut buffer = vec![0u8; udp::MAX_PACKLEN];
         loop {
             // Enforce the total deadline even when datagrams arrive
             // continuously (notifications, stale fragments, or a flood of
@@ -600,7 +618,7 @@ impl UdpTransport {
                 )));
             }
 
-            let length = timeout_at(deadline, self.socket.recv(&mut buffer))
+            let length = timeout_at(deadline, self.socket.recv(&mut self.recv_buffer))
                 .await
                 .map_err(|_| {
                     self.receive.reset();
@@ -610,7 +628,7 @@ impl UdpTransport {
                 })?
                 .map_err(|error| Error::Connection(format!("UDP receive failed: {error}")))?;
 
-            let datagram = udp::parse_datagram(&buffer[..length])
+            let datagram = udp::parse_datagram(&self.recv_buffer[..length])
                 .map_err(|error| Error::Connection(format!("invalid UDP datagram: {error}")))?;
 
             match datagram.packet_type {
@@ -661,10 +679,9 @@ impl UdpTransport {
                     continue;
                 }
                 Reassembly::Complete(message) => {
-                    if datagram.flags == 2 {
-                        // unverified: protocol-spec §4.3/§4.8.
-                        self.send_handshake_seven().await?;
-                    }
+                    // `accept` only reports `Complete` for a final fragment
+                    // (`flags == 0`), so the handshake-7 reply for
+                    // `flags == 2` belongs to the `Incomplete` arm above.
                     // The 3-byte adaptation prefix on the wire is
                     // unverified (protocol-spec §4.2/§4.8): try the stripped
                     // form and the raw datagram. A stripped form that
