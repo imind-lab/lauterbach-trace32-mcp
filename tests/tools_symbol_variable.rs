@@ -248,6 +248,24 @@ fn write_variable_keeps_u64_strings_above_i64_max_as_integers() {
 }
 
 #[test]
+fn write_variable_keeps_integers_beyond_64_bits_verbatim() {
+    // An integer literal wider than 64 bits cannot survive the i64/u64
+    // normalization, and routing it through f64 silently rewrites the
+    // digits (18446744073709551617 -> 1.8446744073709552e19). The literal
+    // is kept as a string and sent verbatim so TRACE32's own arithmetic
+    // sees the exact digits the caller typed.
+    let big = "18446744073709551617";
+    let normalized = normalize_write_value(&json!(big));
+    assert_eq!(normalized, json!(big));
+    assert_eq!(assignment_text(&normalized), big);
+
+    let negative = "-99999999999999999999";
+    let normalized = normalize_write_value(&json!(negative));
+    assert_eq!(normalized, json!(negative));
+    assert_eq!(assignment_text(&normalized), negative);
+}
+
+#[test]
 fn write_variable_normalizes_float_strings_after_integer_parsing() {
     assert_eq!(normalize_write_value(&json!("2.5")), json!(2.5));
     assert_eq!(normalize_write_value(&json!("-0.25")), json!(-0.25));

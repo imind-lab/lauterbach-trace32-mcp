@@ -389,7 +389,11 @@ impl ServerHandler for T32Server {
                 registry.target(port)
             };
             let mut guard = client.lock().await;
-            if guard.is_none() {
+            // A dead session -- a connection-level failure closed its
+            // transport -- is treated like an empty slot: the call redials
+            // instead of failing until someone runs `connect`. The dead
+            // client keeps its slot until the new dial succeeds.
+            if guard.as_ref().is_none_or(|existing| existing.is_closed()) {
                 match RclClient::connect(&host, port, protocol, timeout).await {
                     Ok(connected) => *guard = Some(connected),
                     Err(error) => return Ok(error_result(&error).into()),

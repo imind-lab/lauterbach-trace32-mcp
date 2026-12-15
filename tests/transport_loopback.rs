@@ -971,6 +971,70 @@ async fn udp_missing_fragment_times_out() {
 }
 
 #[tokio::test]
+async fn udp_an_oversized_reassembly_costs_only_the_current_call() {
+    // A fragment stream whose reassembly would exceed MAX_MESSAGE_LEN must
+    // cost the current call (it can never complete), not the session: the
+    // transport drops the partial assembly and keeps waiting within the
+    // receive deadline, and a later request still completes.
+    use lauterbach_trace32_mcp::wire::udp::MAX_MESSAGE_LEN;
+
+    let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let server_port = socket.local_addr().unwrap().port();
+    let server = tokio::spawn(async move {
+        let client = udp_handshake(&socket).await;
+        udp_recv_message(&socket).await;
+
+        // Far more fragment data than MAX_MESSAGE_LEN, with "more" flags
+        // and no final fragment, so the assembly can never complete.
+        let fragments = (MAX_MESSAGE_LEN / 1000) + 8;
+        for seq in 1..=(fragments as u16) {
+            let mut datagram = vec![0x01, 0x01, 0, 0];
+            datagram[2..4].copy_from_slice(&seq.to_le_bytes());
+            datagram.extend_from_slice(&[0x5a; 1000]);
+            socket.send_to(&datagram, client).await.unwrap();
+        }
+
+        // The session must still answer a later request. The response
+        // starts far ahead of the aborted expectation so the reassembler
+        // accepts it as a fresh message.
+        let (_, rcl) = udp_recv_message(&socket).await;
+        assert_eq!(rcl, vec![0x02, 0x73, 0x00, 0x2b]);
+        udp_send_message(&socket, &client, 100, 0, 0x2b, b"pong", DEFAULT_PACKLEN).await;
+    });
+
+    let mut transport = Transport::open(
+        "127.0.0.1",
+        server_port,
+        Protocol::Udp,
+        Duration::from_secs(2),
+    )
+    .await
+    .unwrap();
+    transport.send_request(&ping(0x03)).await.unwrap();
+    let error = transport
+        .recv_response(0x03, Instant::now() + Duration::from_millis(500))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, Error::Timeout(_)),
+        "an oversized reassembly must cost the call, not the session: {error}"
+    );
+
+    // The same session answers the next request.
+    transport.send_request(&ping(0x2b)).await.unwrap();
+    let response = transport
+        .recv_response(0x2b, Instant::now() + Duration::from_secs(2))
+        .await
+        .unwrap();
+    assert_eq!(response.status, 0);
+    assert_eq!(response.id, 0x2b);
+    assert_eq!(response.payload, b"pong");
+
+    transport.close().await;
+    server.abort();
+}
+
+#[tokio::test]
 async fn udp_duplicate_fragments_are_ignored() {
     let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
     let server_port = socket.local_addr().unwrap().port();

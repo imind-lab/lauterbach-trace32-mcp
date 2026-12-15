@@ -590,6 +590,78 @@ async fn failed_reconnect_keeps_the_live_session() {
 }
 
 #[tokio::test]
+async fn lazy_calls_redial_a_dead_session() {
+    // A non-default instance's lazy connect path must treat a dead session
+    // like an empty slot: the next call redials instead of failing forever
+    // until an explicit 'connect' (docs/tool-spec.md: connected = an active
+    // session on the port).
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mock_port = listener.local_addr().unwrap().port();
+    let accepts = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&accepts);
+    let drop_first = Arc::new(tokio::sync::Notify::new());
+    let dropper = Arc::clone(&drop_first);
+    let mock = tokio::spawn(async move {
+        // First session: serve one state read, then hold the stream open
+        // until the test consumed the response, and drop it (the session
+        // dies while the listener stays ready for the redial).
+        let (mut stream, _) = listener.accept().await.unwrap();
+        seen.fetch_add(1, Ordering::SeqCst);
+        tcp_handshake(&mut stream).await;
+        if let Some((_, body)) = try_read_tcp_frame(&mut stream).await {
+            let request = parse_request(&body);
+            let (status, payload) = state_responder(&request);
+            stream
+                .write_all(&response_frame(request.id, status, &payload))
+                .await
+                .ok();
+        }
+        dropper.notified().await;
+        drop(stream);
+
+        // Replacement session for the lazy redial.
+        let (mut stream, _) = listener.accept().await.unwrap();
+        seen.fetch_add(1, Ordering::SeqCst);
+        tcp_handshake(&mut stream).await;
+        while let Some((_, body)) = try_read_tcp_frame(&mut stream).await {
+            let request = parse_request(&body);
+            let (status, payload) = state_responder(&request);
+            stream
+                .write_all(&response_frame(request.id, status, &payload))
+                .await
+                .ok();
+        }
+    });
+
+    let default_port = unused_port().await;
+    let client = connect_server(test_config(default_port, vec![mock_port])).await;
+
+    // First lazy call opens the session.
+    let value = call(&client, "get_state", json!({"instance": mock_port})).await;
+    assert_eq!(value, json!({"state": 2, "state_name": "stopped"}));
+    assert_eq!(accepts.load(Ordering::SeqCst), 1);
+
+    // Kill the peer: the next call observes the connection-level failure
+    // and closes the transport, but the dead client stays in its slot.
+    drop_first.notify_one();
+    let payload = call_err(&client, "get_state", json!({"instance": mock_port})).await;
+    assert_eq!(payload["error"], json!("ApiConnectionError"), "{payload}");
+
+    // The follow-up lazy call must redial and answer through the new
+    // session instead of surfacing the dead client again.
+    let value = call(&client, "get_state", json!({"instance": mock_port})).await;
+    assert_eq!(value, json!({"state": 2, "state_name": "stopped"}));
+    assert_eq!(
+        accepts.load(Ordering::SeqCst),
+        2,
+        "the lazy path must dial again for a dead session"
+    );
+
+    client.cancel().await.expect("cancel client");
+    mock.abort();
+}
+
+#[tokio::test]
 async fn a_dead_session_is_listed_as_disconnected() {
     // A connection-level failure closes the transport but leaves the client
     // in its slot; `manage_instances` listing must not present that dead

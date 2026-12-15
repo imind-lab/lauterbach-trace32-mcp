@@ -647,10 +647,25 @@ impl UdpTransport {
                 }
             }
 
-            let reassembly = self
-                .receive
-                .accept(datagram.seq, datagram.flags, datagram.payload)
-                .map_err(|error| Error::Connection(format!("UDP reassembly failed: {error}")))?;
+            let reassembly =
+                match self
+                    .receive
+                    .accept(datagram.seq, datagram.flags, datagram.payload)
+                {
+                    Ok(reassembly) => reassembly,
+                    // A fragment stream whose assembly would exceed the
+                    // message limit can never complete; it costs the current
+                    // call, not the session. Drop the partial assembly (the
+                    // same cleanup a receive deadline performs) and keep
+                    // waiting within this call's deadline.
+                    Err(UdpError::MessageTooLarge { .. }) => {
+                        self.receive.reset();
+                        continue;
+                    }
+                    Err(error) => {
+                        return Err(Error::Connection(format!("UDP reassembly failed: {error}")));
+                    }
+                };
 
             match reassembly {
                 Reassembly::Stale => continue,

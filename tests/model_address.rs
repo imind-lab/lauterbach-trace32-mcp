@@ -67,6 +67,21 @@ fn parses_access_class_prefixes() {
 }
 
 #[test]
+fn whitespace_in_prefix_segments_is_rejected() {
+    // An access class or machine/space name carrying whitespace parses
+    // today but is spliced verbatim into the wire address block, where
+    // TRACE32 cannot honor it. Such inputs must fail with the frozen parse
+    // error instead of producing a request the target must reject.
+    assert_parse_error("D :0x1000");
+    assert_parse_error("cpu 0:::0x100");
+    assert_parse_error("cpu0:::bad space::0x100");
+
+    // The tight forms still parse.
+    assert_eq!(parse("D:0x1000").access.as_deref(), Some("D"));
+    assert_eq!(parse("cpu0:::0x100").machine.as_deref(), Some("cpu0"));
+}
+
+#[test]
 fn parses_machine_and_space_prefixes() {
     let machine = parse("cpu0:::0x8000");
     assert_eq!(machine.access, None);

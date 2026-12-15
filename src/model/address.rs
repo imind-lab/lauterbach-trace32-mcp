@@ -105,6 +105,18 @@ impl Address {
             .and_then(|number| u64::try_from(number).ok())
             .ok_or_else(|| invalid_address(input))?;
 
+        // Prefix segments are spliced verbatim into the wire address block;
+        // whitespace inside an access class or machine/space name cannot be
+        // honored by TRACE32, so such inputs fail with the frozen parse
+        // error instead of encoding a request the target must reject.
+        let has_whitespace = |segment: &str| segment.chars().any(char::is_whitespace);
+        if access.as_deref().is_some_and(has_whitespace)
+            || machine.as_deref().is_some_and(has_whitespace)
+            || space.as_deref().is_some_and(has_whitespace)
+        {
+            return Err(invalid_address(input));
+        }
+
         Ok(Self {
             access,
             machine,

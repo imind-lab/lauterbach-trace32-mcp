@@ -6,9 +6,10 @@
 //! result table. `write_variable` normalizes the incoming JSON value before
 //! building the `Var.Assign <name>=<value>` text: strings go through
 //! [`parse_int`](crate::util::parse_int) as `i64`, then `u64`, then a finite
-//! `f64`, and remain strings when none of those parse; other JSON values are
-//! passed through unchanged. JSON numbers are serialized canonically and kept
-//! strings are sent raw.
+//! `f64`; integer literals wider than 64 bits stay verbatim (an f64 detour
+//! would silently rewrite their digits), strings that match none of those
+//! forms remain strings, and other JSON values are passed through unchanged.
+//! JSON numbers are serialized canonically and kept strings are sent raw.
 
 use serde_json::{Value, json};
 
@@ -50,9 +51,11 @@ pub fn variable_result(name: &str, value: Value) -> Value {
 
 /// Normalize one `write_variable` value.
 ///
-/// Strings are parsed in order as `i64`, `u64`, then a finite `f64`; a string
-/// that matches none of those is kept verbatim. Every non-string JSON value
-/// is returned unchanged.
+/// Strings are parsed in order as `i64`, `u64`, then a finite `f64`; an
+/// integer literal that fits neither the `i64` nor the `u64` range is kept
+/// verbatim instead of taking a lossy `f64` detour, and a string that matches
+/// none of those is kept verbatim. Every non-string JSON value is returned
+/// unchanged.
 pub fn normalize_write_value(value: &Value) -> Value {
     let Value::String(text) = value else {
         return value.clone();
@@ -65,6 +68,10 @@ pub fn normalize_write_value(value: &Value) -> Value {
         if let Ok(unsigned) = u64::try_from(number) {
             return Value::from(unsigned);
         }
+        // Wider than 64 bits: an f64 detour would silently rewrite the
+        // digits (18446744073709551617 -> 1.8446744073709552e19), so the
+        // literal is sent verbatim for TRACE32's own arithmetic to read.
+        return value.clone();
     }
 
     match text.trim().parse::<f64>() {
