@@ -217,6 +217,15 @@ impl RclClient {
         Ok(client)
     }
 
+    /// Whether a connection-level failure closed the underlying transport.
+    ///
+    /// The client remains in its instance slot (a later `connect` replaces
+    /// it), but it can no longer serve requests; session-state reporting
+    /// must treat it as disconnected.
+    pub fn is_closed(&self) -> bool {
+        self.transport.is_closed()
+    }
+
     /// Closes the transport. Calling it more than once is a no-op.
     pub async fn disconnect(&mut self) -> Result<()> {
         self.transport.close().await;
@@ -591,7 +600,15 @@ impl RclClient {
         offset: u32,
         print_code: u32,
     ) -> Result<(String, u32)> {
-        let length = (15 + command.len()) as u8; // handler guarantees ≤ 240
+        // The length byte is part of the Compact envelope; a command that
+        // does not fit must be an argument error, not a wrapped length that
+        // desynchronizes the protocol.
+        let length = u8::try_from(15 + command.len()).map_err(|_| {
+            Error::InvalidArgument(format!(
+                "window command is too long ({} bytes; the RCL length byte allows at most 240)",
+                command.len()
+            ))
+        })?;
         let mut payload = Vec::with_capacity(12 + command.len() + 1);
         payload.extend_from_slice(&requested.to_le_bytes());
         payload.extend_from_slice(&offset.to_le_bytes());

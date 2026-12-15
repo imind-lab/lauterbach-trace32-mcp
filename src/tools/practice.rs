@@ -768,12 +768,28 @@ pub(crate) async fn run_script_file(
         .await?;
 
     let mut scan = ScriptMessageScan::default();
+    let mut repeats = 0usize;
+    let mut last: Option<(u16, String)> = None;
     for _ in 0..SCRIPT_MESSAGE_DRAIN_CAP {
         let message = client.message().await?;
         if message.text.is_empty() {
             break;
         }
         scan_script_message(&mut scan, &sentinel, message.kind, &message.text);
+        // `T32_GetMessage` has current-line semantics (live-verified on
+        // R.2023.02): a stable line repeats identically forever, so a run
+        // of identical reads means the line has settled and the rest of
+        // the drain cap would only burn round trips.
+        let current = (message.kind, message.text);
+        if last.as_ref() == Some(&current) {
+            repeats += 1;
+            if repeats >= 3 {
+                break;
+            }
+        } else {
+            repeats = 0;
+            last = Some(current);
+        }
     }
     if !scan.errors.is_empty() {
         // Live-verified on R.2023.02: an aborted script leaves its
@@ -872,6 +888,15 @@ pub fn set_practice_macro(context: ToolContext, arguments: Value) -> ToolFuture 
             )));
         }
         let value = args.required_s("set_practice_macro", "value")?;
+        // The definition travels as a single-line PRACTICE command
+        // (`&name="value"`), so a control character — a newline above all —
+        // would split the line and inject a second command.
+        if value.chars().any(char::is_control) {
+            return Err(Error::InvalidArgument(
+                "macro value must not contain control characters (the definition is a single-line PRACTICE command)"
+                    .to_owned(),
+            ));
+        }
 
         // Live-verified on R.2023.02: single-line definitions really reach
         // the macro table (a DO script can read them back). Declaring an

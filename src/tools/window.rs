@@ -16,6 +16,12 @@ use crate::tools::{ToolContext, ToolDef, ToolFuture, ToolOutput};
 
 const WINDOW_COMMAND_MAX: usize = 240;
 const WINDOW_DEFAULT_REQUESTED: i64 = 4096;
+/// One Remote API frame carries at most ~16.6 KB of window text
+/// (`MAX_FRAME_BODY`), so a larger request can only produce an oversized
+/// single-frame reply — a protocol violation that closes the connection.
+/// The request is clamped to what one frame can return; `truncated` then
+/// drives paging with `offset`.
+const WINDOW_REQUESTED_MAX: i64 = 16000;
 
 /// Map a `print_code` name to its official numeric value.
 ///
@@ -77,13 +83,15 @@ pub fn get_window_content(context: ToolContext, arguments: Value) -> ToolFuture 
             ));
         };
 
+        let requested = requested_value.min(WINDOW_REQUESTED_MAX);
+
         let (text, bytes_read) = client
-            .window_content(&command, requested_value as u32, offset as u32, print_code)
+            .window_content(&command, requested as u32, offset as u32, print_code)
             .await?;
         // Truncation needs at least one byte read: an empty window must not
         // report truncation just because requested=1 makes the bare
         // comparison `bytes_read >= requested - 1` trivially true.
-        let truncated = bytes_read > 0 && bytes_read >= (requested_value as u32).saturating_sub(1);
+        let truncated = bytes_read > 0 && bytes_read >= (requested as u32).saturating_sub(1);
         Ok(ToolOutput::Json(json!({
             "command": command,
             "offset": offset,

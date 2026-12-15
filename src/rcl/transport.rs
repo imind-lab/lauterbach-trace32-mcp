@@ -73,7 +73,12 @@ const SEND_GRACE: Duration = Duration::from_secs(10);
 /// errors, the FN families, and the fatal code) make a candidate trustworthy;
 /// anything else is still usable when no better candidate exists.
 fn known_status(status: u8) -> bool {
-    matches!(status, 0 | 2 | 3 | 6 | 90..=93 | 113 | 255)
+    // 4 (T32_ERR_STD_RESET) and 16 (T32_ERR_STD_BUSERROR) are live-verified
+    // response codes on real targets (docs/live-verification-report.md);
+    // leaving them out lets a payload-shifted candidate with a coincidental
+    // documented status win the UDP arbitration over the real bus-error or
+    // reset reply.
+    matches!(status, 0 | 2 | 3 | 4 | 6 | 16 | 90..=93 | 113 | 255)
 }
 
 /// Minimum spacing between duplicate-triggered request replays, so a peer
@@ -206,6 +211,16 @@ impl Transport {
             // Shutting down both directions also wakes a pending read.
             let _ = tcp.stream.shutdown().await;
         }
+    }
+
+    /// Whether a connection-level failure already closed this transport.
+    ///
+    /// A closed transport still has an open socket object, but every further
+    /// request fails with "transport is closed"; callers that report session
+    /// state (such as `manage_instances` listing) must not present it as a
+    /// live session.
+    pub fn is_closed(&self) -> bool {
+        self.closed
     }
 
     /// Marks the transport closed after a connection-level send failure.

@@ -345,6 +345,43 @@ fn patterns_are_validated_in_their_anchored_form() {
 }
 
 #[test]
+fn metacharacters_are_rejected_for_every_argument_kind() {
+    // The rendered `key=value` pairs are appended to a `DO` command line,
+    // so `&` (command separator), `;` (comment), quotes, and control
+    // characters must be rejected even when a permissive pattern or enum
+    // declaration would accept the value: only the frozen `string` class
+    // carried this exclusion before.
+    let pattern = "; {\"arguments\": {\"a\": {\"pattern\": \".*\"}}}\nPRINT \"x\"\n";
+    let header = parse_header(pattern.as_bytes())
+        .expect("pattern compiles")
+        .expect("header must be present");
+    // (A newline or tab is whitespace and keeps the frozen whitespace
+    // message, which wins by design.)
+    for value in ["a&b", "a;b", "a\"b", "a\u{1}b"] {
+        let error = validate_call(Some(&header), &args_object(&[("a", value)]))
+            .expect_err("the metacharacter value must be rejected");
+        assert_eq!(
+            error,
+            "script argument values must not contain '&', ';', quotes, or control characters \
+             (PRACTICE command metacharacters): declare the script differently or use \
+             set_practice_macro",
+            "value {value:?}"
+        );
+    }
+
+    let enumeration = "; {\"arguments\": {\"a\": {\"enum\": [\"ok\", \"a&b\"]}}}\nPRINT \"x\"\n";
+    let header = parse_header(enumeration.as_bytes())
+        .expect("enum header parses")
+        .expect("header must be present");
+    let error = validate_call(Some(&header), &args_object(&[("a", "a&b")]))
+        .expect_err("the enum metacharacter value must be rejected");
+    assert!(
+        error.contains("must not contain '&'"),
+        "enum rejection carries the metacharacter message: {error}"
+    );
+}
+
+#[test]
 fn predefined_types_match_their_frozen_character_classes() {
     assert!(ArgumentType::Address.matches("D:0x20000000"));
     assert!(ArgumentType::Address.matches("0x1000"));

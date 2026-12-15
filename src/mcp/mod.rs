@@ -25,7 +25,10 @@ pub async fn serve(server: T32Server) -> ExitCode {
                 ExitCode::SUCCESS
             }
             Err(err) => {
-                tracing::error!("MCP server task failed: {err}");
+                // The default log level is off; a fatal serving error must
+                // stay visible without -v (configuration errors already
+                // print the same way).
+                eprintln!("MCP server task failed: {err}");
                 ExitCode::FAILURE
             }
         },
@@ -34,7 +37,7 @@ pub async fn serve(server: T32Server) -> ExitCode {
             ExitCode::SUCCESS
         }
         Err(err) => {
-            tracing::error!("failed to serve MCP over stdio: {err}");
+            eprintln!("failed to serve MCP over stdio: {err}");
             ExitCode::FAILURE
         }
     }

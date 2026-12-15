@@ -443,6 +443,18 @@ pub fn validate_call(
                 if contains_whitespace(&argument.name) || contains_whitespace(value) {
                     return Err(WHITESPACE_MESSAGE.to_owned());
                 }
+                // Every kind gets the same metacharacter exclusion the
+                // frozen `string` class carries: the rendered `key=value`
+                // pairs are appended to a `DO` command line, so `&`
+                // (command separator), `;` (comment), `"`, and control
+                // characters must never reach it through a permissive
+                // pattern or enum declaration either.
+                if value
+                    .chars()
+                    .any(|c| matches!(c, '&' | ';' | '"') || c.is_control())
+                {
+                    return Err(METACHARACTERS_MESSAGE.to_owned());
+                }
                 check_kind(&argument.kind, value, &argument.name)?;
                 pairs.push((argument.name.clone(), value.clone()));
             }
@@ -534,3 +546,7 @@ fn json_type_name(value: &Value) -> &'static str {
 
 const WHITESPACE_MESSAGE: &str = "script argument key or value contains whitespace: pass arguments without spaces or use \
      set_practice_macro instead";
+
+const METACHARACTERS_MESSAGE: &str = "script argument values must not contain '&', ';', quotes, or control \
+     characters (PRACTICE command metacharacters): declare the script differently or use \
+     set_practice_macro";

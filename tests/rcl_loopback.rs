@@ -1307,6 +1307,36 @@ async fn practice_state_decodes_running_flag() {
 }
 
 #[tokio::test]
+async fn window_content_rejects_a_command_that_overflows_the_length_byte() {
+    // The CompactLen envelope carries the request length in one byte; a
+    // command past 240 bytes (15 + len > 255) must be an argument error
+    // before anything reaches the wire, not a wrapped length that
+    // desynchronizes the protocol.
+    let (listener, port) = bind_tcp().await;
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        tcp_handshake(&mut stream).await;
+        // The argument error must return before anything reaches the wire;
+        // the client disconnects without a request ever being written.
+        stream.shutdown().await.ok();
+    });
+
+    let mut client = connect_client(port).await;
+    let long_command = "L".repeat(241);
+    match client.window_content(&long_command, 4096, 0, 0x41).await {
+        Err(Error::InvalidArgument(message)) => assert_eq!(
+            message,
+            "window command is too long (241 bytes; the RCL length byte allows at most 240)"
+        ),
+        Err(other) => panic!("expected InvalidArgument, got {other:?}"),
+        Ok(_) => panic!("expected InvalidArgument, got success"),
+    }
+
+    client.disconnect().await.unwrap();
+    server.await.unwrap();
+}
+
+#[tokio::test]
 async fn window_content_round_trip() {
     let (listener, port) = bind_tcp().await;
     let server = tokio::spawn(async move {

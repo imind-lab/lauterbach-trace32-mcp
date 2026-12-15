@@ -189,12 +189,12 @@ fn string_result_truncates_by_unicode_scalars_and_counts_bytes() {
 
 #[test]
 fn instruction_blocks_split_four_bytes_with_minimal_addresses() {
+    // A torn trailing block is not an instruction (AArch64 instructions are
+    // exactly four bytes), so it is dropped rather than rendered as a
+    // short hex block that disagrees with `count`.
     assert_eq!(
         instruction_blocks(0x1000, &[1, 2, 3, 4, 5, 6]),
-        vec![
-            json!({"address": "0x1000", "hex": "01020304"}),
-            json!({"address": "0x1004", "hex": "0506"}),
-        ]
+        vec![json!({"address": "0x1000", "hex": "01020304"})]
     );
     assert_eq!(instruction_blocks(0x0, &[]), Vec::<Value>::new());
 }
@@ -2027,6 +2027,9 @@ async fn search_memory_returns_not_found_without_reading_for_empty_or_inverted_r
         ("0x1000", "0x2000", ""),
         ("0x1000", "0x1000", "aa"),
         ("0x2000", "0x1000", "aa"),
+        // A needle longer than the whole range cannot fit; skipping the
+        // scan saves every chunk read of the range.
+        ("0x1000", "0x1002", "aabbcc"),
     ] {
         let (listener, port) = bind_tcp().await;
         let server = tokio::spawn(async move {
@@ -2072,6 +2075,49 @@ async fn search_memory_returns_not_found_without_reading_for_empty_or_inverted_r
         client.disconnect().await.unwrap();
         server.await.unwrap();
     }
+}
+
+#[tokio::test]
+async fn search_memory_rejects_a_pattern_decoding_above_one_megabyte() {
+    // A giant pattern would drive a full-range scan whose every window
+    // comparison costs megabytes; nothing legitimate needs one.
+    let (listener, port) = bind_tcp().await;
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        tcp_handshake(&mut stream).await;
+        // No request may arrive: the argument error returns first.
+        let mut buffer = [0u8; 8];
+        assert_eq!(stream.read(&mut buffer).await.unwrap(), 0);
+    });
+
+    let context = ToolContext {
+        client: ClientSlot::with_client(port, Some(connect_client(port).await)),
+        config: Arc::new(test_config()),
+        pdf_program: None,
+    };
+    let pattern = "ab".repeat(1024 * 1024 + 1);
+    match call(
+        "search_memory",
+        &context,
+        json!({
+            "start_address": "0x1000",
+            "end_address": "0x2000",
+            "pattern": pattern,
+        }),
+    )
+    .await
+    {
+        Err(Error::InvalidArgument(message)) => assert_eq!(
+            message,
+            "search_memory 'pattern' must decode to at most 1048576 bytes"
+        ),
+        Err(other) => panic!("expected InvalidArgument, got {other:?}"),
+        Ok(_) => panic!("expected the oversized pattern to be rejected"),
+    }
+
+    let mut client = disconnect(&context).await;
+    client.disconnect().await.unwrap();
+    server.await.unwrap();
 }
 
 #[tokio::test]

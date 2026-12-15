@@ -479,6 +479,46 @@ async fn run_command_executes_the_raw_text_and_echoes_it() {
     server.await.unwrap();
 }
 
+#[tokio::test]
+async fn set_practice_macro_rejects_control_characters_before_the_wire() {
+    // The definition travels as a single-line PRACTICE command; a newline in
+    // the value would split the line and inject a second command.
+    let (listener, port) = bind_tcp().await;
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        tcp_handshake(&mut stream).await;
+        // The argument error must return before anything reaches the wire.
+        stream.shutdown().await.ok();
+    });
+
+    let context = ToolContext {
+        client: ClientSlot::with_client(port, Some(connect_client(port).await)),
+        config: Arc::new(test_config()),
+        pdf_program: None,
+    };
+    for bad in ["a\nb", "a\tb", "a\u{1}b"] {
+        match call(
+            "set_practice_macro",
+            &context,
+            json!({"name": "flag", "value": bad}),
+        )
+        .await
+        {
+            Err(Error::InvalidArgument(message)) => assert_eq!(
+                message,
+                "macro value must not contain control characters (the definition is a single-line PRACTICE command)",
+                "value {bad:?}"
+            ),
+            Err(other) => panic!("expected InvalidArgument for {bad:?}, got {other:?}"),
+            Ok(_) => panic!("expected InvalidArgument for {bad:?}, got success"),
+        }
+    }
+
+    let mut client = disconnect(&context).await;
+    client.disconnect().await.unwrap();
+    server.await.unwrap();
+}
+
 #[test]
 fn valid_device_prompt_accepts_only_the_frozen_whitelist() {
     use lauterbach_trace32_mcp::tools::practice::valid_device_prompt;
@@ -677,6 +717,71 @@ async fn run_practice_script_sends_a_raw_do_command_and_reports_practice_errors(
         Err(other) => panic!("expected PracticeError, got {other:?}"),
         Ok(_) => panic!("expected the script failure to propagate"),
     }
+
+    let mut client = disconnect(&context).await;
+    client.disconnect().await.unwrap();
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn run_practice_script_converges_on_a_repeating_message_line() {
+    // `T32_GetMessage` has current-line semantics (live-verified): a stable
+    // line repeats identically forever, so the drain loop must stop after a
+    // few identical reads instead of spinning to the drain cap.
+    let (listener, port) = bind_tcp().await;
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        tcp_handshake(&mut stream).await;
+
+        let (_, body) = read_tcp_frame(&mut stream).await;
+        let sentinel = printed_sentinel(&body);
+        stream
+            .write_all(&response_frame(1, 0, &function_payload(0, "")))
+            .await
+            .unwrap();
+
+        let (_, body) = read_tcp_frame(&mut stream).await;
+        assert_eq!(body, text_request_body(2, 0x04, "DO demo.cmm"));
+        stream.write_all(&response_frame(2, 0, &[])).await.unwrap();
+
+        // The message line never clears: every read returns the same
+        // sentinel line. Four reads (the first plus three repeats) must be
+        // the last.
+        for expected_id in 3..=6u8 {
+            let (_, body) = read_tcp_frame(&mut stream).await;
+            assert_eq!(body, [2, 0x76, 0x00, expected_id]);
+            stream
+                .write_all(&response_frame(
+                    expected_id,
+                    0,
+                    &message_payload(64, &sentinel),
+                ))
+                .await
+                .unwrap();
+        }
+        // A fifth message read must not arrive: the next byte is the
+        // disconnect (EOF).
+        let mut buffer = [0u8; 8];
+        assert_eq!(
+            stream.read(&mut buffer).await.unwrap(),
+            0,
+            "the drain must converge on a repeating line"
+        );
+    });
+
+    let context = ToolContext {
+        client: ClientSlot::with_client(port, Some(connect_client(port).await)),
+        config: Arc::new(test_config()),
+        pdf_program: None,
+    };
+    let output = call(
+        "run_practice_script",
+        &context,
+        json!({"script_path": "demo.cmm", "timeout": 5}),
+    )
+    .await
+    .expect("run_practice_script must succeed");
+    assert_eq!(text_output(output), "Script completed: demo.cmm");
 
     let mut client = disconnect(&context).await;
     client.disconnect().await.unwrap();

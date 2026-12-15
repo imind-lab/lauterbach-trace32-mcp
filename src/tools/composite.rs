@@ -194,7 +194,12 @@ pub fn string_result(address: &str, text: &str, max_length: usize) -> Value {
 
 /// Split raw instruction bytes into four-byte blocks with their addresses.
 pub fn instruction_blocks(base: u64, data: &[u8]) -> Vec<Value> {
-    data.chunks(4)
+    // AArch64 instructions are exactly four bytes; a torn trailing block
+    // (short read) is not an instruction, and `count` above already reports
+    // `len() / 4` without it, so only the complete blocks are split.
+    let (blocks, _torn) = data.as_chunks::<4>();
+    blocks
+        .iter()
         .enumerate()
         .map(|(index, chunk)| {
             let mut hex = String::with_capacity(chunk.len() * 2);
@@ -507,7 +512,9 @@ pub(crate) async fn backtrace_value(client: &mut RclClient, depth: usize) -> Res
         let _ = client.execute("Frame.Down").await;
     }
 
-    let truncated = frames.len() >= depth;
+    // depth == 0 walks no frames, so nothing can have been cut off; without
+    // the guard an empty frame list would report truncated (0 >= 0).
+    let truncated = depth > 0 && frames.len() >= depth;
     Ok(json!({
         "depth": frames.len(),
         "frames": frames,
@@ -985,6 +992,9 @@ pub fn list_global_variables(context: ToolContext, arguments: Value) -> ToolFutu
     })
 }
 
+/// Upper bound on the decoded `search_memory` pattern.
+const MAX_SEARCH_PATTERN_BYTES: usize = 1024 * 1024;
+
 /// Scan `start..end` in [`MAX_PACKET_SIZE`] chunks for the first pattern hit.
 ///
 /// The last `needle.len() - 1` bytes of each window are carried into the next
@@ -1043,10 +1053,21 @@ pub fn search_memory(context: ToolContext, arguments: Value) -> ToolFuture {
         let pattern = args.required_s("search_memory", "pattern")?;
         let needle = hex_decode(&pattern)?;
 
+        // A giant pattern would drive a full-range scan whose every window
+        // comparison costs megabytes; nothing legitimate needs one.
+        if needle.len() > MAX_SEARCH_PATTERN_BYTES {
+            return Err(Error::InvalidArgument(format!(
+                "search_memory 'pattern' must decode to at most {} bytes",
+                MAX_SEARCH_PATTERN_BYTES
+            )));
+        }
+
         let start = search_address(&start_text);
         let end = search_address(&end_text);
         check_search_span(start, end)?;
-        let found = if needle.is_empty() || end <= start {
+        // A needle longer than the whole range cannot fit; skipping the
+        // scan saves every chunk read of the range.
+        let found = if needle.is_empty() || end <= start || needle.len() as u64 > end - start {
             None
         } else {
             scan_for_pattern(client, start, end, &needle).await?

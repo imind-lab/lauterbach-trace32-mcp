@@ -145,6 +145,48 @@ async fn tcp_round_trip_with_a_byte_by_byte_response() {
 }
 
 #[tokio::test]
+async fn udp_raw_response_with_a_buserror_status_wins_over_garbage() {
+    // Status 16 (T32_ERR_STD_BUSERROR) is a live-verified reply code on real
+    // targets: the raw candidate carrying it must be recognized, or a
+    // payload-shifted garbage candidate falls through and is reported
+    // instead of the genuine bus-error reply.
+    let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let server_port = socket.local_addr().unwrap().port();
+    let server = tokio::spawn(async move {
+        let client = udp_handshake(&socket).await;
+        udp_recv_message(&socket).await;
+
+        // Raw form [0x10][0x07][...]: status 16, id 0x07. Stripped form
+        // (skipping the unverified 3-byte prefix) [0x99][0x07][...]: an
+        // undocumented status with a coincidentally matching id.
+        let message = [0x10u8, 0x07, 0x11, 0x99, 0x07, b'b', b'u', b's'];
+        let mut datagram = vec![0x01, 0x00, 0x00, 0x00];
+        datagram[2..4].copy_from_slice(&1u16.to_le_bytes());
+        datagram.extend_from_slice(&message);
+        socket.send_to(&datagram, client).await.unwrap();
+    });
+
+    let mut transport = Transport::open(
+        "127.0.0.1",
+        server_port,
+        Protocol::Udp,
+        Duration::from_secs(2),
+    )
+    .await
+    .unwrap();
+    transport.send_request(&ping(0x07)).await.unwrap();
+    let response = transport
+        .recv_response(0x07, Instant::now() + Duration::from_secs(2))
+        .await
+        .unwrap();
+    assert_eq!(response.status, 16);
+    assert_eq!(response.id, 0x07);
+    assert_eq!(response.payload, vec![0x11, 0x99, 0x07, b'b', b'u', b's']);
+    transport.close().await;
+    server.await.unwrap();
+}
+
+#[tokio::test]
 async fn tcp_open_falls_back_across_resolved_addresses() {
     // Bind an IPv4-only listener and connect by hostname. On this machine
     // (and typical macOS/Linux hosts) "localhost" resolves ::1 before

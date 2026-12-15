@@ -67,7 +67,11 @@ async fn list_instances(context: &ToolContext) -> Result<Value, Error> {
     let mut instances = Vec::with_capacity(entries.len());
     for (port, configured, slot) in entries {
         let connected = match slot.try_lock() {
-            Ok(slot) => slot.is_some(),
+            // A client left in the slot after a connection-level failure has
+            // a closed transport: every further call would answer "transport
+            // is closed", so it is not a live session even though the slot
+            // is occupied (a later `connect` replaces it).
+            Ok(slot) => slot.as_ref().is_some_and(|client| !client.is_closed()),
             // A handler holds the slot across its RCL exchange (or across a
             // lazy dial): the session exists or is being established.
             Err(_) => true,

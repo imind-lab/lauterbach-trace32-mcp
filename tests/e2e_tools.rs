@@ -474,6 +474,53 @@ async fn run_command_echoes_the_command_text() {
 }
 
 #[tokio::test]
+async fn delete_breakpoint_degraded_by_a_failed_prelist_still_deletes_every_kind() {
+    // Without the pre-list the call cannot know which kinds exist at the
+    // address, so it must delete every kind: a PROGRAM-only fallback would
+    // report success while leaving a READ/WRITE/RW data breakpoint in place
+    // (a delete object for a kind that does not exist is TRACE32's harmless
+    // fake success).
+    let kinds = Arc::new(std::sync::Mutex::new(Vec::<BreakpointKind>::new()));
+    let server_kinds = Arc::clone(&kinds);
+    let (client, server, _connected) =
+        setup(move |request| match (request.command, request.option) {
+            (0x74, 0x64) => (90, b"list unavailable".to_vec()),
+            (0x74, 0x45) => {
+                let mut reader = Reader::new(&request.data[2..]);
+                let breakpoint = Breakpoint::decode(&mut reader).expect("decode delete object");
+                server_kinds.lock().unwrap().push(breakpoint.kind);
+                (0, Vec::new())
+            }
+            _ => (90, b"unexpected request".to_vec()),
+        })
+        .await;
+
+    let text = text_of(&call_raw(&client, "delete_breakpoint", json!({"address": "0x1000"})).await);
+    assert_eq!(text, "Breakpoint at 0x1000 deleted.");
+
+    let mut got = kinds.lock().unwrap().clone();
+    got.sort_by_key(|kind| match kind {
+        BreakpointKind::Program => 0,
+        BreakpointKind::Read => 1,
+        BreakpointKind::Write => 2,
+        BreakpointKind::ReadWrite => 3,
+    });
+    assert_eq!(
+        got,
+        vec![
+            BreakpointKind::Program,
+            BreakpointKind::Read,
+            BreakpointKind::Write,
+            BreakpointKind::ReadWrite,
+        ],
+        "the degraded path must target every kind"
+    );
+
+    client.cancel().await.expect("cancel client");
+    server.await.unwrap();
+}
+
+#[tokio::test]
 async fn run_command_device_prompt_end_to_end() {
     let (client, server, _connected) = setup(|request| match (request.command, request.option) {
         (0x72, 0x04) if request.text == "B::Symbol.SYmbol" => (0, Vec::new()),
@@ -1065,6 +1112,32 @@ async fn read_register_returns_the_object_with_unit_classification() {
     assert_eq!(
         value,
         json!({"name": "R0", "unit": "CPU", "value": 305419896})
+    );
+
+    client.cancel().await.expect("cancel client");
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn read_register_never_probes_a_non_identifier_name() {
+    // The unit probe interpolates the name into a `FPU(name)`/`VPU(name)`
+    // expression, and read_register is a Read-class tool: a name that is not
+    // a plain identifier must skip the probe entirely. A probe that
+    // "succeeds" here would classify the unit as FPU and fail the test.
+    let (client, server, _connected) = setup(|request| match (request.command, request.option) {
+        (0x74, 0x25) if request.width == 3 => (92, b"not found\0".to_vec()),
+        (0x74, 0x25) => (0, register_object_payload(b"XY", &[0x78, 0x56, 0x34, 0x12])),
+        (0x72, 0x05) => (0, Vec::new()),
+        _ => (90, b"unexpected request".to_vec()),
+    })
+    .await;
+
+    let value = call(&client, "read_register", json!({"name": "X0)&GO"})).await;
+    // The result name comes from the decoded register object; the assertion
+    // that matters is the unit: no probe was sent, so it stays CPU.
+    assert_eq!(
+        value,
+        json!({"name": "XY", "unit": "CPU", "value": 305419896})
     );
 
     client.cancel().await.expect("cancel client");
@@ -3008,6 +3081,24 @@ async fn read_string_truncates_by_scalars() {
 }
 
 #[tokio::test]
+async fn backtrace_with_depth_zero_walks_nothing_and_reports_no_truncation() {
+    // depth 0 requests no frames, so nothing can have been cut off: an
+    // empty frame list must not report truncated (0 >= 0 without the
+    // guard), and no request may reach the wire.
+    let (client, server, _connected) = setup(move |request| {
+        let _ = (request.command, request.option);
+        (90, b"unexpected request".to_vec())
+    })
+    .await;
+
+    let value = call(&client, "backtrace", json!({"depth": 0})).await;
+    assert_eq!(value, json!({"depth": 0, "frames": [], "truncated": false}));
+
+    client.cancel().await.expect("cancel client");
+    server.await.unwrap();
+}
+
+#[tokio::test]
 async fn dump_memory_formatted_renders_rows() {
     let (client, server, _connected) =
         setup(move |request| match (request.command, request.option) {
@@ -3785,6 +3876,39 @@ async fn get_window_content_through_mcp() {
     assert_eq!(value["bytes_read"], json!(5));
     assert_eq!(value["truncated"], json!(false));
     assert_eq!(value["print_code"], json!("ascii"));
+
+    client.cancel().await.expect("cancel client");
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn get_window_content_clamps_the_request_to_one_frame() {
+    // One Remote API frame carries at most ~16.6 KB of window text; a
+    // request beyond that is clamped to 16000 on the wire instead of asking
+    // for a single oversized reply, and `truncated` keeps driving paging.
+    let (client, server, _connected) = setup(|request| match (request.command, request.option) {
+        (0x74, 0x70) => {
+            assert_eq!(
+                u32::from_le_bytes(request.body[4..8].try_into().unwrap()),
+                16000,
+                "the wire request must be clamped to what one frame can carry"
+            );
+            let mut payload = (5u32).to_le_bytes().to_vec(); // actual = 5
+            payload.extend_from_slice(b"hello");
+            (0, payload)
+        }
+        _ => (90, b"unexpected request".to_vec()),
+    })
+    .await;
+
+    let value = call(
+        &client,
+        "get_window_content",
+        json!({"command": "List", "requested": 65535}),
+    )
+    .await;
+    assert_eq!(value["bytes_read"], json!(5));
+    assert_eq!(value["truncated"], json!(false));
 
     client.cancel().await.expect("cancel client");
     server.await.unwrap();

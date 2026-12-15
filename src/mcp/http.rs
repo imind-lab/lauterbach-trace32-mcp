@@ -148,6 +148,9 @@ pub async fn serve_http(
 ) -> std::io::Result<()> {
     let listener = TcpListener::bind(bind).await?;
     let actual = listener.local_addr()?;
-    tracing::info!("serving MCP over Streamable HTTP on http://{actual}/mcp");
+    // stderr is not the MCP stream in HTTP mode, and the default log level
+    // is off: print the real address (including the assigned port for
+    // `--bind 127.0.0.1:0`) unconditionally.
+    eprintln!("serving MCP over Streamable HTTP on http://{actual}/mcp");
     serve_http_on(listener, server, token, allow_origins).await
 }

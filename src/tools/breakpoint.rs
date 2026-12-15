@@ -180,9 +180,11 @@ pub fn delete_breakpoint(context: ToolContext, arguments: Value) -> ToolFuture {
         // matches the deletion against the type that was created, and a
         // PROGRAM-typed delete object leaves data breakpoints (READ/WRITE/RW)
         // in place. A PROGRAM and a READ breakpoint can coexist at the same
-        // address, so delete every kind present, not just the first. When the
-        // pre-list failed (degraded delete), fall back to the historical
-        // PROGRAM default.
+        // address, so delete every kind present, not just the first. When
+        // the pre-list failed (degraded delete), delete every kind: a delete
+        // object for a kind that does not exist is TRACE32's harmless "fake
+        // success", but skipping the data kinds could leave a real data
+        // breakpoint in place while reporting success.
         let kinds: Vec<BreakpointKind> = match &before {
             Some(list) => {
                 let mut kinds = Vec::new();
@@ -198,7 +200,12 @@ pub fn delete_breakpoint(context: ToolContext, arguments: Value) -> ToolFuture {
                 }
                 kinds
             }
-            None => vec![BreakpointKind::Program],
+            None => vec![
+                BreakpointKind::Program,
+                BreakpointKind::Read,
+                BreakpointKind::Write,
+                BreakpointKind::ReadWrite,
+            ],
         };
         for kind in &kinds {
             client.delete_breakpoint(&address, *kind).await?;

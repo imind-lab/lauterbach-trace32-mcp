@@ -299,6 +299,14 @@ fn check_integer_width_range(
 /// `FPU(<name>)` is tried first, then `VPU(<name>)`; every probe error is
 /// ignored and a name for which both fail is a CPU register.
 async fn probe_unit(client: &mut RclClient, name: &str) -> RegisterUnit {
+    // The name is interpolated into a `FPU(name)` / `VPU(name)` expression,
+    // and the register tools are Read-class: only plain identifiers are
+    // probed, so a hostile name can never turn the probe into arbitrary
+    // PRACTICE evaluation. A name that is not an identifier gets the CPU
+    // classification both probes failing would give.
+    if !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        return unit_from_probes(false, false);
+    }
     if client.evaluate(&format!("FPU({name})")).await.is_ok() {
         return RegisterUnit::Fpu;
     }

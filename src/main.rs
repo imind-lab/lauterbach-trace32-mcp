@@ -56,7 +56,10 @@ async fn main() -> ExitCode {
         Some(bind) => match serve_http(server, bind, token, allow_origins).await {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
-                tracing::error!("HTTP transport failed: {error}");
+                // The default log level is off, so a tracing-only report
+                // would leave a bind failure (port in use, bad address)
+                // completely invisible.
+                eprintln!("HTTP transport failed: {error}");
                 ExitCode::FAILURE
             }
         },

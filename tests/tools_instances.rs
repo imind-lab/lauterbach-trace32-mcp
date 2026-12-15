@@ -347,6 +347,7 @@ async fn registry_ensure_slot_is_stable_and_lazy() {
 #[tokio::test]
 async fn non_default_instance_connects_lazily_on_first_tool_call() {
     let mock = spawn_mock(state_responder).await;
+    let _mock_port = mock.port;
     let default_port = unused_port().await;
     let client = connect_server(test_config(default_port, vec![mock.port])).await;
 
@@ -586,6 +587,66 @@ async fn failed_reconnect_keeps_the_live_session() {
 
     client.cancel().await.expect("cancel client");
     mock.abort();
+}
+
+#[tokio::test]
+async fn a_dead_session_is_listed_as_disconnected() {
+    // A connection-level failure closes the transport but leaves the client
+    // in its slot; `manage_instances` listing must not present that dead
+    // session as connected (docs/tool-spec.md: connected = an active
+    // session on the port).
+    //
+    // A one-connection mock whose serving task we can abort: dropping the
+    // accepted stream resets the connection, which is what turns the next
+    // call into a connection-level failure.
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mock_port = listener.local_addr().unwrap().port();
+    let mock = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        tcp_handshake(&mut stream).await;
+        while let Some((_, body)) = try_read_tcp_frame(&mut stream).await {
+            let request = parse_request(&body);
+            let (status, payload) = state_responder(&request);
+            stream
+                .write_all(&response_frame(request.id, status, &payload))
+                .await
+                .ok();
+        }
+    });
+    let default_port = unused_port().await;
+    let client = connect_server(test_config(default_port, vec![mock_port])).await;
+
+    let value = call(&client, "get_state", json!({"instance": mock_port})).await;
+    assert_eq!(value, json!({"state": 2, "state_name": "stopped"}));
+
+    let listed = call(&client, "manage_instances", json!({"action": "list"})).await;
+    let entry = listed["instances"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["port"] == json!(mock_port))
+        .cloned()
+        .expect("instance entry");
+    assert_eq!(entry["connected"], json!(true), "live session");
+
+    // Kill the peer: aborting the serving task drops the stream, the next
+    // call fails with a connection error and the transport closes, but the
+    // dead client stays in the slot.
+    mock.abort();
+    let payload = call_err(&client, "get_state", json!({"instance": mock_port})).await;
+    assert_eq!(payload["error"], json!("ApiConnectionError"), "{payload}");
+
+    let listed = call(&client, "manage_instances", json!({"action": "list"})).await;
+    let entry = listed["instances"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["port"] == json!(mock_port))
+        .cloned()
+        .expect("instance entry");
+    assert_eq!(entry["connected"], json!(false), "dead session: {entry}");
+
+    client.cancel().await.expect("cancel client");
 }
 
 #[tokio::test]
