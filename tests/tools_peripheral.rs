@@ -297,9 +297,11 @@ async fn lists_per_files_recursively_sorted_by_name_and_path() {
     fs::write(t32.join("sub/b.per"), vec![b'b'; 5]).expect("write sub b.per");
     fs::write(t32.join("sub/nested.per"), vec![b'c'; 1500]).expect("write nested.per");
     fs::write(t32.join("root.per"), vec![b'd'; 2048]).expect("write root.per");
-    // Noise: wrong extension, wrong case, and a directory.
+    // Noise: a wrong extension and a directory. (`UPPER.PER` is NOT noise:
+    // the extension comparison is case-insensitive, matching the pdf
+    // handling of the documentation tools.)
     fs::write(t32.join("sub/notes.txt"), b"ignored").expect("write notes.txt");
-    fs::write(t32.join("UPPER.PER"), b"ignored").expect("write UPPER.PER");
+    fs::write(t32.join("UPPER.PER"), vec![b'e'; 7]).expect("write UPPER.PER");
     fs::write(t32.join("dir.per/inside.per"), b"nested dir").expect("write dir.per/inside.per");
 
     let session = Session::idle(&t32).await;
@@ -311,6 +313,12 @@ async fn lists_per_files_recursively_sorted_by_name_and_path() {
 
     let expected = json!({
         "files": [
+            {
+                "name": "UPPER.PER",
+                "path": path_text(&normalize_path(&t32.join("UPPER.PER"))),
+                "size_kb": 0,
+                "title": "",
+            },
             {
                 "name": "b.per",
                 "path": path_text(&normalize_path(&t32.join("deep/a/b.per"))),
@@ -342,7 +350,7 @@ async fn lists_per_files_recursively_sorted_by_name_and_path() {
                 "title": "",
             }
         ],
-        "total": 5
+        "total": 6
     });
     assert_eq!(value, expected);
 
@@ -472,6 +480,59 @@ async fn load_per_file_sends_per_program_for_relative_and_absolute_paths() {
         second,
         json!({"file": path_text(&absolute), "loaded": true})
     );
+
+    {
+        let mut slot = context.client.lock().await;
+        slot.take().expect("client").disconnect().await.unwrap();
+    }
+    server.await.expect("mock server task must finish");
+}
+
+#[tokio::test]
+async fn per_read_register_rejects_a_truncated_read() {
+    // A short reply must be an error, not a value: the missing high bytes
+    // would fold in as zeros and the tool would report a plausible but wrong
+    // register.
+    let temp = TempDir::new("register-short");
+    let t32 = temp.path().join("t32");
+    fs::create_dir_all(&t32).expect("create t32");
+
+    const ADDRESS: u32 = 0x4002_1000;
+    let (listener, port) = bind_tcp().await;
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        tcp_handshake(&mut stream).await;
+
+        let (_, body) = read_tcp_frame(&mut stream).await;
+        assert_eq!(body, memory_request_body(1, ADDRESS, 0, 4));
+        // Only 2 of the requested 4 bytes arrive.
+        stream
+            .write_all(&response_frame(1, 0, &[0x78, 0x56]))
+            .await
+            .unwrap();
+        stream.shutdown().await.ok();
+    });
+
+    let context = ToolContext {
+        client: ClientSlot::with_client(port, Some(connect_client(port).await)),
+        config: Arc::new(test_config(&t32)),
+        pdf_program: None,
+    };
+
+    match call(
+        "per_read_register",
+        &context,
+        json!({"access_width": "long", "address": "0x40021000"}),
+    )
+    .await
+    {
+        Err(Error::MemoryRead(message)) => assert_eq!(
+            message,
+            "PER register read at 0x40021000 returned 2 of 4 bytes"
+        ),
+        Err(other) => panic!("expected MemoryRead, got {other:?}"),
+        Ok(_) => panic!("expected MemoryRead, got success"),
+    }
 
     {
         let mut slot = context.client.lock().await;

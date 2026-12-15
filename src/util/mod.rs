@@ -29,7 +29,8 @@ pub fn normalize_path(path: &Path) -> PathBuf {
     path.components().collect()
 }
 
-/// Expand a leading `~` or `~/` using the current user's home directory.
+/// Expand a leading `~`, `~/`, or Windows-style `~\` using the current
+/// user's home directory.
 ///
 /// Only the conventional Unix shorthand is expanded; `~user/...` and a bare
 /// relative path are returned unchanged. If the home directory cannot be
@@ -38,7 +39,7 @@ pub fn expand_tilde(path: &str) -> PathBuf {
     if path == "~" {
         return home_directory().unwrap_or_else(|| PathBuf::from(path));
     }
-    if let Some(rest) = path.strip_prefix("~/")
+    if let Some(rest) = path.strip_prefix("~/").or_else(|| path.strip_prefix("~\\"))
         && let Some(home) = home_directory()
     {
         return home.join(rest);

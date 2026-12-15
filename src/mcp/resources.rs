@@ -199,19 +199,24 @@ pub async fn read(
     uri: &str,
 ) -> Result<ReadResourceResponse, McpError> {
     if uri == HINTS_URI {
-        let text = match Hints::load(hints_path) {
-            Hints::NotConfigured => String::new(),
-            Hints::Loaded(text) => text,
-            Hints::Unreadable { path, error } => {
-                return Err(McpError::resource_not_found(
-                    format!(
-                        "hints resource path '{}' is not readable: {error}",
-                        path.display()
-                    ),
-                    None,
-                ));
-            }
-        };
+        // Hint loading touches the filesystem; keep it off the async
+        // worker (the document extraction below already runs blocking).
+        let hints_path = hints_path.map(Path::to_path_buf);
+        let text = tokio::task::spawn_blocking(move || match Hints::load(hints_path.as_deref()) {
+            Hints::NotConfigured => Ok(String::new()),
+            Hints::Loaded(text) => Ok(text),
+            Hints::Unreadable { path, error } => Err(McpError::resource_not_found(
+                format!(
+                    "hints resource path '{}' is not readable: {error}",
+                    path.display()
+                ),
+                None,
+            )),
+        })
+        .await
+        .map_err(|error| {
+            McpError::internal_error(format!("hints read task failed: {error}"), None)
+        })??;
         return Ok(text_result(uri, HINTS_MIME, text));
     }
 
@@ -222,8 +227,14 @@ pub async fn read(
                 None,
             ));
         }
-        let catalog = SkillCatalog::new(config.skills.clone());
-        return Ok(text_result(uri, SKILLS_MIME, catalog.manifest()));
+        // Skill discovery walks the skills roots on disk.
+        let skills = config.skills.clone();
+        let manifest = tokio::task::spawn_blocking(move || SkillCatalog::new(skills).manifest())
+            .await
+            .map_err(|error| {
+                McpError::internal_error(format!("skills listing task failed: {error}"), None)
+            })?;
+        return Ok(text_result(uri, SKILLS_MIME, manifest));
     }
 
     if let Some(name) = uri.strip_prefix(SKILLS_PREFIX) {
@@ -233,16 +244,27 @@ pub async fn read(
                 None,
             ));
         }
-        let catalog = SkillCatalog::new(config.skills.clone());
-        let Some(skill) = catalog.find(name) else {
-            return Err(McpError::resource_not_found(
-                format!("skill '{name}' is not configured"),
-                None,
-            ));
-        };
-        let text = catalog.skill_md(&skill).map_err(|error| {
-            McpError::resource_not_found(format!("skill '{name}' is not readable: {error}"), None)
-        })?;
+        let skills = config.skills.clone();
+        let skill_name = name.to_owned();
+        let text = tokio::task::spawn_blocking(move || {
+            let catalog = SkillCatalog::new(skills);
+            let Some(skill) = catalog.find(&skill_name) else {
+                return Err(McpError::resource_not_found(
+                    format!("skill '{skill_name}' is not configured"),
+                    None,
+                ));
+            };
+            catalog.skill_md(&skill).map_err(|error| {
+                McpError::resource_not_found(
+                    format!("skill '{skill_name}' is not readable: {error}"),
+                    None,
+                )
+            })
+        })
+        .await
+        .map_err(|error| {
+            McpError::internal_error(format!("skill read task failed: {error}"), None)
+        })??;
         return Ok(text_result(uri, SKILLS_MIME, text));
     }
 
@@ -254,33 +276,53 @@ pub async fn read(
     };
     validate_document_name(name)?;
 
+    // Canonicalizing resolves symlinks and touches the filesystem; an
+    // entry that points outside `pdf/` must never be served even though its
+    // name looked innocent.
     let pdf_dir = config.t32_dir.join("pdf");
-    let canonical_dir = pdf_dir.canonicalize().map_err(|_| {
-        McpError::resource_not_found(
-            format!(
-                "TRACE32 document directory not found: {}",
-                pdf_dir.display()
-            ),
-            None,
-        )
-    })?;
-    let canonical_pdf = pdf_dir.join(name).canonicalize().map_err(|_| {
-        McpError::resource_not_found(format!("TRACE32 document not found: {name}"), None)
-    })?;
-    // Canonicalizing resolves symlinks; an entry that points outside `pdf/`
-    // must never be served even though its name looked innocent.
-    if !canonical_pdf.starts_with(&canonical_dir) {
-        return Err(McpError::resource_not_found(
-            format!("TRACE32 document '{name}' resolves outside the installation's pdf directory"),
-            None,
-        ));
-    }
-    if !canonical_pdf.is_file() {
-        return Err(McpError::resource_not_found(
-            format!("TRACE32 document not found: {name}"),
-            None,
-        ));
-    }
+    let canonical_pdf = {
+        let pdf_dir = pdf_dir.clone();
+        let doc_name = name.to_owned();
+        tokio::task::spawn_blocking(move || -> Result<PathBuf, McpError> {
+            let canonical_dir = pdf_dir.canonicalize().map_err(|_| {
+                McpError::resource_not_found(
+                    format!(
+                        "TRACE32 document directory not found: {}",
+                        pdf_dir.display()
+                    ),
+                    None,
+                )
+            })?;
+            let canonical_pdf = pdf_dir.join(&doc_name).canonicalize().map_err(|_| {
+                McpError::resource_not_found(
+                    format!("TRACE32 document not found: {doc_name}"),
+                    None,
+                )
+            })?;
+            if !canonical_pdf.starts_with(&canonical_dir) {
+                return Err(McpError::resource_not_found(
+                    format!(
+                        "TRACE32 document '{doc_name}' resolves outside the installation's pdf directory"
+                    ),
+                    None,
+                ));
+            }
+            if !canonical_pdf.is_file() {
+                return Err(McpError::resource_not_found(
+                    format!("TRACE32 document not found: {doc_name}"),
+                    None,
+                ));
+            }
+            Ok(canonical_pdf)
+        })
+        .await
+        .map_err(|error| {
+            McpError::internal_error(
+                format!("document lookup task failed for '{name}': {error}"),
+                None,
+            )
+        })??
+    };
 
     let cache_dir = config.cache_dir.clone();
     let program = pdf_program.map(Path::to_path_buf);
@@ -317,17 +359,14 @@ pub async fn read(
 /// substring instead would advertise files such as `v1..2.pdf` that can
 /// never be read.
 fn validate_document_name(name: &str) -> Result<(), McpError> {
-    let invalid =
-        || McpError::resource_not_found(format!("Invalid TRACE32 document name: '{name}'"), None);
-    if name.is_empty()
-        || name.contains('/')
-        || name.contains('\\')
-        || name.contains(':')
-        || !name.to_ascii_lowercase().ends_with(".pdf")
-    {
-        return Err(invalid());
+    if crate::tools::docs::valid_document_name(name) {
+        Ok(())
+    } else {
+        Err(McpError::resource_not_found(
+            format!("Invalid TRACE32 document name: '{name}'"),
+            None,
+        ))
     }
-    Ok(())
 }
 
 fn text_result(uri: &str, mime_type: &str, text: String) -> ReadResourceResponse {

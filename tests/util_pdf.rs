@@ -74,6 +74,24 @@ fn md5_hex(bytes: &[u8]) -> String {
     digest.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
+/// The cache file name `PdfCache` derives for one PDF version:
+/// `<stem>.<dir-token>.<md5>.txt`. The directory token (first 8 hex of the
+/// parent directory path's MD5) keeps same-stemmed PDFs from different
+/// installations from sharing or pruning each other's entries.
+#[cfg(unix)]
+fn cache_name(pdf: &Path, content: &[u8]) -> String {
+    let stem = pdf
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .expect("pdf file stem");
+    let parent = pdf
+        .parent()
+        .map(|parent| parent.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let token = &md5_hex(parent.as_bytes())[..8];
+    format!("{stem}.{token}.{}.txt", md5_hex(content))
+}
+
 #[cfg(unix)]
 fn write_pdf(root: &Path, name: &str, bytes: &[u8]) -> PathBuf {
     let docs = root.join("docs");
@@ -95,10 +113,10 @@ fn extraction_writes_cache_files_and_reuses_them_on_checksum_hit() {
     let first = cache.extract(&pdf).expect("first extraction");
     assert_eq!(first, "hello from pdf\n");
 
-    // The cache entry is addressed by the source PDF's checksum: one file per
-    // PDF version, so a concurrent extraction of another version can never
-    // tear the entry or mislabel it.
-    let text_path = cache_root.join(format!("manual.{}.txt", md5_hex(b"%PDF-1.7 payload")));
+    // The cache entry is addressed by the source directory and checksum: one
+    // file per PDF version, so a concurrent extraction of another version can
+    // never tear the entry or mislabel it.
+    let text_path = cache_root.join(cache_name(&pdf, b"%PDF-1.7 payload"));
     assert_eq!(fs::read_to_string(&text_path).unwrap(), first);
     assert!(!cache_root.join("manual.txt").exists());
     assert!(!cache_root.join("manual.md5").exists());
@@ -120,7 +138,7 @@ fn cache_entries_are_addressed_by_the_pdf_checksum() {
     let cache = PdfCache::with_pdftotext(cache_root.clone(), tool.clone());
 
     assert_eq!(cache.extract(&pdf).unwrap(), "first text\n");
-    let addressed = cache_root.join(format!("manual.{}.txt", md5_hex(b"%PDF-1.7 payload")));
+    let addressed = cache_root.join(cache_name(&pdf, b"%PDF-1.7 payload"));
     assert_eq!(fs::read_to_string(&addressed).unwrap(), "first text\n");
 
     // A leftover legacy checksum file must not affect caching.
@@ -181,7 +199,7 @@ fn missing_pdftotext_returns_a_typed_unsupported_error() {
     assert!(
         !dir.path()
             .join("cache")
-            .join(format!("manual.{}.txt", md5_hex(b"%PDF payload")))
+            .join(cache_name(&pdf, b"%PDF payload"))
             .exists()
     );
 }
@@ -192,7 +210,7 @@ fn a_pdf_replaced_between_checksum_and_extraction_is_not_cached() {
     // TOCTOU guard: the checksum that addresses the cache entry is taken
     // before `pdftotext` runs; if the PDF is swapped while the child reads
     // it, the extracted text belongs to a different file than the one the
-    // checksum names. Such a half-consistent entry must not be written — the
+    // checksum names. Such a half-consistent entry must not be written —?the
     // text is still returned, and the next call re-checks and re-extracts.
     let dir = TempDir::new("toctou");
     let pdf = write_pdf(dir.path(), "manual.pdf", b"%PDF original");
@@ -207,16 +225,10 @@ fn a_pdf_replaced_between_checksum_and_extraction_is_not_cached() {
 
     assert_eq!(cache.extract(&pdf).unwrap(), "extracted text\n");
     assert!(
-        !cache_root
-            .join(format!("manual.{}.txt", md5_hex(b"%PDF original")))
-            .exists(),
+        !cache_root.join(cache_name(&pdf, b"%PDF original")).exists(),
         "the half-consistent entry must not be cached"
     );
-    assert!(
-        !cache_root
-            .join(format!("manual.{}.txt", md5_hex(b"%PDF replaced")))
-            .exists()
-    );
+    assert!(!cache_root.join(cache_name(&pdf, b"%PDF replaced")).exists());
 }
 
 #[cfg(unix)]
@@ -238,11 +250,7 @@ fn cache_write_failures_are_best_effort() {
 
     let cache = PdfCache::with_pdftotext(cache_root.clone(), tool);
     assert_eq!(cache.extract(&pdf).unwrap(), "text\n");
-    assert!(
-        !cache_root
-            .join(format!("manual.{}.txt", md5_hex(b"%PDF payload")))
-            .exists()
-    );
+    assert!(!cache_root.join(cache_name(&pdf, b"%PDF payload")).exists());
 }
 
 #[cfg(unix)]
@@ -258,12 +266,12 @@ fn stale_cache_versions_are_pruned_keeping_the_newest() {
     let cache = PdfCache::with_pdftotext(cache_root.clone(), tool);
 
     assert_eq!(cache.extract(&pdf).unwrap(), "first\n");
-    let v1 = cache_root.join(format!("manual.{}.txt", md5_hex(b"%PDF v1")));
+    let v1 = cache_root.join(cache_name(&pdf, b"%PDF v1"));
     assert!(v1.exists(), "the first version's entry exists");
 
     fs::write(&pdf, b"%PDF v2").unwrap();
     assert_eq!(cache.extract(&pdf).unwrap(), "first\n");
-    let v2 = cache_root.join(format!("manual.{}.txt", md5_hex(b"%PDF v2")));
+    let v2 = cache_root.join(cache_name(&pdf, b"%PDF v2"));
     assert!(v2.exists(), "the new version's entry is written");
     assert!(!v1.exists(), "the stale version's entry is pruned");
 }
@@ -289,11 +297,7 @@ fn pdftotext_timeout_returns_a_typed_timeout_error() {
         "timeout took {:?}",
         started.elapsed()
     );
-    assert!(
-        !cache_root
-            .join(format!("manual.{}.txt", md5_hex(b"%PDF payload")))
-            .exists()
-    );
+    assert!(!cache_root.join(cache_name(&pdf, b"%PDF payload")).exists());
 }
 
 #[cfg(unix)]
@@ -314,11 +318,7 @@ fn pdftotext_failure_returns_a_typed_command_error_and_caches_nothing() {
         }
         other => panic!("expected Command error, got {other:?}"),
     }
-    assert!(
-        !cache_root
-            .join(format!("manual.{}.txt", md5_hex(b"%PDF payload")))
-            .exists()
-    );
+    assert!(!cache_root.join(cache_name(&pdf, b"%PDF payload")).exists());
     assert!(!cache_root.join("manual.md5").exists());
 }
 
@@ -333,9 +333,44 @@ fn empty_extraction_output_is_cached() {
 
     assert_eq!(cache.extract(&pdf).unwrap(), "");
     assert_eq!(
-        fs::read_to_string(cache_root.join(format!("empty.{}.txt", md5_hex(b"%PDF payload"))))
-            .unwrap(),
+        fs::read_to_string(cache_root.join(cache_name(&pdf, b"%PDF payload"))).unwrap(),
         ""
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn same_stemmed_pdfs_in_different_directories_keep_their_own_entries() {
+    // Every TRACE32 installation ships the same file names, so two installs
+    // can share one cache directory (a shared `--cache-dir`); the directory
+    // token in the cache name must keep their entries from pruning each
+    // other on every write.
+    let dir = TempDir::new("same-stem");
+    let docs_a = dir.path().join("install-a/docs");
+    let docs_b = dir.path().join("install-b/docs");
+    fs::create_dir_all(&docs_a).expect("create docs a");
+    fs::create_dir_all(&docs_b).expect("create docs b");
+    let pdf_a = docs_a.join("api_remote_c.pdf");
+    let pdf_b = docs_b.join("api_remote_c.pdf");
+    fs::write(&pdf_a, b"%PDF install a").expect("write a");
+    fs::write(&pdf_b, b"%PDF install b").expect("write b");
+    let tool = fake_pdftotext(dir.path(), "printf 'text\\n'");
+    let cache_root = dir.path().join("cache");
+    let cache = PdfCache::with_pdftotext(cache_root.clone(), tool);
+
+    assert_eq!(cache.extract(&pdf_a).unwrap(), "text\n");
+    assert_eq!(cache.extract(&pdf_b).unwrap(), "text\n");
+    assert!(
+        cache_root
+            .join(cache_name(&pdf_a, b"%PDF install a"))
+            .exists(),
+        "install A keeps its entry"
+    );
+    assert!(
+        cache_root
+            .join(cache_name(&pdf_b, b"%PDF install b"))
+            .exists(),
+        "install B keeps its entry after install A's prune"
     );
 }
 

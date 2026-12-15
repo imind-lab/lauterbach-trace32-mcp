@@ -226,4 +226,6 @@ fn expand_tilde_uses_the_home_directory_when_available() {
     assert_eq!(expand_tilde("~"), home);
     assert_eq!(expand_tilde("~/t32/pdf"), home.join("t32/pdf"));
     assert_eq!(expand_tilde("~/"), home);
+    // Windows-style separators after `~` expand the same way.
+    assert_eq!(expand_tilde("~\\t32\\pdf"), home.join("t32\\pdf"));
 }

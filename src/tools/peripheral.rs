@@ -16,7 +16,6 @@
 //! All three tools require an active session; the listing and file checks only
 //! touch the local filesystem but the connection is still verified first.
 
-use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -49,7 +48,9 @@ struct PerFile {
     size_kb: u64,
 }
 
-/// Recursively collect regular files whose extension is exactly `per`.
+/// Recursively collect regular files whose extension is `per`
+/// (case-insensitive, matching the `pdf` handling of the documentation
+/// tools).
 ///
 /// Directories that cannot be read and entries whose type/metadata cannot be
 /// resolved are skipped. Symbolic links are not followed, which keeps the walk
@@ -65,7 +66,12 @@ fn collect_per_files(directory: &Path, files: &mut Vec<PerFile>) {
         let path = entry.path();
         if file_type.is_dir() {
             collect_per_files(&path, files);
-        } else if file_type.is_file() && path.extension() == Some(OsStr::new("per")) {
+        } else if file_type.is_file()
+            && path
+                .extension()
+                .and_then(|extension| extension.to_str())
+                .is_some_and(|extension| extension.eq_ignore_ascii_case("per"))
+        {
             let Ok(metadata) = entry.metadata() else {
                 continue;
             };
@@ -140,15 +146,23 @@ pub fn list_per_files(context: ToolContext, arguments: Value) -> ToolFuture {
 /// Load one PER file into TRACE32.
 pub fn load_per_file(context: ToolContext, arguments: Value) -> ToolFuture {
     Box::pin(async move {
-        let mut slot = context.client.lock().await;
-        let client = slot.as_mut().ok_or(Error::NotConnected)?;
+        // The filesystem probe must not hold the per-instance connection
+        // mutex (the `ensure_connected` pattern): a slow or cold directory
+        // would block every other tool call on the instance while nothing
+        // uses the session.
+        ensure_connected(&context).await?;
 
         let args = Args::new(arguments);
         let file_path = args.required_s("load_per_file", "file_path")?;
         let resolved =
             crate::util::normalize_path(&resolve_per_path(&context.config.t32_dir, &file_path));
 
-        if !resolved.is_file() {
+        let probe = resolved.clone();
+        let is_file = tokio::task::spawn_blocking(move || probe.is_file())
+            .await
+            .map_err(|error| Error::Connection(format!("PER file check task failed: {error}")))?;
+
+        if !is_file {
             // A missing file is a successful result, not a tool error.
             return Ok(ToolOutput::Json(json!({
                 "error": format!("File not found: {}", resolved.display()),
@@ -163,6 +177,8 @@ pub fn load_per_file(context: ToolContext, arguments: Value) -> ToolFuture {
             "PER.Program \"{}\"",
             crate::tools::practice::escape_quotes(&resolved.to_string_lossy())
         );
+        let mut slot = context.client.lock().await;
+        let client = slot.as_mut().ok_or(Error::NotConnected)?;
         client.execute(&quoted).await?;
         Ok(ToolOutput::Json(json!({
             "file": resolved.to_string_lossy().into_owned(),
@@ -197,6 +213,16 @@ pub fn per_read_register(context: ToolContext, arguments: Value) -> ToolFuture {
         };
 
         let data = client.read_memory(&address, width).await?;
+        // A short read must not fold into a value: the missing high bytes
+        // would read as zero and the tool would report a plausible but wrong
+        // register. read_memory surfaces genuine access errors itself; only
+        // a truncated success lands here.
+        if data.len() < width as usize {
+            return Err(Error::MemoryRead(format!(
+                "PER register read at {address_text} returned {} of {width} bytes",
+                data.len()
+            )));
+        }
         let value = data
             .iter()
             .take(8)

@@ -266,12 +266,28 @@ fn path_text(path: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
 
-/// The lowercase MD5 hex the PDF cache embeds in cache file names
-/// (`<stem>.<md5>.txt`); must match `PdfCache`'s content addressing.
+/// The cache file name `PdfCache` derives for one PDF version:
+/// `<stem>.<dir-token>.<md5>.txt`; must match `PdfCache`'s content
+/// addressing (the directory token keeps same-stemmed PDFs from different
+/// installations apart).
 fn md5_hex(bytes: &[u8]) -> String {
     let mut hasher = Md5::new();
     hasher.update(bytes);
     format!("{:x}", hasher.finalize())
+}
+
+/// The cache file name for one PDF: stem + directory token + content MD5.
+fn cache_name(pdf: &Path, content: &[u8]) -> String {
+    let stem = pdf
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .expect("pdf file stem");
+    let parent = pdf
+        .parent()
+        .map(|parent| parent.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let token = &md5_hex(parent.as_bytes())[..8];
+    format!("{stem}.{token}.{}.txt", md5_hex(content))
 }
 
 // ---------------------------------------------------------------------------
@@ -302,14 +318,11 @@ async fn lists_pdf_files_sorted_with_category_size_and_cache_path() {
     fs::create_dir(pdf_dir.join("folder.pdf")).expect("create folder.pdf");
 
     // A pre-existing text cache is reported through `txt_path`, named with
-    // the PDF's content checksum (`<stem>.<md5>.txt`) so different versions
-    // of the same document cache under different files.
-    let b_debug_md5 = md5_hex(&[b'x'; 100]);
-    fs::write(
-        cache.join(format!("b_debug.{b_debug_md5}.txt")),
-        "cached text",
-    )
-    .expect("write cache txt");
+    // the source directory token and the PDF's content checksum
+    // (`<stem>.<dir-token>.<md5>.txt`) so different versions of the same
+    // document cache under different files.
+    let b_debug_cache = cache_name(&pdf_dir.join("b_debug.pdf"), &[b'x'; 100]);
+    fs::write(cache.join(&b_debug_cache), "cached text").expect("write cache txt");
 
     let session = Session::new(&t32, &cache, None).await;
     let value = json_output(
@@ -331,7 +344,7 @@ async fn lists_pdf_files_sorted_with_category_size_and_cache_path() {
                 "name": "b_debug.pdf",
                 "pdf_path": path_text(&pdf_dir.join("b_debug.pdf")),
                 "size_kb": 0,
-                "txt_path": path_text(&cache.join(format!("b_debug.{b_debug_md5}.txt"))),
+                "txt_path": path_text(&cache.join(&b_debug_cache)),
             },
             {
                 "category": "debugger",
@@ -435,6 +448,31 @@ async fn missing_pdf_directory_is_an_empty_listing_not_an_error() {
     assert_eq!(session.finish().await, 0);
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn unreadable_document_names_are_not_advertised_by_the_tool_listing() {
+    // A colon in a file name is legal on Unix but a drive/stream qualifier
+    // for the `trace32://docs/<name>` reader; the resource listing already
+    // filters such names, and the tool listing must agree instead of
+    // advertising documents that can never be read.
+    let temp = TempDir::new("unreadable-name");
+    let t32 = temp.path().join("t32");
+    let pdf_dir = t32.join("pdf");
+    fs::create_dir_all(&pdf_dir).expect("create pdf dir");
+    fs::write(pdf_dir.join("good.pdf"), b"good").expect("write good.pdf");
+    fs::write(pdf_dir.join("debug:v1.pdf"), b"colon").expect("write colon name");
+
+    let session = Session::new(&t32, &temp.path().join("cache"), None).await;
+    let value = json_output(
+        call("list_trace32_docs", &session.context, json!({}))
+            .await
+            .expect("list must succeed"),
+    );
+    assert_eq!(value["total"], json!(1));
+    assert_eq!(value["docs"][0]["name"], json!("good.pdf"));
+    assert_eq!(session.finish().await, 0, "listing must not use the wire");
+}
+
 // ---------------------------------------------------------------------------
 // search_trace32_docs
 // ---------------------------------------------------------------------------
@@ -452,16 +490,13 @@ async fn search_finds_case_insensitive_matches_and_skips_extraction_failures() {
     fs::write(pdf_dir.join("alpha_debug.pdf"), b"alpha beta GAMMA delta").expect("write alpha");
     fs::write(pdf_dir.join("broken_debug.pdf"), b"extraction will fail").expect("write broken");
     fs::write(pdf_dir.join("zzz_notes.pdf"), b"nothing relevant").expect("write zzz");
-    // The pre-existing cache entry is named `<stem>.<md5>.txt`, matching the
-    // `PdfCache` content addressing, and holds what the extraction would
-    // produce; see `list_trace32_docs`'s cache test. The hit must serve the
-    // cached text (no `pdftotext` call) yet still match the query.
-    let alpha_md5 = md5_hex(b"alpha beta GAMMA delta");
-    fs::write(
-        cache.join(format!("alpha_debug.{alpha_md5}.txt")),
-        "alpha beta GAMMA delta",
-    )
-    .expect("write cache txt");
+    // The pre-existing cache entry is named `<stem>.<dir-token>.<md5>.txt`,
+    // matching the `PdfCache` content addressing, and holds what the
+    // extraction would produce; see `list_trace32_docs`'s cache test. The hit
+    // must serve the cached text (no `pdftotext` call) yet still match the
+    // query.
+    let alpha_cache = cache_name(&pdf_dir.join("alpha_debug.pdf"), b"alpha beta GAMMA delta");
+    fs::write(cache.join(&alpha_cache), "alpha beta GAMMA delta").expect("write cache txt");
 
     let stub = fake_pdftotext(
         temp.path(),
@@ -487,7 +522,7 @@ async fn search_finds_case_insensitive_matches_and_skips_extraction_failures() {
             "pdf_path": path_text(&pdf_dir.join("alpha_debug.pdf")),
             "size_kb": 0,
             "snippets": ["alpha beta GAMMA delta"],
-            "txt_path": path_text(&cache.join(format!("alpha_debug.{alpha_md5}.txt"))),
+            "txt_path": path_text(&cache.join(&alpha_cache)),
         }],
         "total": 1
     });

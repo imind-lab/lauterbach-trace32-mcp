@@ -2,12 +2,14 @@
 
 //! PDF text extraction with a checksum-addressed on-disk cache.
 //!
-//! The cache stores one file per PDF version, `<root>/<stem>.<md5>.txt`,
-//! where the checksum is the MD5 of the PDF file. A cached text is reused
-//! when that exact file exists; otherwise the PDF is extracted again. Each
-//! entry is replaced atomically through a temporary file in the same
-//! directory, and the checksum in the file name makes concurrent extractions
-//! of different versions of the same document write different files.
+//! The cache stores one file per PDF version,
+//! `<root>/<stem>.<dir-token>.<md5>.txt`, where the checksum is the MD5 of
+//! the PDF file and the directory token keeps same-named PDFs from
+//! different installations apart. A cached text is reused when that exact
+//! file exists; otherwise the PDF is extracted again. Each entry is
+//! replaced atomically through a temporary file in the same directory, and
+//! the checksum in the file name makes concurrent extractions of different
+//! versions of the same document write different files.
 //!
 //! `pdftotext` runs as a child process under a deadline. A missing executable
 //! yields [`Error::Unsupported`], a deadline breach yields [`Error::Timeout`],
@@ -83,14 +85,16 @@ impl PdfCache {
         })?;
 
         let checksum = file_md5(pdf)?;
-        let stem = pdf.file_stem().ok_or_else(|| {
-            Error::InvalidArgument(format!(
+        // The cache name is built from the file stem; a path without one
+        // (a bare root) cannot be cached.
+        if pdf.file_stem().is_none() {
+            return Err(Error::InvalidArgument(format!(
                 "PDF path '{}' has no file name to cache under",
                 pdf.display()
-            ))
-        })?;
+            )));
+        }
 
-        if let Some(text) = cached_text(&self.root, stem, &checksum) {
+        if let Some(text) = cached_text(&self.root, pdf, &checksum) {
             return Ok(text);
         }
 
@@ -102,19 +106,21 @@ impl PdfCache {
         // half-consistent entry under the old checksum. Only a stable file
         // populates the checksum-addressed cache; the text is returned either
         // way and the next call re-checks and re-extracts.
-        if file_md5(pdf).is_ok_and(|after| after == checksum) {
+        // The recheck bypasses the checksum memo: a memo hit would return
+        // the pre-extraction checksum and silently pass the guard.
+        if hash_file(pdf).is_ok_and(|after| after == checksum) {
             // Cache entries are addressed by the source PDF's checksum (one
             // atomic rename per entry), so two concurrent extractions of
             // different versions of the same document write different files
             // and can never tear an entry or serve one version's text under
             // another's checksum.
-            match write_atomic(&self.cache_path(stem, &checksum), text.as_bytes()) {
+            match write_atomic(&self.cache_path(pdf, &checksum), text.as_bytes()) {
                 Ok(()) => {
                     // A write prunes the other cached versions of the same
                     // document, so the per-document cache cannot grow without
                     // bound over a firmware's history. A prune failure is
                     // harmless (one stale entry lingers) and best-effort.
-                    prune_other_versions(&self.root, stem, &checksum);
+                    prune_other_versions(&self.root, pdf, &checksum);
                 }
                 // Cache maintenance is best-effort: the extracted text is
                 // valid and reusable for this call even when it cannot be
@@ -142,7 +148,7 @@ impl PdfCache {
     /// no cache entry currently exists.
     pub fn existing_cache_path(&self, pdf: &Path) -> Option<PathBuf> {
         let stem = pdf.file_stem()?.to_str()?;
-        let prefix = format!("{stem}.");
+        let prefix = format!("{stem}.{}.", parent_token(pdf));
         let mut newest: Option<(SystemTime, PathBuf)> = None;
         for entry in fs::read_dir(&self.root).ok()?.flatten() {
             let Ok(file_name) = entry.file_name().into_string() else {
@@ -175,14 +181,37 @@ impl PdfCache {
         newest.map(|(_, path)| path)
     }
 
-    fn cache_path(&self, stem: &std::ffi::OsStr, checksum: &str) -> PathBuf {
-        content_path(&self.root, stem, checksum)
+    fn cache_path(&self, pdf: &Path, checksum: &str) -> PathBuf {
+        content_path(&self.root, pdf, checksum)
     }
 }
 
+/// A short, stable token for the PDF's parent directory.
+///
+/// Every TRACE32 installation ships the same file names
+/// (`api_remote_c.pdf`, ...), so the stem alone cannot key the cache: two
+/// installations sharing one cache directory would prune each other's
+/// entries on every write. The token namespaces the entries per source
+/// directory while the checksum keeps versions of one file apart.
+fn parent_token(pdf: &Path) -> String {
+    let parent = pdf
+        .parent()
+        .map(|parent| parent.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let mut hasher = Md5::new();
+    hasher.update(parent.as_bytes());
+    let mut token = String::with_capacity(8);
+    for byte in &hasher.finalize()[..4] {
+        let _ = write!(token, "{byte:02x}");
+    }
+    token
+}
+
 /// The content-addressed cache file for one PDF version.
-fn content_path(root: &Path, stem: &std::ffi::OsStr, checksum: &str) -> PathBuf {
-    let mut name = OsString::from(stem);
+fn content_path(root: &Path, pdf: &Path, checksum: &str) -> PathBuf {
+    let mut name = OsString::from(pdf.file_stem().unwrap_or_default());
+    name.push(".");
+    name.push(parent_token(pdf));
     name.push(".");
     name.push(checksum);
     name.push(".txt");
@@ -197,14 +226,17 @@ fn content_path(root: &Path, stem: &std::ffi::OsStr, checksum: &str) -> PathBuf 
 /// (read-only cache, concurrent writer) simply lingers. Only files matching
 /// the `<stem>.<md5>.txt` shape are touched, so unrelated files in the cache
 /// root are left alone.
-fn prune_other_versions(root: &Path, stem: &std::ffi::OsStr, keep_checksum: &str) {
+fn prune_other_versions(root: &Path, pdf: &Path, keep_checksum: &str) {
     // A non-UTF-8 stem cannot match a cache file name we would have written
     // (`content_path` builds it from the same stem, which the rename already
     // handled), so there is nothing to prune.
-    let Some(stem) = stem.to_str() else {
+    let Some(stem) = pdf.file_stem().and_then(|stem| stem.to_str()) else {
         return;
     };
-    let prefix = format!("{stem}.");
+    let prefix = format!("{stem}.{}.", parent_token(pdf));
+    // Entries from the token-less legacy format would linger forever once
+    // the new prefix stops matching them.
+    let legacy_prefix = format!("{stem}.");
     let keep = format!("{keep_checksum}.txt");
     let Ok(entries) = fs::read_dir(root) else {
         return;
@@ -213,15 +245,19 @@ fn prune_other_versions(root: &Path, stem: &std::ffi::OsStr, keep_checksum: &str
         let Ok(file_name) = entry.file_name().into_string() else {
             continue;
         };
-        let Some(rest) = file_name.strip_prefix(&prefix) else {
-            continue;
-        };
-        if rest == keep {
+        let is_version = file_name
+            .strip_prefix(&prefix)
+            .is_some_and(|rest| rest.len() == 36 && rest.ends_with(".txt"));
+        // The legacy shape is `<stem>.<md5>.txt`; the new shape's remainder
+        // is 45 characters, so the two cannot collide.
+        let is_legacy = !is_version
+            && file_name
+                .strip_prefix(&legacy_prefix)
+                .is_some_and(|rest| rest.len() == 36 && rest.ends_with(".txt"));
+        if is_version && file_name.strip_prefix(&prefix) == Some(keep.as_str()) {
             continue;
         }
-        // `<md5>.txt` is exactly 36 characters; anything else under the stem
-        // prefix (a directory, another file shape) is not a cache version.
-        if rest.len() == 36 && rest.ends_with(".txt") {
+        if is_version || is_legacy {
             let _ = fs::remove_file(entry.path());
         }
     }
@@ -255,8 +291,8 @@ fn validate_pdf(pdf: &Path) -> Result<()> {
     Ok(())
 }
 
-fn cached_text(root: &Path, stem: &std::ffi::OsStr, checksum: &str) -> Option<String> {
-    let path = content_path(root, stem, checksum);
+fn cached_text(root: &Path, pdf: &Path, checksum: &str) -> Option<String> {
+    let path = content_path(root, pdf, checksum);
     let metadata = fs::metadata(&path).ok()?;
     if !metadata.is_file() {
         return None;
@@ -301,6 +337,26 @@ fn file_md5(path: &Path) -> Result<String> {
         return Ok(entry.checksum.clone());
     }
 
+    let hex = hash_file(path)?;
+    if let (Some(len), Ok(mut cache)) = (len, checksum_cache().lock()) {
+        cache.insert(
+            path.to_path_buf(),
+            ChecksumEntry {
+                len,
+                modified,
+                checksum: hex.clone(),
+            },
+        );
+    }
+    Ok(hex)
+}
+
+/// Hash the file as it is right now, bypassing the checksum memo.
+///
+/// The TOCTOU recheck after `pdftotext` runs must observe the current
+/// bytes: a memo hit would return the pre-extraction checksum and
+/// silently pass the guard.
+fn hash_file(path: &Path) -> Result<String> {
     let mut file = fs::File::open(path).map_err(|error| {
         Error::Command(format!("failed to open PDF '{}': {error}", path.display()))
     })?;
@@ -319,16 +375,6 @@ fn file_md5(path: &Path) -> Result<String> {
     let mut hex = String::with_capacity(32);
     for byte in hasher.finalize() {
         let _ = write!(hex, "{byte:02x}");
-    }
-    if let (Some(len), Ok(mut cache)) = (len, checksum_cache().lock()) {
-        cache.insert(
-            path.to_path_buf(),
-            ChecksumEntry {
-                len,
-                modified,
-                checksum: hex.clone(),
-            },
-        );
     }
     Ok(hex)
 }

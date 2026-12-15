@@ -112,6 +112,19 @@ fn normalize_path(path: &std::path::Path) -> PathBuf {
 /// empty list. Results are sorted by file name in byte order. Takes only the
 /// paths it reads so the caller can move it into
 /// [`tokio::task::spawn_blocking`].
+/// A document name the `trace32://docs/<name>` reader will serve.
+///
+/// Kept next to the tool listing so both surfaces agree: a colon is a
+/// drive/stream qualifier and separators are path components, so files with
+/// such names exist on disk but can never be read as a resource.
+pub(crate) fn valid_document_name(name: &str) -> bool {
+    !name.is_empty()
+        && !name.contains('/')
+        && !name.contains('\\')
+        && !name.contains(':')
+        && name.to_ascii_lowercase().ends_with(".pdf")
+}
+
 fn scan_docs_in(t32_dir: &std::path::Path, cache: &PdfCache) -> Vec<DocEntry> {
     let pdf_dir = normalize_path(&t32_dir.join("pdf"));
     let mut docs = Vec::new();
@@ -134,10 +147,16 @@ fn scan_docs_in(t32_dir: &std::path::Path, cache: &PdfCache) -> Vec<DocEntry> {
         {
             continue;
         }
-        let Some(file_name) = path.file_name() else {
+        let Some(file_name) = path.file_name().and_then(|name| name.to_str()) else {
             continue;
         };
-        let name = file_name.to_string_lossy().into_owned();
+        // Advertise only names the resource reader accepts (the MCP resource
+        // listing already filters the same way; non-UTF-8 names are skipped
+        // by both).
+        if !valid_document_name(file_name) {
+            continue;
+        }
+        let name = file_name.to_owned();
         let Ok(metadata) = entry.metadata() else {
             continue;
         };
@@ -217,17 +236,20 @@ pub fn search_trace32_docs(context: ToolContext, arguments: Value) -> ToolFuture
 
         // Both the directory scan and the `pdftotext` extraction are blocking;
         // keep both off the async runtime (CLAUDE.md rule 3).
-        let matches = tokio::task::spawn_blocking(move || {
+        let (matches, failed, total) = tokio::task::spawn_blocking(move || {
             let cache = match program {
                 Some(program) => PdfCache::with_pdftotext(cache_dir, program),
                 None => PdfCache::new(cache_dir),
             };
             let docs = scan_docs_in(&t32_dir, &cache);
+            let total = docs.len();
             let mut matches = Vec::new();
+            let mut failed = 0usize;
             for doc in docs {
                 // A document that cannot be extracted is skipped; the other
                 // results are still returned.
                 let Ok(text) = cache.extract(&doc.pdf_path) else {
+                    failed += 1;
                     continue;
                 };
                 let snippets = snippets_for(&text, &search_query);
@@ -238,10 +260,18 @@ pub fn search_trace32_docs(context: ToolContext, arguments: Value) -> ToolFuture
                     matches.push((doc, snippets));
                 }
             }
-            matches
+            (matches, failed, total)
         })
         .await
         .map_err(|error| Error::Connection(format!("document search task failed: {error}")))?;
+        // A query that returns nothing because every extraction failed is
+        // indistinguishable from "not found" for the caller; leave a trace
+        // so an operator can see the extraction pipeline is broken.
+        if failed > 0 && matches.is_empty() && total > 0 {
+            tracing::warn!(
+                "document search matched none of {total} documents: {failed} extraction(s) failed"
+            );
+        }
 
         let mut results = Vec::with_capacity(matches.len());
         for (doc, snippets) in matches {
