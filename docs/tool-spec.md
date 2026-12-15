@@ -378,7 +378,7 @@ Instances
 | `enabled` | bool | `set_breakpoint_at_symbol`：恒为 `true` |
 | `error` | string | `evaluate_expression`：求值失败原因（成功结果内字段） |
 | `fallback` | string | `go_return` 退化时：`"go_up"` |
-| `fields` | object | `snoop_pc`：记录行按表头列解析的单元格（列数不符时为空对象） |
+| `fields` | object | `snoop_pc`：记录行按表头列解析的单元格（无法按已知布局解析时为空对象） |
 | `files` | array | `list_per_files`：PER 文件对象数组 |
 | `filter` | string | `list_functions`/`list_global_variables`：实际过滤串 |
 | `found` | bool | `search_memory`：是否找到 |
@@ -3045,7 +3045,7 @@ PRACTICE 代码），仅 `unrestricted` 可用。
 **成功结果**
 
 ```json
-{"mode":"PC","duration_ms":2000,"columns":["record","run","address","cycle","data","symbol","ti.back"],"records":[{"fields":{"record":"1","run":"RUN","address":"0x000000000040048C","cycle":"4231","data":"0x0000000000000000","symbol":"main","ti.back":"0x0000000000400480"},"raw":"        1*RUN*0x000000000040048C*  4231*0x0000000000000000*main*0x0000000000400480"}],"bytes_read":1234,"truncated":false}
+{"mode":"PC","duration_ms":2000,"columns":["record","run","address","cycle","data","symbol","ti.back"],"records":[{"fields":{"record":"-0000007552","run":"0","address":"R:0007799C","cycle":"snoop","data":"","symbol":"","ti.back":""},"raw":"-0000007552* 0*              R:0007799C snoop"},{"fields":{"record":"-0000007550","run":"0","address":"R:0007799C","cycle":"snoop","data":"","symbol":"","ti.back":"555.238us"},"raw":"-0000007550* 0*              R:0007799C snoop                                                     555.238us"}],"bytes_read":4095,"truncated":true}
 ```
 
 - `mode`：恒 `"PC"`（程序计数器采样）。
@@ -3057,10 +3057,25 @@ PRACTICE 代码），仅 `unrestricted` 可用。
 - `note`：仅在 `records` 为空时出现，提示目标可能 down/未运行或不支持 SNOOPer
   （先查 `get_state`）。
 
-**宽容解析**：记录行的运行态格式尚未在真机观测到（探测时板卡物理层不通），解析
-不做硬性列格式断言——列数与表头不符的行只保留 `raw`（`fields` 为空对象），原始行
-始终不丢；表头行缺失时不产出记录（结果带 `note`）。板卡恢复在线后补真机样本回填
-本节（见 docs/live-verification-report.md §20.3）。
+**运行态记录格式（真机观测，2026-12-15，T32 R.2023.02）**：记录行如
+`-0000007552* 0*              R:0007799C snoop ... 555.238us`——只有 `record`
+与 `run` 之后带 `*` 分隔符，其余列按表头列位对齐；`run` 为核编号（0/1，SMP
+双核），`address` 为 `R:<hex>`（PC 采样值），PC 模式下 `cycle` 恒为 `snoop`、
+`data` 为空；未加载符号时 `symbol` 为空；`ti.back` 形如 `555.238us`（最早的
+若干条记录可能没有该值）。解析按表头列宽切分并把各列映射回 `fields`（最后一列
+`ti.back` 取到行尾，以容纳比表头更宽的时间文本）；列数与表头一致的行仍按 `*`
+分列。
+
+**宽容解析**：不符合上述两种布局的行只保留 `raw`（`fields` 为空对象），原始行
+始终不丢；表头行缺失时不产出记录（结果带 `note`）。真机样本与断言见
+`src/tools/snoop.rs` 的 `parse_maps_the_live_running_state_pc_rows`、报告
+docs/live-verification-report.md §22。
+
+**已知 T32 稳定性观测（2026-12-15）**：T32 R.2023.02 在本机对 `SNOOPer.List`
+窗口以 `requested=16000` 读取（经 `get_window_content` 探针）时出现 `t32marm.exe`
+崩溃（Windows 应用事件异常代码 `0xc0000409`），随后 Remote API 端口关闭；默认
+`requested=4096` 的运行态采样正常。调查期间建议保持默认值，需要更多记录时用
+`offset` 分页而不是加大单次读取。
 
 **错误**
 

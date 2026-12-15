@@ -39,16 +39,19 @@ const SNOOP_LIST_COMMAND: &str = "SNOOPer.List";
 /// records.
 ///
 /// The shape follows the live-observed window (docs/live-verification-
-/// report.md §20): a `B::SNOOPer.List` echo line, one header line whose
-/// first cell is `record`, a `-`/`*` separator, then data rows with
-/// `*`-separated cells (empty rows are all spaces plus a trailing `*`).
-/// Parsing is lenient by design — the record-row layout has not been
-/// observed on a running target yet, so a row that does not split into
-/// the header's column count is kept verbatim (`fields` empty) and the
-/// raw line is always part of the record. Without a header line no
-/// records are extracted (the caller reports a note instead).
+/// report.md §20 and §22): a `B::SNOOPer.List` echo line, one header line
+/// whose first cell is `record`, a `-`/`*` separator, then data rows.
+/// Header cells are separated by `*`; live PC-mode record rows carry only
+/// the first two separators (`record*run*...`) and the remaining cells line
+/// up under the header's column positions. Those rows are mapped back to
+/// the header column names by fixed-width slicing, with the last column
+/// (`ti.back`) allowed to run past the header's width to the end of the
+/// line. Rows that do not match either layout are kept verbatim with empty
+/// `fields`, and the raw line is always part of the record. Without a
+/// header line no records are extracted (the caller reports a note).
 pub fn parse_snoop_list(text: &str) -> (Vec<String>, Vec<Value>) {
     let mut columns: Vec<String> = Vec::new();
+    let mut spans: Vec<(usize, usize)> = Vec::new();
     let mut records: Vec<Value> = Vec::new();
     for line in text.split('\n') {
         let line = line.trim_end_matches('\r');
@@ -66,11 +69,15 @@ pub fn parse_snoop_list(text: &str) -> (Vec<String>, Vec<Value>) {
             // The header names the columns once; its first cell is
             // `record` on the live debugger.
             if cells.first() == Some(&"record") {
-                columns = cells
-                    .into_iter()
-                    .filter(|cell| !cell.is_empty())
-                    .map(str::to_owned)
-                    .collect();
+                let chars: Vec<char> = line.chars().collect();
+                for (start, end) in header_spans(&chars) {
+                    let name: String = chars.get(start..end).unwrap_or(&[]).iter().collect();
+                    let name = name.trim();
+                    if !name.is_empty() {
+                        columns.push(name.to_owned());
+                        spans.push((start, end));
+                    }
+                }
             }
             continue;
         }
@@ -82,18 +89,102 @@ pub fn parse_snoop_list(text: &str) -> (Vec<String>, Vec<Value>) {
         if cells.iter().all(|cell| cell.is_empty()) {
             continue;
         }
-        if cells.len() == columns.len() {
-            let fields: serde_json::Map<String, Value> = columns
-                .iter()
-                .zip(&cells)
-                .map(|(name, cell)| (name.clone(), Value::from(*cell)))
-                .collect();
-            records.push(json!({"fields": Value::Object(fields), "raw": line}));
+        let fields = if cells.len() == columns.len() {
+            Some(
+                columns
+                    .iter()
+                    .zip(&cells)
+                    .map(|(name, cell)| (name.clone(), Value::from(*cell)))
+                    .collect::<serde_json::Map<String, Value>>(),
+            )
         } else {
-            records.push(json!({"fields": {}, "raw": line}));
+            parse_fixed_width_row(line, &columns, &spans)
+        };
+        match fields {
+            Some(fields) => records.push(json!({"fields": Value::Object(fields), "raw": line})),
+            None => records.push(json!({"fields": {}, "raw": line})),
         }
     }
     (columns, records)
+}
+
+/// Column ranges of a `*`-delimited table header, in character indices.
+fn header_spans(chars: &[char]) -> Vec<(usize, usize)> {
+    let mut spans = Vec::new();
+    let mut start = 0;
+    for (index, ch) in chars.iter().enumerate() {
+        if *ch == '*' {
+            spans.push((start, index));
+            start = index + 1;
+        }
+    }
+    spans.push((start, chars.len()));
+    spans
+}
+
+/// Map a live PC-mode record row onto the header's columns.
+///
+/// Live rows look like `-0000007552* 0*              R:0007799C snoop ...
+/// 555.238us`: only the `record` and `run` cells are separated by `*`, and
+/// the address/cycle/data/symbol/ti.back cells sit at the header's column
+/// positions. The last column can be wider than its header cell, so it runs
+/// to the end of the line. Returns `None` when the row does not have this
+/// shape, so the caller keeps the raw line with empty `fields`.
+fn parse_fixed_width_row(
+    line: &str,
+    columns: &[String],
+    spans: &[(usize, usize)],
+) -> Option<serde_json::Map<String, Value>> {
+    if columns.first().map(String::as_str) != Some("record")
+        || columns.get(1).map(String::as_str) != Some("run")
+        || columns.len() != spans.len()
+    {
+        return None;
+    }
+    let chars: Vec<char> = line.chars().collect();
+    let cells: Vec<&str> = line.split('*').map(str::trim).collect();
+    if cells.len() != 3 || line.matches('*').count() != 2 {
+        return None;
+    }
+    let record = cells[0];
+    let run = cells[1];
+    let record_digits = record.strip_prefix('-').unwrap_or(record);
+    if record_digits.is_empty() || !record_digits.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    if !run.is_empty() && !run.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+
+    let mut fields = serde_json::Map::new();
+    for (index, (name, &(start, header_end))) in columns.iter().zip(spans).enumerate() {
+        let end = if index == columns.len() - 1 {
+            chars.len()
+        } else {
+            header_end.min(chars.len())
+        };
+        let value = if start >= end {
+            String::new()
+        } else {
+            chars[start..end].iter().collect::<String>()
+        };
+        // A live row ends its `run` cell with the second `*`, one column
+        // before the header's next separator; trimming it is a no-op for
+        // the other cells unless their value legitimately ends with '*'.
+        let value = value.trim().trim_end_matches('*').trim().to_owned();
+        fields.insert(name.clone(), Value::from(value));
+    }
+    if fields.get("record").and_then(Value::as_str) != Some(record)
+        || fields.get("run").and_then(Value::as_str) != Some(run)
+    {
+        return None;
+    }
+    // A row that yields nothing beyond record/run is not a useful capture;
+    // treating it as a fixed-width record could mis-map unrelated content.
+    let has_rest = fields.iter().any(|(name, value)| {
+        name != "record" && name != "run" && value.as_str().is_some_and(|value| !value.is_empty())
+    });
+    has_rest.then_some(fields)
 }
 
 /// Sample where a hung target is executing (SNOOPer in PC mode).
@@ -214,5 +305,44 @@ mod tests {
         let (columns, records) = parse_snoop_list(text);
         assert!(columns.is_empty());
         assert!(records.is_empty());
+    }
+
+    #[test]
+    fn parse_maps_the_live_running_state_pc_rows() {
+        // Verbatim rows captured from the live debugger (Cortex-A53 pair,
+        // PC mode, 2026-12-15; docs/live-verification-report.md section 22).
+        let text = window(&[
+            "-0000007552* 0*              R:0007799C snoop",
+            "-0000007550* 0*              R:0007799C snoop                                                     555.238us",
+            "-0000007549* 1*              R:000779A8 snoop                                                     548.660us",
+        ]);
+        let (columns, records) = parse_snoop_list(&text);
+        assert_eq!(
+            columns,
+            [
+                "record", "run", "address", "cycle", "data", "symbol", "ti.back"
+            ]
+        );
+        assert_eq!(records.len(), 3);
+        assert_eq!(records[0]["fields"]["record"], json!("-0000007552"));
+        assert_eq!(records[0]["fields"]["run"], json!("0"));
+        assert_eq!(records[0]["fields"]["address"], json!("R:0007799C"));
+        assert_eq!(records[0]["fields"]["cycle"], json!("snoop"));
+        assert_eq!(records[0]["fields"]["data"], json!(""));
+        assert_eq!(records[0]["fields"]["symbol"], json!(""));
+        assert_eq!(records[0]["fields"]["ti.back"], json!(""));
+        assert_eq!(
+            records[0]["raw"],
+            json!("-0000007552* 0*              R:0007799C snoop")
+        );
+        assert_eq!(records[1]["fields"]["ti.back"], json!("555.238us"));
+        assert_eq!(records[2]["fields"]["run"], json!("1"));
+        assert_eq!(records[2]["fields"]["ti.back"], json!("548.660us"));
+        assert_eq!(
+            records[2]["raw"],
+            json!(
+                "-0000007549* 1*              R:000779A8 snoop                                                     548.660us"
+            )
+        );
     }
 }

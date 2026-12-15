@@ -192,9 +192,11 @@ fn list_window_text(rows: &[&str]) -> String {
 
 #[tokio::test]
 async fn snoop_pc_drives_the_documented_sequence_and_parses_records() {
+    // Verbatim rows from the live debugger (Cortex-A53 pair, PC mode): only
+    // `record` and `run` are `*`-separated; the rest aligns under the header.
     let rows = [
-        "        1*RUN*0x000000000040048C*  4231*0x0000000000000000*main                             *0x0000000000400480",
-        "        2*RUN*0x0000000000400490*  4232*0x0000000000000000*loop_wait                        *0x000000000040048C",
+        "-0000007552* 0*              R:0007799C snoop",
+        "-0000007550* 0*              R:0007799C snoop                                                     555.238us",
     ];
     let window = list_window_text(&rows);
     let expected = window.clone();
@@ -250,17 +252,17 @@ async fn snoop_pc_drives_the_documented_sequence_and_parses_records() {
     assert_eq!(
         records[0]["fields"],
         json!({
-            "record": "1",
-            "run": "RUN",
-            "address": "0x000000000040048C",
-            "cycle": "4231",
-            "data": "0x0000000000000000",
-            "symbol": "main",
-            "ti.back": "0x0000000000400480",
+            "record": "-0000007552",
+            "run": "0",
+            "address": "R:0007799C",
+            "cycle": "snoop",
+            "data": "",
+            "symbol": "",
+            "ti.back": "",
         })
     );
     assert_eq!(records[0]["raw"], json!(rows[0]));
-    assert_eq!(records[1]["fields"]["symbol"], json!("loop_wait"));
+    assert_eq!(records[1]["fields"]["ti.back"], json!("555.238us"));
     assert_eq!(value["truncated"], json!(false));
     assert!(
         value.get("note").is_none(),
