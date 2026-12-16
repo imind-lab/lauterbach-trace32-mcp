@@ -1227,3 +1227,102 @@ tool handler 与 `RclClient`，`localhost:20000`）复现 bug #11 的
 `SYStem.Up` 恢复路径与 bug #11 修复分支不是同一路径，不能替代其验证。
 临时探针与临时文档抽取文件均已清理；最终目标状态为 stopped、PC=0x800d898，
 调试访问正常。
+## 23. 2026-12-16 第十五轮：目标板与 T32 再度断电重启后的 62 工具全量真机验证
+
+用户要求：目标板断电重启、T32 重启后再次全部真机验证。本轮模式与第十四轮
+（§22）相同：62 工具全量 harness（含真实写入）+ 运行态 `snoop_pc`/`break_` 定向
+复验；期间发现并修复 `snoop_pc` 对 `symbol` 列有内容记录行的解析缺口（§23.5）。
+
+### 23.1 物理层恢复与目标状态
+
+- T32 重启后在线（t32marm pid 30712，09:15:50 启动），`localhost:20000` 可达；
+  `integration_t32` 的 connect/ping/state 测试通过。
+- 目标板断电重启后从 flash 自启动固件；harness 首次接触时目标停在 coredump 路径
+  （`tx_list_remove_entry`/list.c:64、`dump_to_flash`/coredump.c:336），reset 后
+  PC=0x200800（`aer_rec_count_list_ctrl+0x1080`）。调试访问健康。
+- 沿用 §22.7 的最小 bring-up CMM（`%TEMP%\t32-min-bringup.cmm` 重建：板级配置 +
+  `jtagclock 5MHz`/`CortexA53`/`CoreNumber 2.`/DAP/CTI/APBACCESSPORT 0/
+  AXIACCESSPORT 1 + `SYStem.UP` + `Data.LOAD.Elf D:\yunduh_asic.elf /NoCODE` +
+  两核 `register.set pc 0x4` + `ENDDO`；无 OCM 写/全量加载）。
+
+### 23.2 62 工具全量 harness（T32_LIVE_WRITES=1，两次）
+
+- **第 1 次（30.53 s）**：PASS=47/ERROR=17/SKIP=1/TIMEOUT=0——断电重启后首次
+  接触不稳定，与 §22.7 首轮（45/19/1）的历史模式一致，判定为已知首轮不稳定，
+  不作回归依据（详细判定因 pwsh 输出截尾丢失）。
+- **第 2 次（42.39 s，完整日志 `%TEMP%\live_harness_round15.log`）**：
+  **PASS=61/ERROR=3/SKIP=1/TIMEOUT=0**，12 个 bring-up 周期全部 Script completed。
+  3 个 ERROR 均为已知契约路径：`go_up`/`go_return`（"no such stack frame"——
+  停在无可用栈帧的 coredump 循环位置）+ `run_lua_script`（T32_ERR_STD_FATAL，
+  无 Lua 构建）。`read_variable`/`write_variable` 本轮通过（/NoCODE 符号已加载）；
+  `snoop_pc` 在 harness 内 0 条记录（采样时刻目标已 halted，带 note，符合契约）。
+
+### 23.3 首次真机触发 `run_until` 超时后的 follow-up Break 失败路径
+
+第 2 次 harness 的 `run_until(main)`（10 s 超时）之后，follow-up `break_`
+（`break_with_retries`，3 次尝试 × 100 ms 间隔）失败，目标保持 running
+（get_state=3）；结果带 `RUN_UNTIL_BREAK_FAILED_NOTE`，随后同 section 的
+`get_context`/`snapshot` 按契约正常降级（runnable 字段空缺），最终 `reset_cpu`
+恢复 stopped。这是 bug #8/#11 家族失效模式（运行态 Break 持续被拒）在 62 工具
+harness 中的**首次真机触发**，降级行为与契约完全一致。注意事项：
+
+- 该事件为间歇性：第 1 次 harness 与本轮定向探针（§23.4 Phase E）中 `run_until`
+  超时后的 follow-up break 均成功；无法按需复现。
+- 失败的具体错误文本未捕获（note 不含 detail，harness 判定只记录 note 类型）；
+  如需进一步定位，需要专用探针在 `run_until` 超时后立即抓取 `Break` 的原始错误。
+- 结合 §22.8：bug #11 的"运行态停机被拒"至此已在真机出现过一次（本轮 harness，
+  间歇性），其持久拒绝/停机专属信封分支的重试耗尽路径已真机走通；但触发条件
+  仍不可控，继续保留"间歇性、无法按需复现"的定性。
+
+### 23.4 定向探针（`tmp_round15_probe`，15.15 s，全部通过）
+
+探针起点 stopped、PC=4（harness reset_cpu 后）：
+
+- **Phase A**：`go` → 1 s → 裸 `client.execute("Break")`（不经 `break_` 工具层）
+  → **Ok，64 ms**，无拒绝；halted。
+- **Phase B**：运行态 `snoop_pc duration 0.5` → **37 条记录**（34 条带 ti.back，
+  ~535–553 µs），全部为 `R:00200800 snoop aer_rec_count_list_ctrl+0x1080`——
+  运行位置与 §22.2 的 R:000779B0（coredump 循环）不同，本轮固件从 flash 启动后
+  停留在 `aer_rec_count_list_ctrl+0x1080`；双核 0/1 交替采样正常。
+- **Phase C**：运行态 `break_` → 24 ms 一次成功（halted，PC=0x200800）。
+- **Phase D**：10 轮 `go`→`break_` 循环全部成功（go 15–16 ms、break 95–99 ms，
+  每轮 halted 于 PC=0x200800）。
+- **Phase E**：`run_until main timeout 10` → 10089 ms 超时，本次 follow-up break
+  **成功**（`RUN_UNTIL_TIMEOUT_NOTE`，halted PC=0x200800）——§23.3 的 break
+  失败未复现。
+- 终态 stopped、PC=0x200800（2099200），调试访问正常。
+
+### 23.5 发现并修复：`snoop_pc` 对 `symbol` 列有内容记录行的解析缺口
+
+Phase B 的记录 `fields` 为空对象（§22.7 中该映射是在线的）。抓取
+`SNOOPer.List` 原始窗口文本比对定位：
+
+- 表头 `*` 分隔符位于字符位 11/15/39/47/64/96（7 列）；
+- 本轮真机行 `*` 位于 11/14/65——**`symbol` 列有内容时行内在该列前多出第 3 个
+  `*`**，且落在 `symbol` 列表头 span 的起始位置（§22.2 的行 symbol 为空，只有
+  前 2 个 `*`）；
+- 原 `parse_fixed_width_row` 要求行内恰好 2 个 `*`，把这类真实记录行整个拒绝，
+  落入宽容回退（`fields:{}`、保留 `raw`，不崩溃——回退行为符合契约，但映射缺失）。
+
+按表头 span 逐列切片验证（record/run/address/cycle/data/symbol/ti.back 全部
+正确命中，仅需从切片值两端剔除 `*`）后，按规范 + TDD 修复：
+
+1. **Red**：`parse_maps_live_rows_with_populated_symbol`——3 条 2026-12-16 真机
+   verbatim 样本（含无 ti.back 与带 552.942 µs 两种），断言 7 列全部映射；
+2. **Green**：守卫放宽为"至少 record/run/剩余区段"（`cells.len() >= 3`，数字校验与
+   record/run 位置复现校验仍拒绝其他形态），切片值改为两端 `trim_matches('*')`；
+3. 既有 5 个解析测试（含 §22.2 真机样本）无回归，`docs/tool-spec.md` §snoop_pc
+   运行态记录格式补充 2026-12-16 观测与样本行；
+4. **真机在线复验**：修复后重跑探针，`snoop_pc` 运行态记录 `fields` 完整填充
+   （`record/run/address/cycle/data/symbol/ti.back` 全部在线映射成功）。
+
+### 23.6 门槛与结论
+
+- `cargo test` 全绿（含新增解析测试）、`cargo clippy --all-targets -- -D warnings`
+  与 `cargo fmt --check` 通过。
+- 结论：第十五轮（断电重启后）62 工具全量真机验证无回归；`run_until` 超时后
+  follow-up Break 失败路径首次真机触发且契约降级正确（间歇性、未复现）；
+  `snoop_pc` 发现并修复 `symbol` 列有内容行的解析缺口，真机在线复验通过；
+  `break_` 在健康目标上全部一次成功（裸 Break 64 ms、10 轮循环 95–99 ms）。
+  临时探针与临时文件已清理；最终目标状态 stopped、PC=0x200800，调试访问正常。
+

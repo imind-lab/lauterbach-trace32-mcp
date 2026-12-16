@@ -7,7 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- `snoop_pc` 运行态记录的 `fields` 映射覆盖 `symbol` 列有内容的行（真机观测
+  2026-12-16）：此类行在 `symbol` 列前多一个 `*` 分隔符，落在该列表头 span
+  起始处；解析按表头列位切分并从映射值两端剔除 `*`，此前这类行只保留 `raw`
+  （`fields` 为空对象）。样本与断言见 `src/tools/snoop.rs`
+  `parse_maps_live_rows_with_populated_symbol`、
+  `docs/live-verification-report.md` §23。
+
 ### Added
+- 真机验证（2026-12-16 第十五轮，目标板与 T32 再度断电重启）：物理层恢复后
+  62 工具全量 harness（含真实写入，最小 bring-up CMM）两轮——首轮 47/17/1
+  （断电重启后首次接触不稳定，与 §22.7 模式一致）、干净轮 **61/3/1** 无超时
+  无回归（3 个 ERROR 均为已知契约路径）；**`run_until` 超时后 follow-up Break
+  失败路径（`RUN_UNTIL_BREAK_FAILED_NOTE`）首次真机触发**——目标保持 running、
+  get_context/snapshot 契约降级正确、`reset_cpu` 恢复；间歇性且未复现（定向
+  探针与首轮 harness 中同一分支 break 均成功）。定向探针：裸 `Break` 64 ms 无
+  拒绝、运行态 `snoop_pc` 37 条双核记录（新位置 `aer_rec_count_list_ctrl+0x1080`）、
+  10 轮 go/break 全部成功、`run_until` 超时分支 follow-up break 成功。报告见
+  `docs/live-verification-report.md` §23。
 - 真机验证（2026-12-15 bug #11 故障态复现补测）：健康目标上 60 余次 `go`/`break_`
   （go-on-running、4 次跨会话重连、双客户端、50 轮零延迟、60 s 持续运行）中
   `break_` 均首次成功，原始"target running 拒绝 Break"仍未复现；确认本板

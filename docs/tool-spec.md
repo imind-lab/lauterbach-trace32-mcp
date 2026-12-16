@@ -3058,18 +3058,22 @@ PRACTICE 代码），仅 `unrestricted` 可用。
   （先查 `get_state`）。
 
 **运行态记录格式（真机观测，2026-12-15，T32 R.2023.02）**：记录行如
-`-0000007552* 0*              R:0007799C snoop ... 555.238us`——只有 `record`
+`-0000007552* 0*              R:0007799C snoop ... 555.238us`——`record`
 与 `run` 之后带 `*` 分隔符，其余列按表头列位对齐；`run` 为核编号（0/1，SMP
 双核），`address` 为 `R:<hex>`（PC 采样值），PC 模式下 `cycle` 恒为 `snoop`、
 `data` 为空；未加载符号时 `symbol` 为空；`ti.back` 形如 `555.238us`（最早的
 若干条记录可能没有该值）。解析按表头列宽切分并把各列映射回 `fields`（最后一列
 `ti.back` 取到行尾，以容纳比表头更宽的时间文本）；列数与表头一致的行仍按 `*`
-分列。
+分列。**真机补充观测（2026-12-16）**：`symbol` 列有内容时，行内会在该列前多出
+一个 `*` 分隔符（落在该列表头 span 的起始位置），切分后从映射值两端剔除 `*`；
+此类行同样按表头列位映射，样本行如
+`-0000002000* 0*              R:00200800 snoop                    *aer_rec_count_list_ctrl+0x1080`。
 
 **宽容解析**：不符合上述两种布局的行只保留 `raw`（`fields` 为空对象），原始行
 始终不丢；表头行缺失时不产出记录（结果带 `note`）。真机样本与断言见
-`src/tools/snoop.rs` 的 `parse_maps_the_live_running_state_pc_rows`、报告
-docs/live-verification-report.md §22。
+`src/tools/snoop.rs` 的 `parse_maps_the_live_running_state_pc_rows` 与
+`parse_maps_live_rows_with_populated_symbol`、报告
+docs/live-verification-report.md §22/§23。
 
 **已知 T32 稳定性观测（2026-12-15）**：T32 R.2023.02 在本机对 `SNOOPer.List`
 窗口以 `requested=16000` 读取（经 `get_window_content` 探针）时出现 `t32marm.exe`

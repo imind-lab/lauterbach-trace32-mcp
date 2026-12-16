@@ -41,14 +41,16 @@ const SNOOP_LIST_COMMAND: &str = "SNOOPer.List";
 /// The shape follows the live-observed window (docs/live-verification-
 /// report.md §20 and §22): a `B::SNOOPer.List` echo line, one header line
 /// whose first cell is `record`, a `-`/`*` separator, then data rows.
-/// Header cells are separated by `*`; live PC-mode record rows carry only
-/// the first two separators (`record*run*...`) and the remaining cells line
-/// up under the header's column positions. Those rows are mapped back to
-/// the header column names by fixed-width slicing, with the last column
-/// (`ti.back`) allowed to run past the header's width to the end of the
-/// line. Rows that do not match either layout are kept verbatim with empty
-/// `fields`, and the raw line is always part of the record. Without a
-/// header line no records are extracted (the caller reports a note).
+/// Header cells are separated by `*`; live PC-mode record rows always start
+/// with the first two separators (`record*run*...`) and the remaining cells
+/// line up under the header's column positions. Extra separators can appear
+/// inside that region (a populated `symbol` column is preceded by one), so
+/// the row is mapped back to the header column names by fixed-width slicing
+/// that trims `*` at the cell edges, with the last column (`ti.back`) allowed
+/// to run past the header's width to the end of the line. Rows that do not
+/// match either layout are kept verbatim with empty `fields`, and the raw
+/// line is always part of the record. Without a header line no records are
+/// extracted (the caller reports a note).
 pub fn parse_snoop_list(text: &str) -> (Vec<String>, Vec<Value>) {
     let mut columns: Vec<String> = Vec::new();
     let mut spans: Vec<(usize, usize)> = Vec::new();
@@ -125,11 +127,15 @@ fn header_spans(chars: &[char]) -> Vec<(usize, usize)> {
 /// Map a live PC-mode record row onto the header's columns.
 ///
 /// Live rows look like `-0000007552* 0*              R:0007799C snoop ...
-/// 555.238us`: only the `record` and `run` cells are separated by `*`, and
-/// the address/cycle/data/symbol/ti.back cells sit at the header's column
-/// positions. The last column can be wider than its header cell, so it runs
-/// to the end of the line. Returns `None` when the row does not have this
-/// shape, so the caller keeps the raw line with empty `fields`.
+/// 555.238us`: the `record` and `run` cells are separated by `*`, and the
+/// address/cycle/data/symbol/ti.back cells sit at the header's column
+/// positions. Additional `*` separators can appear inside the remaining
+/// region (live-observed 2026-12-16: a populated `symbol` column is preceded
+/// by one, landing at the start of the symbol column's header span); they are
+/// trimmed from the sliced values. The last column can be wider than its
+/// header cell, so it runs to the end of the line. Returns `None` when the
+/// row does not have this shape, so the caller keeps the raw line with empty
+/// `fields`.
 fn parse_fixed_width_row(
     line: &str,
     columns: &[String],
@@ -143,7 +149,10 @@ fn parse_fixed_width_row(
     }
     let chars: Vec<char> = line.chars().collect();
     let cells: Vec<&str> = line.split('*').map(str::trim).collect();
-    if cells.len() != 3 || line.matches('*').count() != 2 {
+    // At least `record`, `run`, and the remaining region; extra separators
+    // inside the region are fine (see the doc comment). The digit checks and
+    // the positional record/run reproduction below reject other shapes.
+    if cells.len() < 3 {
         return None;
     }
     let record = cells[0];
@@ -168,10 +177,12 @@ fn parse_fixed_width_row(
         } else {
             chars[start..end].iter().collect::<String>()
         };
-        // A live row ends its `run` cell with the second `*`, one column
-        // before the header's next separator; trimming it is a no-op for
-        // the other cells unless their value legitimately ends with '*'.
-        let value = value.trim().trim_end_matches('*').trim().to_owned();
+        // A live row's separators land inside the sliced cells: the second
+        // `*` ends the `run` cell one column before the header's next
+        // separator, and (live-observed 2026-12-16) a separator before a
+        // populated `symbol` column starts that column's span. Trimming `*`
+        // at both ends is a no-op for cells whose value has none.
+        let value = value.trim().trim_matches('*').trim().to_owned();
         fields.insert(name.clone(), Value::from(value));
     }
     if fields.get("record").and_then(Value::as_str) != Some(record)
@@ -342,6 +353,50 @@ mod tests {
             records[2]["raw"],
             json!(
                 "-0000007549* 1*              R:000779A8 snoop                                                     548.660us"
+            )
+        );
+    }
+
+    #[test]
+    fn parse_maps_live_rows_with_populated_symbol() {
+        // Verbatim rows captured from the live debugger (Cortex-A53 pair,
+        // PC mode, 2026-12-16; docs/live-verification-report.md section 23):
+        // with the symbol column populated the row carries a third `*`
+        // separator before the symbol, and that separator lands at the start
+        // of the symbol column's header span.
+        let text = window(&[
+            "-0000002000* 0*              R:00200800 snoop                    *aer_rec_count_list_ctrl+0x1080",
+            "-0000001999* 1*              R:00200800 snoop                    *aer_rec_count_list_ctrl+0x1080",
+            "-0000001998* 0*              R:00200800 snoop                    *aer_rec_count_list_ctrl+0x1080  552.942us",
+        ]);
+        let (columns, records) = parse_snoop_list(&text);
+        assert_eq!(
+            columns,
+            [
+                "record", "run", "address", "cycle", "data", "symbol", "ti.back"
+            ]
+        );
+        assert_eq!(records.len(), 3);
+        assert_eq!(records[0]["fields"]["record"], json!("-0000002000"));
+        assert_eq!(records[0]["fields"]["run"], json!("0"));
+        assert_eq!(records[0]["fields"]["address"], json!("R:00200800"));
+        assert_eq!(records[0]["fields"]["cycle"], json!("snoop"));
+        assert_eq!(records[0]["fields"]["data"], json!(""));
+        assert_eq!(
+            records[0]["fields"]["symbol"],
+            json!("aer_rec_count_list_ctrl+0x1080")
+        );
+        assert_eq!(records[0]["fields"]["ti.back"], json!(""));
+        assert_eq!(records[1]["fields"]["run"], json!("1"));
+        assert_eq!(
+            records[1]["fields"]["symbol"],
+            json!("aer_rec_count_list_ctrl+0x1080")
+        );
+        assert_eq!(records[2]["fields"]["ti.back"], json!("552.942us"));
+        assert_eq!(
+            records[0]["raw"],
+            json!(
+                "-0000002000* 0*              R:00200800 snoop                    *aer_rec_count_list_ctrl+0x1080"
             )
         );
     }
