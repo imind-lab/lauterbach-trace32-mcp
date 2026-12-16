@@ -10,6 +10,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 ### Changed
+- release 工作流：macOS runner 由已退役的 `macos-14` 更换为 `macos-15`；新增
+  `workflow_dispatch` 仅构建入口（publish 只在 `v*` tag 上运行），手动运行用
+  `Cargo.toml` 的版本打包，不创建 release。
 
 ### Fixed
 

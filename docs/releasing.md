@@ -30,7 +30,7 @@
 
 | target triple | runner | 资产名 | 归档内二进制 |
 |---|---|---|---|
-| `aarch64-apple-darwin` | `macos-14` | `lauterbach-trace32-mcp-v<version>-aarch64-apple-darwin.tar.gz` | `lauterbach-trace32-mcp` |
+| `aarch64-apple-darwin` | `macos-15` | `lauterbach-trace32-mcp-v<version>-aarch64-apple-darwin.tar.gz` | `lauterbach-trace32-mcp` |
 | `x86_64-unknown-linux-musl` | `ubuntu-latest` | `lauterbach-trace32-mcp-v<version>-x86_64-unknown-linux-musl.tar.gz` | `lauterbach-trace32-mcp` |
 | `x86_64-pc-windows-gnu` | `ubuntu-latest` | `lauterbach-trace32-mcp-v<version>-x86_64-pc-windows-gnu.zip` | `lauterbach-trace32-mcp.exe` |
 
@@ -163,8 +163,10 @@ python3 scripts/package_release.py --self-test
 
 ## 6. CI 工作流说明（`.github/workflows/release.yml`）
 
-- **触发**：只由 `v*` tag push 触发（`on.push.tags: ["v*"]`，无
-  `workflow_dispatch`），分支提交不会发布。
+- **触发**：发布由 `v*` tag push 触发（`on.push.tags: ["v*"]`）；另提供
+  `workflow_dispatch` 手动入口，只执行三平台构建与打包（publish job 以
+  `if: github.ref_type == 'tag'` 门控），用于不发布版本的流水线验证；分支/
+  手动运行不会创建 release。
 - **权限**：顶层 `permissions: contents: read`；build job 不声明权限、继承
   顶层只读权限；只有 publish job 单独声明 `contents: write`。token 仅以
   `GH_TOKEN: ${{ github.token }}` 注入 publish 的 `gh release create` 步骤，
@@ -173,7 +175,7 @@ python3 scripts/package_release.py --self-test
 
   | target | runner | 额外工具链包 |
   |---|---|---|
-  | `aarch64-apple-darwin` | `macos-14` | — |
+  | `aarch64-apple-darwin` | `macos-15` | — |
   | `x86_64-unknown-linux-musl` | `ubuntu-latest` | `musl-tools` |
   | `x86_64-pc-windows-gnu` | `ubuntu-latest` | `gcc-mingw-w64-x86-64` |
 
@@ -191,10 +193,11 @@ python3 scripts/package_release.py --self-test
   不能覆盖 linker 选择，故不采用）。这样 CI 用 runner 的系统工具链链接并保留
   crt-static，而本机交叉编译不受影响，仍走 zig wrapper。
   随后做二进制冒烟（非 Windows 运行 `--version`，Windows 用 `file` 校验
-  PE32），再由 `scripts/package_release.py` 以 `--version "${GITHUB_REF_NAME#v}"`
-  产出归档与 `.sha256` 到 `dist/`，经 `upload-artifact` 以
+  PE32），再由 `scripts/package_release.py` 打包：tag 运行取
+  `${GITHUB_REF_NAME#v}`，`workflow_dispatch` 运行取 `Cargo.toml` 的
+  `[package] version`；产出归档与 `.sha256` 到 `dist/`，经 `upload-artifact` 以
   `release-<target>` 名称上传（`if-no-files-found: error`，缺产物即失败）。
-- **publish job**（`needs: build`，`ubuntu-latest`）：先 `checkout` 仓库（打包
+- **publish job**（`needs: build`，仅 tag 运行，`ubuntu-latest`）：先 `checkout` 仓库（打包
   脚本从仓库根读取 `Cargo.toml` 与 `CHANGELOG.md`），用
   `download-artifact` 的 `pattern: release-*` + `merge-multiple: true` 把三个
   artifact 合并下载到 `dist/`；然后按顺序：
