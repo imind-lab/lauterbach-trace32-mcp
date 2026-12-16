@@ -1231,7 +1231,8 @@ tool handler 与 `RclClient`，`localhost:20000`）复现 bug #11 的
 
 用户要求：目标板断电重启、T32 重启后再次全部真机验证。本轮模式与第十四轮
 （§22）相同：62 工具全量 harness（含真实写入）+ 运行态 `snoop_pc`/`break_` 定向
-复验；期间发现并修复 `snoop_pc` 对 `symbol` 列有内容记录行的解析缺口（§23.5）。
+复验；期间发现并修复 `snoop_pc` 对 `symbol` 列有内容记录行的解析缺口（§23.5），
+同日追加两条错误建议模式改进（§23.6）。
 
 ### 23.1 物理层恢复与目标状态
 
@@ -1316,13 +1317,47 @@ Phase B 的记录 `fields` 为空对象（§22.7 中该映射是在线的）。�
 4. **真机在线复验**：修复后重跑探针，`snoop_pc` 运行态记录 `fields` 完整填充
    （`record/run/address/cycle/data/symbol/ti.back` 全部在线映射成功）。
 
-### 23.6 门槛与结论
+### 23.6 同日追加：两条错误建议模式改进与真机验证
 
-- `cargo test` 全绿（含新增解析测试）、`cargo clippy --all-targets -- -D warnings`
-  与 `cargo fmt --check` 通过。
+§23.2 的 3 个已知契约错误中，`go_up`/`go_return`（`no such stack frame`）与
+`run_lua_script`（`T32_ERR_STD_FATAL`）此前命中误导性/通用建议（"检查命令语法"/
+"函数可能不存在或目标未停机"）。按规范 + TDD 新增两条消息模式覆盖
+（`src/error/suggestion.rs`，spec 模式清单第 12/13 条与稳定文本同步冻结，
+`tests/error_contract.rs`
+`no_such_stack_frame_and_std_fatal_match_the_frozen_suggestions` 全量断言原文）：
+
+1. `no such stack frame` → 停机点无栈帧建议：说明该位置（复位入口/转储例程等）
+   不可回溯、非命令语法问题，指引先以 `set_breakpoint_at_symbol`/`set_breakpoint`
+   在常规函数内停机再调用；
+2. `t32_err_std_fatal` → T32 致命错误建议：点名无 Lua 集成构建上
+   `run_lua_script` 的稳定失败模式（真机观测 R.2023.02），给出
+   `run_practice_script`/`run_skill_script` 替代，其他工具指引查 `get_message`。
+
+真机验证（临时探针 `tmp_suggestion_probe`，同日）：
+
+- **`run_lua_script` 建议在线触发（硬断言通过）**：错误信封
+  `FunctionError: TRACE32 function evaluation failed: T32_ERR_STD_FATAL (255)`
+  携带新建议全文；
+- **`go_up`/`go_return` 真机首次成功**：本轮探针 reset 后固件不再处于 coredump
+  循环，`break_` 于 0x200800 后 `Go.Up` 直接成功（~1.08 s）；`Go.Return` 被
+  "no/too many return points" 拒绝后 **`Go.Up` 回退路径真机首次走通**
+  （结果带 `fallback:go_up` 与 `GO_RETURN_NOTE`）——即 `no such stack frame`
+  错误在当前停机点不可达，该建议路径本轮无法在线验证：建议原文由单元测试
+  冻结，真机错误文本已于 §23.2 harness 确认；
+- 顺带确认 running 态 `break_`（60 ms）正常停机。
+
+三门槛（`cargo test`/`clippy -D warnings`/`fmt --check`）全过；探针已清理。
+
+### 23.7 门槛与结论
+
+- `cargo test` 全绿（含新增解析与建议契约测试）、
+  `cargo clippy --all-targets -- -D warnings` 与 `cargo fmt --check` 通过。
 - 结论：第十五轮（断电重启后）62 工具全量真机验证无回归；`run_until` 超时后
   follow-up Break 失败路径首次真机触发且契约降级正确（间歇性、未复现）；
   `snoop_pc` 发现并修复 `symbol` 列有内容行的解析缺口，真机在线复验通过；
-  `break_` 在健康目标上全部一次成功（裸 Break 64 ms、10 轮循环 95–99 ms）。
-  临时探针与临时文件已清理；最终目标状态 stopped、PC=0x200800，调试访问正常。
+  同日追加的两条错误建议中 `T32_ERR_STD_FATAL` 在线触发、`no such stack frame`
+  路径当前停机点不可达（单元测试冻结），并首次真机走通 `go_up`/`go_return`
+  成功路径与 `Go.Return`→`Go.Up` 回退；`break_` 在健康目标上全部一次成功
+  （裸 Break 64 ms、10 轮循环 95–99 ms）。临时探针与临时文件已清理；最终目标
+  状态 stopped、PC=0x200800，调试访问正常。
 

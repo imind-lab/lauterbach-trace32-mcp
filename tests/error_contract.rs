@@ -476,6 +476,33 @@ fn base_suggestions_match_the_frozen_texts() {
 }
 
 #[test]
+fn no_such_stack_frame_and_std_fatal_match_the_frozen_suggestions() {
+    // Live-observed 2026-12-15/16 (report §22.7/§23): Go.Up / Go.Return fail
+    // with "no such stack frame" when the halt point sits outside any
+    // unwindable frame (reset entry / coredump loop); the generic
+    // "check command syntax" default was actively misleading.
+    assert_eq!(
+        &suggestion_for("no such stack frame"),
+        "The halt point is not inside a call stack frame TRACE32 can unwind \
+         (e.g., the reset entry or an idle/dump routine after a crash), so \
+         Go.Up / Go.Return cannot find the caller — this is not a command \
+         syntax problem. Halt at a location with a valid frame first \
+         (set_breakpoint_at_symbol or set_breakpoint on a regular function, \
+         then go) and call go_up/go_return from there."
+    );
+    // Live-observed on the R.2023.02 install without Lua (report §11/§23):
+    // run_lua_script answers with T32_ERR_STD_FATAL (255).
+    assert_eq!(
+        &suggestion(&Error::Function("T32_ERR_STD_FATAL (255)".to_owned())),
+        "T32 answered with a fatal error (T32_ERR_STD_FATAL). On a TRACE32 \
+         build without Lua integrated this is how run_lua_script always fails \
+         (live-observed on R.2023.02); script through run_practice_script or \
+         run_skill_script instead. If the error came from another tool, check \
+         the TRACE32 message log with get_message before retrying."
+    );
+}
+
+#[test]
 fn symbol_not_found_takes_precedence_over_other_patterns() {
     let hint = suggestion_for("symbol not found: bus error at address SPR:0x1000");
     assert!(hint.starts_with("Symbol not found."), "hint: {hint}");

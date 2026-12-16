@@ -153,6 +153,11 @@
 10. 含 `still listed` 且含 `breakpoint` → 删除未生效的建议。
 11. 含 `halt was rejected` → 停机请求被拒建议（`break_` 专属包装消息；**先于**第 8
     条检查——`break_` 失败时绝不能建议"先调 break_"）。
+12. 含 `no such stack frame` → 停机点无栈帧建议（`go_up`/`go_return`；真机观测
+    2026-12-15/16：停在复位入口/coredump 循环等无栈帧位置时 `Go.Up`/`Go.Return`
+    的稳定拒绝文本，通用"检查命令语法"建议具有误导性）。
+13. 含 `t32_err_std_fatal` → T32 致命错误建议（状态 255 为通用致命码；无 Lua
+    集成的 T32 构建上 `run_lua_script` 的稳定失败模式，真机观测 R.2023.02）。
 
 所有建议原文见 §稳定文本。
 
@@ -712,6 +717,14 @@ The target rejected this memory access (unmapped/read-only/protected region or w
 
 ```text
 The target is already running. Call 'break_' first (run_until now stops a running target automatically).
+```
+
+```text
+The halt point is not inside a call stack frame TRACE32 can unwind (e.g., the reset entry or an idle/dump routine after a crash), so Go.Up / Go.Return cannot find the caller — this is not a command syntax problem. Halt at a location with a valid frame first (set_breakpoint_at_symbol or set_breakpoint on a regular function, then go) and call go_up/go_return from there.
+```
+
+```text
+T32 answered with a fatal error (T32_ERR_STD_FATAL). On a TRACE32 build without Lua integrated this is how run_lua_script always fails (live-observed on R.2023.02); script through run_practice_script or run_skill_script instead. If the error came from another tool, check the TRACE32 message log with get_message before retrying.
 ```
 
 break_ 停机失败专属 message 前缀与建议（bug #11；前缀用于建议模式 11 的匹配）：

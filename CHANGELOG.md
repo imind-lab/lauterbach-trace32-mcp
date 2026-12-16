@@ -8,6 +8,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- 错误建议新增两条消息模式覆盖（真机观测 2026-12-15/16）：`no such stack frame`
+  （`go_up`/`go_return` 停在无栈帧位置时 `Go.Up`/`Go.Return` 的稳定拒绝）此前
+  命中"检查命令语法"的误导性通用建议，现改为说明停机点不可回溯并指引先在常规
+  函数内停机；`T32_ERR_STD_FATAL`（无 Lua 集成构建上 `run_lua_script` 的稳定
+  失败模式）现明确指出需带 Lua 的 T32 安装并给出替代脚本工具。原文冻结于
+  `docs/tool-spec.md` §稳定文本，断言见 `tests/error_contract.rs`
+  `no_such_stack_frame_and_std_fatal_match_the_frozen_suggestions`。真机验证：
+  `run_lua_script` 建议在线触发；`no such stack frame` 路径在当前停机点不可达
+  （固件 reset 后 `go_up`/`go_return` 首次真机成功，`Go.Return`→`Go.Up` 回退
+  首次真机走通），见 `docs/live-verification-report.md` §23.6。
 - `snoop_pc` 运行态记录的 `fields` 映射覆盖 `symbol` 列有内容的行（真机观测
   2026-12-16）：此类行在 `symbol` 列前多一个 `*` 分隔符，落在该列表头 span
   起始处；解析按表头列位切分并从映射值两端剔除 `*`，此前这类行只保留 `raw`
