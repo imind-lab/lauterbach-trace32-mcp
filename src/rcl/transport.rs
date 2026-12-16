@@ -318,7 +318,21 @@ impl TcpTransport {
         };
         if let Err(error) = transport.handshake(deadline).await {
             let _ = transport.stream.shutdown().await;
-            return Err(error);
+            // A port that accepts TCP but speaks another protocol
+            // (live-observed 2026-12-16: an HTTP listener answered the
+            // client-info frame with a 501 status line) surfaces as a raw
+            // frame-length violation; name the endpoint so the caller can
+            // tell a wrong port from a lost connection. A deadline
+            // overrun stays a timeout — the endpoint may just be slow.
+            let error = match error {
+                timeout @ Error::Timeout(_) => return Err(timeout),
+                Error::Connection(detail) => detail,
+                other => other.to_string(),
+            };
+            return Err(Error::Connection(format!(
+                "TCP handshake with {host}:{port} failed — the endpoint is not \
+                 answering the TRACE32 Remote API protocol: {error}"
+            )));
         }
         Ok(transport)
     }

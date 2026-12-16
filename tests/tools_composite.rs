@@ -201,11 +201,11 @@ fn instruction_blocks_split_four_bytes_with_minimal_addresses() {
 
 #[test]
 fn symbol_count_expression_note_and_result_are_frozen() {
-    assert_eq!(symbol_count_expression("main*"), "sYmbol.COUNT('main*')");
+    assert_eq!(symbol_count_expression("main*"), "sYmbol.COUNT(\"main*\")");
     assert_eq!(
         symbol_count_note("main*", "functions"),
         "TRACE32 PRACTICE provides no indexed symbol iteration, so `items` is always empty. \
-         `count` = sYmbol.COUNT('main*') counts ALL symbol types matching the filter \
+         `count` = sYmbol.COUNT(\"main*\") counts ALL symbol types matching the filter \
          (functions, variables and labels alike), not the number of functions. Use \
          query_symbol_by_name to look up individual symbols."
     );
@@ -1856,8 +1856,8 @@ async fn list_functions_counts_symbols_and_degrades_to_zero() {
     let server = run_server(listener, |request| {
         match (request.command, request.option) {
             (0x72, _) => match request.text.as_str() {
-                "sYmbol.COUNT('*')" => (0, function_payload(0x0008, "12")),
-                "sYmbol.COUNT('main*')" => (90, function_payload(0, "count failed")),
+                "sYmbol.COUNT(\"*\")" => (0, function_payload(0x0008, "12")),
+                "sYmbol.COUNT(\"main*\")" => (90, function_payload(0, "count failed")),
                 _ => (90, function_payload(0, "unexpected request")),
             },
             _ => (90, b"unexpected request".to_vec()),
@@ -1903,7 +1903,7 @@ async fn list_global_variables_uses_the_global_variable_note() {
     let server = run_server(listener, |request| {
         match (request.command, request.option) {
             (0x72, _) => match request.text.as_str() {
-                "sYmbol.COUNT('g_*')" => (0, function_payload(0x0008, "7")),
+                "sYmbol.COUNT(\"g_*\")" => (0, function_payload(0x0008, "7")),
                 _ => (90, function_payload(0, "unexpected request")),
             },
             _ => (90, b"unexpected request".to_vec()),
@@ -1931,7 +1931,7 @@ async fn list_global_variables_uses_the_global_variable_note() {
 
 #[tokio::test]
 async fn symbol_filters_are_validated_before_any_request() {
-    // `filter` is spliced into `sYmbol.COUNT('<filter>')`; a quote or
+    // `filter` is spliced into `sYmbol.COUNT("<filter>"); a quote or
     // expression operator would turn this Read-class tool into PRACTICE
     // execution under the readonly policy. The rejection must happen before
     // any RCL request is sent.

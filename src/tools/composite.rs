@@ -214,7 +214,7 @@ pub fn instruction_blocks(base: u64, data: &[u8]) -> Vec<Value> {
         .collect()
 }
 
-/// Whether `filter` is safe to splice into `sYmbol.COUNT('<filter>')`.
+/// Whether `filter` is safe to splice into `sYmbol.COUNT("<filter>")`.
 ///
 /// TRACE32 evaluates the quoted argument as an expression, so quotes and
 /// expression operators would let a Read-class tool run arbitrary PRACTICE
@@ -277,15 +277,22 @@ pub fn invalid_source_address(text: &str) -> Error {
 }
 
 /// Build the `sYmbol.COUNT` PRACTICE expression.
+///
+/// Live-observed 2026-12-16 (agent-feedback round, R.2023.02): the
+/// wildcard argument must be double-quoted — the single-quoted form
+/// counts nothing (`sYmbol.COUNT('*')` evaluates to 0 while
+/// `sYmbol.COUNT("*")` returns the real symbol count).
+/// `valid_symbol_filter` rejects quotes, so splicing into double quotes
+/// stays injection-safe.
 pub fn symbol_count_expression(filter: &str) -> String {
-    format!("sYmbol.COUNT('{filter}')")
+    format!("sYmbol.COUNT(\"{filter}\")")
 }
 
 /// The frozen `list_functions`/`list_global_variables` note.
 pub fn symbol_count_note(filter: &str, kind: &str) -> String {
     format!(
         "TRACE32 PRACTICE provides no indexed symbol iteration, so `items` is always empty. \
-         `count` = sYmbol.COUNT('{filter}') counts ALL symbol types matching the filter \
+         `count` = sYmbol.COUNT(\"{filter}\") counts ALL symbol types matching the filter \
          (functions, variables and labels alike), not the number of {kind}. Use \
          query_symbol_by_name to look up individual symbols."
     )

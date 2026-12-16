@@ -8,7 +8,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
-- 错误建议新增两条消息模式覆盖（真机观测 2026-12-15/16）：`no such stack frame`
+- 智能体链路实测反馈的三处修复（2026-12-16）：
+  1. `read_register`/`read_all_registers`（及 `snapshot`/`get_system_info` 的
+    寄存器快照）结果此前缺失 `name` 字段——R.2023.02 真机寄存器对象读取不带
+    `NM` 名标签，解码名为 `None` 时字段被省略；现回退为请求名（枚举名），
+    与 `write_register` 的回显语义一致。真机探针：122 个 CPU 寄存器全部缺失
+    → 修复后回填。
+  2. `list_functions`/`list_global_variables` 恒 `count=0`——`sYmbol.COUNT` 的
+    通配符参数此前用单引号（`sYmbol.COUNT('*')`，真机恒计 0），改为双引号
+    （`sYmbol.COUNT("*")`，真机返回 32103）；冻结 note 文本同步，过滤字符集
+    仍排除引号，注入安全性不变。
+  3. 连接非 Remote API 端口的错误文案不可懂——探测端口上的 HTTP 服务接受 TCP
+    并回 501 文本，原样暴露为帧长度错误（`invalid TCP frame: frame body length
+    …`）；现包装为 `TCP handshake with {host}:{port} failed — the endpoint is
+    not answering the TRACE32 Remote API protocol: …`（TCP 建立失败/超时同样带
+    端点上下文），并新增建议模式 14/15（核对 host/port 与 config.t32 的
+    `RCL=NETASSIST/NETTCP`/`PORT`，而非笼统重连）。握手超时保持 `TimeoutError`。
+  规范同步见 `docs/tool-spec.md`（§`read_register`/§`list_functions`/§`connect`/
+  §消息模式覆盖/§稳定文本）；断言见 `tests/e2e_tools.rs`、`tests/tools_composite.rs`、
+  `tests/transport_loopback.rs`、`tests/error_contract.rs`；真机复验见
+  `docs/live-verification-report.md` §24。- 错误建议新增两条消息模式覆盖（真机观测 2026-12-15/16）：`no such stack frame`
   （`go_up`/`go_return` 停在无栈帧位置时 `Go.Up`/`Go.Return` 的稳定拒绝）此前
   命中"检查命令语法"的误导性通用建议，现改为说明停机点不可回溯并指引先在常规
   函数内停机；`T32_ERR_STD_FATAL`（无 Lua 集成构建上 `run_lua_script` 的稳定

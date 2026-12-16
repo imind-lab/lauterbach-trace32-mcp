@@ -1348,7 +1348,85 @@ Phase B 的记录 `fields` 为空对象（§22.7 中该映射是在线的）。�
 
 三门槛（`cargo test`/`clippy -D warnings`/`fmt --check`）全过；探针已清理。
 
-### 23.7 门槛与结论
+## 24. 第十六轮（2026-12-16）：智能体链路实测反馈的三个缺陷修复与复验
+
+外部智能体链路（full 档，62 工具）在本机环境实测后反馈三个缺陷，经真机探针
+（临时 `tmp_agent_feedback_probe`）逐一确认根因，按规范 + TDD 修复并在线复验：
+
+### 24.1 `read_register`/`read_all_registers` 结果缺失 `name`（确认，已修）
+
+- **现象**：链路实测全部寄存器结果只有 `unit`/`value`，无 `name`。
+- **根因（真机探针确认）**：R.2023.02 寄存器对象读取（0x74/0x25）不带 `NM`
+  名标签——wire 解码 `Register.name` 恒为 `None`，`register_object` 按可选项省略
+  `name`。工具侧本就知道请求名（`read_register` 参数/`read_all_registers` 枚举名），
+  `write_register` 路径此前就回显 `Some(name)`。
+- **修复**：`read_register_object` 在 wire 名缺失时回退请求名
+  （`register.name.as_deref().or(Some(name))`）；`read_all_registers`、`snapshot`、
+  `get_system_info.include_registers` 经同一辅助自动受益。
+- **复验（真机）**：`read_register {"name":"PC"}` → `{"name":"PC","unit":"CPU",
+  "value":536016}`；`read_all_registers {"unit":"CPU"}` 122/122 项带名
+  （X0–X30…）。
+- **回归测试**：`tests/e2e_tools.rs`
+  `read_register_echoes_the_requested_name_when_the_target_returns_none`
+  （mock 剥离 `NM` 块的回环）；纯辅助 `register_object` 的省略语义不变
+  （`tests/tools_register.rs` 注释更新）。
+
+### 24.2 `list_functions`/`list_global_variables` 恒 `count=0`（确认，已修）
+
+- **现象**：链路实测 `list_functions` 返回 `count=0`，但 T32 命令行
+  `PRINT sYmbol.COUNT("*")` 得 32103。
+- **根因（真机探针确认）**：`symbol_count_expression` 用**单引号**拼接
+  `sYmbol.COUNT('<filter>')`——本机 R.2023.02 上单引号形式经
+  T32_ExecuteFunction 求值恒为 0（`Ok(Number(0))`），双引号形式返回真实计数
+  （`sYmbol.COUNT("*")` → `Ok(Number(32103))`，`sYmbol.COUNT("main*")` → 1）。
+  另注：链路侧用 `evaluate_expression` 工具探测 `sYmbol.COUNT(...)` 报
+  "symbol not found" 属预期——该工具包装 `Var.VALUE(<表达式>)`，`Var.VALUE`
+  对嵌套函数调用串做符号名查找；`count_symbols` 走裸 evaluate 通道不受影响。
+- **修复**：表达式与冻结 note 文本改为双引号
+  （`sYmbol.COUNT("<filter>")`）；`valid_symbol_filter` 本就排除引号字符，
+  注入安全性不变。spec（§`list_functions` 参数表与示例、§稳定文本 note 模板）
+  与 `tests/tools_composite.rs` 冻结断言、`tests/e2e_tools.rs` mock 键同步。
+- **复验（真机）**：`list_functions {}` → `count=32103`，note 双引号文本。
+
+### 24.3 连接非 Remote API 端口的错误文案不可懂（确认，已修）
+
+- **现象**：`manage_instances {"action":"connect","port":20001}` 报
+  `invalid TCP frame: frame body length 1347703880 exceeds the maximum of
+  16632 bytes`，建议为误导性的"Connection lost. Try calling 'connect' again."。
+- **根因（真机探针 + 端口探测确认）**：本机 20001 端口上有一个 HTTP 服务
+  （`wz simple httpd`）——TCP 可连，它把 client-info 帧当 HTTP 请求回了
+  `HTTP/1.0 501 Method Not Implemented` 文本，帧解码器按帧头解析报超长；
+  握手错误原样上抛，不带端点上下文。
+- **修复**：`TcpTransport::open` 握手失败（非超时）包装为
+  `TCP handshake with {host}:{port} failed — the endpoint is not answering
+  the TRACE32 Remote API protocol: {原因}`；握手超时保持 `TimeoutError` 不变
+  （既有超时契约测试约束）。新增建议模式 14/15（`tcp handshake with` /
+  `tcp connection to`）：核对 host/port 与 config.t32 的
+  `RCL=NETASSIST/NETTCP`/`PORT`，不再给出笼统重连建议。
+- **复验（真机）**：connect 20001 → message 为新包装文案（含端点与 501 帧细节），
+  suggestion 为模式 14 全文；`manage_instances list` 槽状态正常。
+- **回归测试**：`tests/transport_loopback.rs`
+  `tcp_open_names_the_endpoint_when_the_handshake_fails`（HTTP 假服务回环）、
+  `tests/error_contract.rs` `connect_failures_get_endpoint_specific_suggestions`
+  （两条建议原文冻结）。
+
+### 24.4 链路反馈中不属本仓库的问题
+
+- 链路把 `break_` 归类进 `_EXEC` 集合时写作 "break"——仓库内 26 处 `_EXEC` 命中
+  均为 T32_EXECUTION_POLICY/EXECUTE_PRACTICE 常量，无工具集定义；属外部 broker
+  的分类配置，建议其把 "break" 改为 "break_"。
+- `evaluate_expression` 探测 `sYmbol.COUNT` 报 "symbol not found"：`Var.VALUE`
+  包装的预期语义（见 §24.2），非缺陷。
+
+### 24.5 门槛与结论
+
+- `cargo test` 全绿、`cargo clippy --all-targets -- -D warnings`、
+  `cargo fmt --check` 通过（修复后复跑）。
+- 结论：智能体链路反馈的三个缺陷全部确认根因、修复并真机在线复验通过
+  （122/122 寄存器带名、count=32103、连接错误文案与建议正确）；规范
+  （`docs/tool-spec.md` §`read_register`/§`read_all_registers`/§`list_functions`/
+  §`connect`/§消息模式覆盖/§稳定文本）、测试（4 个测试文件新增/同步）与
+  `CHANGELOG.md` 三同步；临时探针已清理。
 
 - `cargo test` 全绿（含新增解析与建议契约测试）、
   `cargo clippy --all-targets -- -D warnings` 与 `cargo fmt --check` 通过。

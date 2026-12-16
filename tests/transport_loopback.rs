@@ -227,6 +227,45 @@ async fn tcp_open_reports_a_connection_error_when_every_resolved_address_is_refu
 }
 
 #[tokio::test]
+async fn tcp_open_names_the_endpoint_when_the_handshake_fails() {
+    // Live-observed 2026-12-16 (agent-feedback round): an HTTP listener on
+    // the probe port accepted the TCP connection and answered text, and
+    // the connect error surfaced the raw frame-length violation with no
+    // endpoint context. The error must name host:port and say the endpoint
+    // is not answering the TRACE32 Remote API protocol.
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut buffer = [0u8; 1024];
+        let _ = stream.read(&mut buffer).await;
+        let _ = stream
+            .write_all(b"HTTP/1.0 501 Method Not Implemented\r\nServer: probe\r\n")
+            .await;
+        stream.shutdown().await.ok();
+    });
+
+    let error = Transport::open("localhost", port, Protocol::Tcp, Duration::from_secs(5))
+        .await
+        .expect_err("the handshake must fail against an HTTP listener");
+    assert!(
+        matches!(error, Error::Connection(_)),
+        "expected a connection error, got {error:?}"
+    );
+    let message = error.to_string();
+    assert!(message.contains("localhost"), "host missing: {message}");
+    assert!(
+        message.contains(&port.to_string()),
+        "port missing: {message}"
+    );
+    assert!(
+        message.contains("not answering the TRACE32 Remote API protocol"),
+        "guidance missing: {message}"
+    );
+    server.await.unwrap();
+}
+
+#[tokio::test]
 async fn tcp_round_trip_with_a_response_split_into_three_writes() {
     let (listener, port) = bind_tcp().await;
     let server = tokio::spawn(async move {

@@ -127,8 +127,10 @@ fn decodes_a_full_response_tag_stream() {
 #[test]
 fn omits_the_name_when_the_name_tag_is_absent() {
     // A response without an `NM` tag still carries a complete value; the
-    // decoded name is `None` rather than an empty string, so the tool layer
-    // can omit the field.
+    // decoded name is `None` rather than an empty string. The read tool
+    // layer falls back to the requested name (e2e test
+    // read_register_echoes_the_requested_name_when_the_target_returns_none);
+    // the pure helper still omits the field when handed `None`.
     let data = [
         0x02, 0x00, // width type R32
         0x4c, 0x41, 0x01, 0x02, 0x03, 0x04, // value only

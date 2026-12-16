@@ -277,9 +277,12 @@ fn register_objects_use_value_for_integer_units_and_fvalue_for_fpu() {
 
 #[test]
 fn register_objects_omit_the_name_when_the_target_did_not_return_one() {
-    // The wire object carried no `NM` tag, so the name is unknown. The unit
-    // is derived from the PRACTICE probes (the wire has no unit tag), so it
-    // stays in the result.
+    // The wire object carried no `NM` tag, so the name is unknown to the
+    // decoder. The read handler layer falls back to the requested name
+    // (live-observed 2026-12-16: R.2023.02 register objects never carry
+    // `NM`); the pure helper still omits the field when handed `None`. The
+    // unit is derived from the PRACTICE probes (the wire has no unit tag),
+    // so it stays in the result.
     assert_eq!(
         register_object(None, RegisterUnit::Cpu, Some(0), json!(389504)),
         json!({"core": 0, "unit": "CPU", "value": 389504})

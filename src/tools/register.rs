@@ -479,8 +479,12 @@ async fn read_register_object(
 
     let unit = probe_unit(client, name).await;
     let echoed = core_echo(echoed, register.core);
+    // Live R.2023.02 (agent-feedback round, 2026-12-16): register-object
+    // reads carry no NM name tag, so the wire name is None on the real
+    // target; fall back to the requested name — write_register always
+    // echoes its name and the read results must match.
     Ok(register_object(
-        register.name.as_deref(),
+        register.name.as_deref().or(Some(name)),
         unit,
         echoed,
         decode_register_value(unit, register.width, &register.bytes),

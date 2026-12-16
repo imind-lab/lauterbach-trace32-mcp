@@ -148,6 +148,28 @@ pub fn from_message(message: &str) -> Option<&'static str> {
              the TRACE32 message log with get_message before retrying.",
         );
     }
+    // Live-observed 2026-12-16 (agent-feedback round): connecting to a
+    // port that hosts another protocol (an HTTP server answered the
+    // Remote API handshake with a 501 status line) fails the handshake,
+    // and a refused or unreachable endpoint fails TCP setup; the generic
+    // "connection lost" advice is circular for a connect attempt.
+    if lower.contains("tcp handshake with") {
+        return Some(
+            "The port accepted the TCP connection but did not answer the TRACE32 \
+             Remote API handshake — host/port probably do not point at a TRACE32 \
+             Remote API endpoint. Check the endpoint and the TRACE32 config \
+             (RCL=NETASSIST/NETTCP and PORT in config.t32), then call 'connect' \
+             again with the corrected host/port.",
+        );
+    }
+    if lower.contains("tcp connection to") {
+        return Some(
+            "The TCP connection to the endpoint could not be established. Check that \
+             the host and port are correct and reachable — the port must be a TRACE32 \
+             Remote API endpoint (RCL=NETASSIST/NETTCP and PORT in config.t32) — then \
+             call 'connect' again.",
+        );
+    }
     // Bug #11: the break_ tool rewrites a persistent halt rejection into
     // "halt was rejected while the target is running: …". This pattern must
     // be checked BEFORE "target running" (which would advise "Call 'break_'

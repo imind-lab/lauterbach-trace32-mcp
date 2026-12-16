@@ -158,6 +158,11 @@
     的稳定拒绝文本，通用"检查命令语法"建议具有误导性）。
 13. 含 `t32_err_std_fatal` → T32 致命错误建议（状态 255 为通用致命码；无 Lua
     集成的 T32 构建上 `run_lua_script` 的稳定失败模式，真机观测 R.2023.02）。
+14. 含 `tcp handshake with` → 端点非 Remote API 建议（真机观测 2026-12-16：探测端口上的
+    HTTP 服务接受 TCP 但对 client-info 帧回 501 文本，触发帧长度错误；建议核对 host/port 与
+    config.t32 的 `RCL=NETASSIST/NETTCP`/`PORT`，而非笼统重连）。
+15. 含 `tcp connection to` → TCP 连接建立失败建议（拒绝/不可达/超时；同样先核对端点与
+    TRACE32 配置再重试）。
 
 所有建议原文见 §稳定文本。
 
@@ -576,7 +581,7 @@ The 'symbol' argument is an address literal; it was used directly as the breakpo
 `list_functions` / `list_global_variables`：
 
 ```text
-TRACE32 PRACTICE provides no indexed symbol iteration, so `items` is always empty. `count` = sYmbol.COUNT('{filter}') counts ALL symbol types matching the filter (functions, variables and labels alike), not the number of {kind}. Use query_symbol_by_name to look up individual symbols.
+TRACE32 PRACTICE provides no indexed symbol iteration, so `items` is always empty. `count` = sYmbol.COUNT("{filter}") counts ALL symbol types matching the filter (functions, variables and labels alike), not the number of {kind}. Use query_symbol_by_name to look up individual symbols.
 ```
 
 其中 `{kind}` 分别为 `functions` 与 `global variables`。
@@ -725,6 +730,17 @@ The halt point is not inside a call stack frame TRACE32 can unwind (e.g., the re
 
 ```text
 T32 answered with a fatal error (T32_ERR_STD_FATAL). On a TRACE32 build without Lua integrated this is how run_lua_script always fails (live-observed on R.2023.02); script through run_practice_script or run_skill_script instead. If the error came from another tool, check the TRACE32 message log with get_message before retrying.
+```
+
+连接失败专属建议（模式 14/15；真机观测 2026-12-16）——端点可连但非 Remote API（如
+HTTP 服务）与 TCP 建立失败（拒绝/不可达/超时）：
+
+```text
+The port accepted the TCP connection but did not answer the TRACE32 Remote API handshake — host/port probably do not point at a TRACE32 Remote API endpoint. Check the endpoint and the TRACE32 config (RCL=NETASSIST/NETTCP and PORT in config.t32), then call 'connect' again with the corrected host/port.
+```
+
+```text
+The TCP connection to the endpoint could not be established. Check that the host and port are correct and reachable — the port must be a TRACE32 Remote API endpoint (RCL=NETASSIST/NETTCP and PORT in config.t32) — then call 'connect' again.
 ```
 
 break_ 停机失败专属 message 前缀与建议（bug #11；前缀用于建议模式 11 的匹配）：
@@ -898,8 +914,8 @@ op0<<16 | op1<<12 | CRn<<8 | CRm<<4 | op2
 
 以下失败均置 `isError=true`：
 
-- 连接/传输失败 → `ApiConnectionError`
-- 连接超时 → `TimeoutError`
+- 连接/传输失败 → `ApiConnectionError`。TCP 建立失败（拒绝/不可达/超时）：message 为 `TCP connection to {host}:{port} failed: {原因}` 或 `TCP connection to {host}:{port} timed out`；端口可连但说的不是 Remote API（真机观测 2026-12-16：探测端口上的 HTTP 服务对 client-info 帧回 501 文本，触发帧长度错误）：message 为 `TCP handshake with {host}:{port} failed — the endpoint is not answering the TRACE32 Remote API protocol: {原因}`。两者均有专属建议（§消息模式覆盖 14/15），不再给出笼统的"重连"建议
+- 连接超时 → `TimeoutError`（TCP 握手超时保持超时类别——端点可能只是响应慢）
 - RCL 握手返回非零状态 → `ApiError`（状态 2/3/113/255 按映射表为 `FunctionError`）
 - `instance` 非法或与 `port` 冲突 → `ValueError`（见 §实例选择）
 - `node`/`port`/`protocol`/`timeout` 自身不会产生错误：非法/缺失值一律回落默认。
@@ -1755,7 +1771,7 @@ skill 脚本（见下方"strict 门控"）。
 
 - `core`（integer，可选）：核号；缺失则省略。
 - `fvalue`（number，可选）或 `value`（integer，可选）：浮点或整型寄存器值；另一项省略。
-- `name`（string）、`unit`（string）：寄存器名与单元；客户端未返回时省略。
+- `name`（string）、`unit`（string）：寄存器名与单元。`name` 始终回显：优先使用目标返回的 `NM` 名，目标未返回时（R.2023.02 真机寄存器对象读取不带 `NM` 标签，2026-12-16 智能体链路实测）回退为请求名；`unit` 经 CPU/FPU/VPU 探针判定，始终存在。
 
 `FP` 别名回退（在普通结果上追加）：
 
@@ -1801,7 +1817,7 @@ SPR 回退：
 
 **成功结果**
 
-JSON 数组，每项为 `read_register` 的寄存器对象（字段可省略）：
+JSON 数组，每项为 `read_register` 的寄存器对象（`core`/`value` 等字段可选；`name` 始终回显枚举名）：
 
 ```json
 [{"core":0,"name":"PC","unit":"CPU","value":389504},{"fvalue":1.5,"name":"F0","unit":"FPU"}]
@@ -2626,13 +2642,13 @@ PowerView 核焦点、目标状态与状态行，以及可选的寄存器快照�
 
 | 参数 | 类型 | 必填 | 默认 | 允许值 / 说明 |
 |---|---|---|---|---|
-| `filter` | string | 否 | —（handler 使用 `"*"`） | 通配符过滤串，经 `sYmbol.COUNT('<filter>')` 传入；仅允许 ASCII 字母、数字与 `_` `.` `:` `*` `?` `-` `<` `>` `$` `\` `/`（引号、括号、运算符、空白 → `ValueError`，防止经由引号参数执行 PRACTICE） |
+| `filter` | string | 否 | —（handler 使用 `"*"`） | 通配符过滤串，经 `sYmbol.COUNT("<filter>")` 传入（真机 R.2023.02 实测：通配符参数必须双引号——单引号形式 `sYmbol.COUNT('*')` 恒计数 0，双引号 `sYmbol.COUNT("*")` 返回真实符号数；过滤字符集已排除引号，注入安全性不变）；仅允许 ASCII 字母、数字与 `_` `.` `:` `*` `?` `-` `<` `>` `$` `\` `/`（引号、括号、运算符、空白 → `ValueError`，防止经由引号参数执行 PRACTICE） |
 | `limit` | integer | 否 | `100` | 接受但**被忽略** |
 
 **成功结果**
 
 ```json
-{"count":12,"filter":"main*","items":[],"note":"TRACE32 PRACTICE provides no indexed symbol iteration, so `items` is always empty. `count` = sYmbol.COUNT('main*') counts ALL symbol types matching the filter (functions, variables and labels alike), not the number of functions. Use query_symbol_by_name to look up individual symbols."}
+{"count":12,"filter":"main*","items":[],"note":"TRACE32 PRACTICE provides no indexed symbol iteration, so `items` is always empty. `count` = sYmbol.COUNT(\"main*\") counts ALL symbol types matching the filter (functions, variables and labels alike), not the number of functions. Use query_symbol_by_name to look up individual symbols."}
 ```
 
 - `count`：`sYmbol.COUNT(filter)` 的整数结果；失败或非整数为 0。
@@ -2666,7 +2682,7 @@ PowerView 核焦点、目标状态与状态行，以及可选的寄存器快照�
 **成功结果**
 
 ```json
-{"count":12,"filter":"g_*","items":[],"note":"TRACE32 PRACTICE provides no indexed symbol iteration, so `items` is always empty. `count` = sYmbol.COUNT('g_*') counts ALL symbol types matching the filter (functions, variables and labels alike), not the number of global variables. Use query_symbol_by_name to look up individual symbols."}
+{"count":12,"filter":"g_*","items":[],"note":"TRACE32 PRACTICE provides no indexed symbol iteration, so `items` is always empty. `count` = sYmbol.COUNT(\"g_*\") counts ALL symbol types matching the filter (functions, variables and labels alike), not the number of global variables. Use query_symbol_by_name to look up individual symbols."}
 ```
 
 `note` 中 `{kind}`=`global variables`。

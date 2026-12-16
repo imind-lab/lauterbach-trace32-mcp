@@ -1119,6 +1119,35 @@ async fn read_register_returns_the_object_with_unit_classification() {
 }
 
 #[tokio::test]
+async fn read_register_echoes_the_requested_name_when_the_target_returns_none() {
+    // Live R.2023.02 (agent-feedback round, 2026-12-16): register-object
+    // reads carry no NM name tag, so every read_register /
+    // read_all_registers result lacked `name`. The result must fall back
+    // to the requested name instead of omitting the field.
+    let named = register_object_payload(b"R0", &[0x78, 0x56, 0x34, 0x12]);
+    // Strip the NM block ("NM" + u16 length + 4 padded name bytes).
+    let mut unnamed = named[..2].to_vec();
+    unnamed.extend_from_slice(&named[10..]);
+    let (client, server, _connected) =
+        setup(move |request| match (request.command, request.option) {
+            (0x74, 0x25) if request.width == 3 => (92, b"not found\0".to_vec()),
+            (0x74, 0x25) => (0, unnamed.clone()),
+            (0x72, 0x05) => (90, b"probe failed\0".to_vec()),
+            _ => (90, b"unexpected request".to_vec()),
+        })
+        .await;
+
+    let value = call(&client, "read_register", json!({"name": "R0"})).await;
+    assert_eq!(
+        value,
+        json!({"name": "R0", "unit": "CPU", "value": 305419896})
+    );
+
+    client.cancel().await.expect("cancel client");
+    server.await.unwrap();
+}
+
+#[tokio::test]
 async fn read_register_never_probes_a_non_identifier_name() {
     // The unit probe interpolates the name into a `FPU(name)`/`VPU(name)`
     // expression, and read_register is a Read-class tool: a name that is not
@@ -3338,7 +3367,9 @@ async fn list_functions_counts_and_carries_the_note() {
     use lauterbach_trace32_mcp::tools::composite::symbol_count_note;
 
     let (client, server, _connected) = setup(|request| match (request.command, request.option) {
-        (0x72, 0x05) if request.text == "sYmbol.COUNT('g_*')" => (0, function_payload(0x0008, "5")),
+        (0x72, 0x05) if request.text == "sYmbol.COUNT(\"g_*\")" => {
+            (0, function_payload(0x0008, "5"))
+        }
         _ => (90, b"unexpected request".to_vec()),
     })
     .await;
@@ -3363,7 +3394,9 @@ async fn list_global_variables_uses_the_variable_kind() {
     use lauterbach_trace32_mcp::tools::composite::symbol_count_note;
 
     let (client, server, _connected) = setup(|request| match (request.command, request.option) {
-        (0x72, 0x05) if request.text == "sYmbol.COUNT('g_*')" => (0, function_payload(0x0008, "5")),
+        (0x72, 0x05) if request.text == "sYmbol.COUNT(\"g_*\")" => {
+            (0, function_payload(0x0008, "5"))
+        }
         _ => (90, b"unexpected request".to_vec()),
     })
     .await;

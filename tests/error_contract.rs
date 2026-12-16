@@ -503,6 +503,45 @@ fn no_such_stack_frame_and_std_fatal_match_the_frozen_suggestions() {
 }
 
 #[test]
+fn connect_failures_get_endpoint_specific_suggestions() {
+    // Live-observed 2026-12-16 (agent-feedback round): connecting to a
+    // port hosting another protocol (an HTTP server) fails the Remote API
+    // handshake, and a refused or unreachable endpoint fails TCP setup;
+    // the generic "connection lost" advice is circular for a connect
+    // attempt that itself failed.
+    assert_eq!(
+        &suggestion_for(
+            "TCP handshake with localhost:20001 failed — the endpoint is not \
+             answering the TRACE32 Remote API protocol: invalid TCP frame"
+        ),
+        "The port accepted the TCP connection but did not answer the TRACE32 \
+         Remote API handshake — host/port probably do not point at a TRACE32 \
+         Remote API endpoint. Check the endpoint and the TRACE32 config \
+         (RCL=NETASSIST/NETTCP and PORT in config.t32), then call 'connect' \
+         again with the corrected host/port."
+    );
+    assert_eq!(
+        &suggestion(&Error::Connection(
+            "TCP connection to localhost:20001 failed: refused".to_owned()
+        )),
+        "The TCP connection to the endpoint could not be established. Check that \
+         the host and port are correct and reachable — the port must be a TRACE32 \
+         Remote API endpoint (RCL=NETASSIST/NETTCP and PORT in config.t32) — then \
+         call 'connect' again."
+    );
+    // The timeout variant shares the endpoint-check advice.
+    assert_eq!(
+        &suggestion(&Error::Connection(
+            "TCP connection to 10.0.0.9:20000 timed out".to_owned()
+        )),
+        "The TCP connection to the endpoint could not be established. Check that \
+         the host and port are correct and reachable — the port must be a TRACE32 \
+         Remote API endpoint (RCL=NETASSIST/NETTCP and PORT in config.t32) — then \
+         call 'connect' again."
+    );
+}
+
+#[test]
 fn symbol_not_found_takes_precedence_over_other_patterns() {
     let hint = suggestion_for("symbol not found: bus error at address SPR:0x1000");
     assert!(hint.starts_with("Symbol not found."), "hint: {hint}");
