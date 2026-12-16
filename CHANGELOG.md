@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+### Changed
+
+### Fixed
+
+## [0.1.1] - 2026-12-16
+
 ### Fixed
 - 智能体链路实测反馈的三处修复（2026-12-16）：
   1. `read_register`/`read_all_registers`（及 `snapshot`/`get_system_info` 的
