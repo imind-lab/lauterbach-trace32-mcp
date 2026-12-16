@@ -1,4 +1,6 @@
 /target
+# Local release packaging output (scripts/package_release.py --out dist)
+/dist
 .superpowers/
 docs/superpowers/
 .DS_Store
