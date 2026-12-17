@@ -15,6 +15,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Cargo.toml` 的版本打包，不创建 release。
 
 ### Fixed
+- `run_until` 仅在 halted PC 等于请求的 `target` 时返回 `reached=true`；因其他
+  断点提前停住时返回 `reached=false`、`status="stopped_elsewhere"` 与断点清理
+  指引，不再把历史遗留断点的命中误报为到达目标（数字地址按值比较，符号先查
+  符号表、再按 PRACTICE 表达式求值，最后以函数末段名兜底）。
+- `Error::Api` 代码 140（`T32_ERR_STD_DEBUGPORTFAIL`）改用目标调试口诊断建议
+  （目标电源、JTAG/SWD、VTref、复位/安全锁或 `SYStem.CONFIG`），不再误报
+  “连接可能过期”；由真机 `read_memory_typed` 返回 140 的日志驱动。
+- `search_memory` 扫描期间读失败时，错误文本追加失败块地址、已扫描/总字节与
+  保持跨块边界的续扫 `start_address`；原错误类别与 code 不变，明确搜索未完成、
+  不得当作已确认未找到。
 
 ## [0.1.1] - 2026-12-16
 
