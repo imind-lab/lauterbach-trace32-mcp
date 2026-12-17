@@ -720,6 +720,38 @@ fn api_error_16_suggestion_explains_the_bus_error() {
 }
 
 #[test]
+fn api_error_140_suggestion_explains_the_debug_port_failure() {
+    // Live-observed 2026-12-17 in the trace32-agent session log: a
+    // read_memory_typed call at 0x30040000 answered TRACE32 API error 140
+    // with no detail. Official t32.h: 140 = T32_ERR_STD_DEBUGPORTFAIL.
+    // The generic "connection state may be stale, try ping or reconnect"
+    // advice sent the agent toward the healthy connection instead of the
+    // target-side debug link (and trace32-agent's prompt says not to loop
+    // bring-up on this failure).
+    let hint = suggestion(&Error::Api {
+        code: 140,
+        detail: None,
+    })
+    .to_ascii_lowercase();
+    assert!(
+        hint.contains("debug port"),
+        "hint must name the debug port: {hint}"
+    );
+    assert!(
+        hint.contains("hardware") || hint.contains("debug link") || hint.contains("debug-link"),
+        "hint must identify the hardware/debug-link cause: {hint}"
+    );
+    assert!(
+        hint.contains("do not") && (hint.contains("loop") || hint.contains("retry")),
+        "hint must discourage repeated bring-up: {hint}"
+    );
+    assert!(
+        !hint.contains("connection state may be stale"),
+        "hint must not fall through to the stale-connection default: {hint}"
+    );
+}
+
+#[test]
 fn register_fn2_maps_to_a_core_range_parameter_error() {
     // Official t32.h: FN2 on the register object is *_REGOBJ_MAXCORE
     // (0x1031 read / 0x1041 write) — the requested core id exceeds the

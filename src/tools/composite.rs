@@ -29,7 +29,7 @@ use crate::tools::args::Args;
 use crate::tools::breakpoint::list_breakpoints_value;
 use crate::tools::connection::state_name;
 use crate::tools::disasm;
-use crate::tools::execution::{read_location, symbol_location, value_u64};
+use crate::tools::execution::{Location, read_location, symbol_location, value_u64};
 use crate::tools::policy::ExecutionPolicy;
 use crate::tools::practice::duration_from_seconds;
 use crate::tools::register::{all_registers_value, focus_from_value};
@@ -58,6 +58,17 @@ pub const RUN_UNTIL_TIMEOUT_NOTE: &str = "run_until timed out; the target was ha
 pub const RUN_UNTIL_BREAK_FAILED_NOTE: &str = "run_until timed out and the follow-up break_ \
      failed, so the target may still be running. Check get_state and call break_ before \
      reading registers/memory.";
+
+/// Frozen `run_until` note when the target halted at a different address than requested.
+///
+/// A halted target is not evidence that the requested address was reached:
+/// another (often long-lived) breakpoint can stop the run first. Report the
+/// mismatch explicitly so callers do not treat a stale breakpoint as success.
+pub const RUN_UNTIL_STOPPED_ELSEWHERE_NOTE: &str = "run_until stopped before reaching the \
+     target: the halted pc is a different address. Another breakpoint (often a stale one \
+     from an earlier run) likely stopped execution first. The target is halted: call \
+     list_breakpoints to find the unrelated breakpoint, delete it, then retry run_until. \
+     Do not treat this stop as having reached the target.";
 
 /// Delay between `run_until` target-state polls.
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
@@ -846,6 +857,48 @@ async fn break_with_retries(client: &mut RclClient) -> Result<()> {
     Err(last_error.expect("BREAK_ATTEMPTS is non-zero"))
 }
 
+/// Whether the halted PC is the address the caller asked for.
+///
+/// `Go.direct` uses a temporary breakpoint, but `Go` (the fallback) and the
+/// rest of TRACE32's breakpoint list are still able to stop execution first.
+/// Treating every halted state as success gave callers the contradictory
+/// result `reached: true` with the PC of another function, so verify the
+/// address before claiming the target was reached.
+///
+/// Numeric targets compare by address value (access class is irrelevant).
+/// Symbol targets are resolved through the symbol table; evaluating the target
+/// as a PRACTICE expression covers offsets and other expression forms. If the
+/// lookup is unavailable the function leaf name is accepted as a last resort.
+async fn stopped_at_target(client: &mut RclClient, target: &str, location: &Location) -> bool {
+    let Some(pc) = location
+        .pc
+        .as_deref()
+        .and_then(|text| parse_int(text).ok())
+        .and_then(|value| u64::try_from(value).ok())
+    else {
+        return false;
+    };
+    if let Ok(address) = Address::parse(target) {
+        return address.value == pc;
+    }
+    if let Ok(Some(symbol)) = client.symbol_by_name(target).await
+        && let Some(address) = symbol.address
+    {
+        return address.value == pc;
+    }
+    if let Ok(value) = client.evaluate(target).await
+        && let Some(address) = value_u64(&value)
+    {
+        return address == pc;
+    }
+    location.function.as_deref().is_some_and(|function| {
+        function
+            .rsplit(['\\', '/'])
+            .next()
+            .is_some_and(|leaf| leaf == target.trim())
+    })
+}
+
 /// Run until the target reaches a symbol/address or the timeout expires.
 ///
 /// The temporary breakpoint is managed by TRACE32 through `Go.direct`. A
@@ -883,10 +936,31 @@ pub fn run_until(context: ToolContext, arguments: Value) -> ToolFuture {
 
         if wait_until_halted(client, timeout).await {
             let location = read_location(client).await;
+            if stopped_at_target(client, &target, &location).await {
+                let mut output = Map::new();
+                location.insert_into(&mut output);
+                output.insert("reached".to_owned(), Value::Bool(true));
+                output.insert("target".to_owned(), Value::String(target));
+                return Ok(ToolOutput::Json(Value::Object(output)));
+            }
+            // A halted state alone does not mean the requested address was
+            // reached: any other enabled breakpoint can stop Go before the
+            // temporary breakpoint. Live-observed 2026-12-17 (target 0xb1c6c,
+            // halt at main 0x78dd0 through a stale breakpoint) used to return
+            // reached=true, contradicting its own pc. Report the wrong stop and
+            // point at the breakpoint cleanup instead.
             let mut output = Map::new();
             location.insert_into(&mut output);
-            output.insert("reached".to_owned(), Value::Bool(true));
+            output.insert("reached".to_owned(), Value::Bool(false));
+            output.insert(
+                "status".to_owned(),
+                Value::String("stopped_elsewhere".to_owned()),
+            );
             output.insert("target".to_owned(), Value::String(target));
+            output.insert(
+                "note".to_owned(),
+                Value::String(RUN_UNTIL_STOPPED_ELSEWHERE_NOTE.to_owned()),
+            );
             return Ok(ToolOutput::Json(Value::Object(output)));
         }
 
@@ -1025,9 +1099,12 @@ async fn scan_for_pattern(
         // `chunk_len` is at most `MAX_PACKET_SIZE`, so this conversion cannot
         // fail; the clamping keeps the function panic-free regardless.
         let chunk_len = u32::try_from(chunk_len).unwrap_or(MAX_PACKET_SIZE);
-        let chunk = client
-            .read_memory(&plain_address(address), chunk_len)
-            .await?;
+        let chunk = match client.read_memory(&plain_address(address), chunk_len).await {
+            Ok(chunk) => chunk,
+            Err(error) => {
+                return Err(search_read_error(error, start, end, address, needle.len()));
+            }
+        };
 
         let prefix = carry.len() as u64;
         let mut window = std::mem::take(&mut carry);
@@ -1046,6 +1123,47 @@ async fn scan_for_pattern(
         address = address.wrapping_add(chunk.len() as u64);
     }
     Ok(None)
+}
+
+/// Turn a failed scan chunk into an actionable error without changing its
+/// error category (so the API-16 bus-error suggestion still applies).
+///
+/// A scan can run for tens of seconds over the 16 MiB limit before hitting an
+/// unmapped address. The old error was only "TRACE32 API error 16: " with no
+/// indication that the partial scan had no match and where to continue.
+fn search_read_error(
+    error: Error,
+    start: u64,
+    end: u64,
+    failed_at: u64,
+    needle_len: usize,
+) -> Error {
+    let scanned = failed_at.saturating_sub(start);
+    let total = end.saturating_sub(start);
+    let overlap = (needle_len.saturating_sub(1)) as u64;
+    let resume = failed_at.saturating_sub(overlap).max(start);
+    let suffix = format!(
+        "search_memory could not read the chunk starting at {failed_at:#x}: scanned \
+         {scanned} of {total} bytes from {start:#x} to {end:#x} before the error. \
+         The search is incomplete; do not treat it as a confirmed not-found. If the \
+         read failure is transient or the range has a gap, retry with start_address \
+         {resume:#x} (it re-reads up to {overlap} bytes before the fault to keep \
+         patterns that cross the chunk boundary) and the same end_address, or narrow \
+         the range around the inaccessible area."
+    );
+    match error {
+        Error::Api { code, detail } => Error::Api {
+            code,
+            detail: Some(match detail {
+                Some(detail) if !detail.is_empty() => format!("{detail}. {suffix}"),
+                _ => suffix,
+            }),
+        },
+        Error::MemoryRead(detail) => Error::MemoryRead(format!("{detail}. {suffix}")),
+        Error::Timeout(detail) => Error::Timeout(format!("{detail}. {suffix}")),
+        Error::Connection(detail) => Error::Connection(format!("{detail}. {suffix}")),
+        other => other,
+    }
 }
 
 /// Search a memory range for a hexadecimal byte pattern.

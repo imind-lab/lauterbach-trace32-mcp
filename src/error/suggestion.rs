@@ -251,6 +251,20 @@ fn default_for(err: &Error) -> &'static str {
              a mapped region first (check the ELF or board map for valid ranges) and \
              keep reads and searches within it."
         }
+        Error::Api { code: 140, .. } => {
+            // Official t32.h: 140 = T32_ERR_STD_DEBUGPORTFAIL. Live-observed
+            // on 2026-12-17: a memory read answered only "API error 140"; the
+            // generic stale-connection fallback pointed at the healthy host
+            // connection instead of the inaccessible target debug port, and
+            // trace32-agent's prompt already says not to loop bring-up on it.
+            "T32_ERR_STD_DEBUGPORTFAIL (code 140): TRACE32 could not access the target's \
+             debug port. This is a target-side hardware/debug-link failure (target power, \
+             JTAG/SWD cable, VTref, reset/security lock) or a wrong SYStem.CONFIG \
+             (COREDEBUG/CTI base), not a stale host connection. Do not loop target_setup \
+             or SYStem.Up, and do not ping/reconnect to fix it: verify the link and \
+             configuration, then report the failure. If you just attached without reset, \
+             do not fall back to a cold reset/UP without user approval."
+        }
         Error::Api { .. } | Error::Desync => {
             "Connection state may be stale. Try calling 'ping' or reconnecting."
         }

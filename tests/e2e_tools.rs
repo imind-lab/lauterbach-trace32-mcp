@@ -3298,14 +3298,14 @@ async fn run_until_reaches_target_on_the_first_poll() {
             return response;
         }
         match (request.command, request.option) {
-            (0x72, 0x04) if request.text == "Go.direct 0x1000" => (0, Vec::new()),
-            (0x74, 0x10) => (0, vec![2]), // first poll: halted
+            (0x72, 0x04) if request.text == "Go.direct 0x5f180" => (0, Vec::new()),
+            (0x74, 0x10) => (0, vec![2]), // first poll: halted at the requested address
             _ => (90, b"unexpected request".to_vec()),
         }
     })
     .await;
 
-    let value = call(&client, "run_until", json!({"target": "0x1000"})).await;
+    let value = call(&client, "run_until", json!({"target": "0x5f180"})).await;
     assert_eq!(
         value,
         json!({
@@ -3314,7 +3314,7 @@ async fn run_until_reaches_target_on_the_first_poll() {
             "reached": true,
             "source_file": "main.c",
             "source_line": 42,
-            "target": "0x1000",
+            "target": "0x5f180",
         })
     );
 

@@ -986,6 +986,64 @@ async fn run_until_reports_reached_when_polling_observes_halted() {
 }
 
 #[tokio::test]
+async fn run_until_reports_not_reached_when_another_breakpoint_stops_it_early() {
+    // Live-observed 2026-12-17: a leftover breakpoint at main (0x78dd0) stopped
+    // execution while run_until targeted 0xb1c6c. The old code treated any
+    // halted state as reached=true, so the agent received a self-contradictory
+    // result (reached true while pc was another function) and spent extra
+    // rounds checking state, context, and breakpoints before it could continue.
+    let (listener, port) = bind_tcp().await;
+    let server = run_server(listener, |request| {
+        if let Some(response) = location_responses(request) {
+            return response;
+        }
+        match (request.command, request.option) {
+            (0x72, _) => match request.text.as_str() {
+                "Go.direct 0xb1c6c" => (0, Vec::new()),
+                _ => (90, function_payload(0, "unexpected request")),
+            },
+            (0x74, 0x10) => (0, vec![2]),
+            _ => (90, b"unexpected request".to_vec()),
+        }
+    })
+    .await;
+
+    let context = ToolContext {
+        client: ClientSlot::with_client(port, Some(connect_client(port).await)),
+        config: Arc::new(test_config()),
+        pdf_program: None,
+    };
+    let output = call(
+        "run_until",
+        &context,
+        json!({"target": "0xb1c6c", "timeout": 1.0}),
+    )
+    .await
+    .expect("stopping at another breakpoint is a successful result, not an error");
+    let value = json_output(output);
+    assert_eq!(value["reached"], json!(false), "{value}");
+    assert_eq!(value["status"], json!("stopped_elsewhere"), "{value}");
+    assert_eq!(value["pc"], json!("0x5f180"), "{value}");
+    assert_eq!(value["target"], json!("0xb1c6c"), "{value}");
+    let note = value["note"]
+        .as_str()
+        .expect("note must explain the wrong stop")
+        .to_ascii_lowercase();
+    assert!(
+        note.contains("before reaching") || note.contains("not reached"),
+        "note must say the target was not reached: {note}"
+    );
+    assert!(
+        note.contains("breakpoint") && note.contains("list_breakpoints"),
+        "note must point at the conflicting breakpoint and list_breakpoints: {note}"
+    );
+
+    let mut client = disconnect(&context).await;
+    client.disconnect().await.unwrap();
+    server.await.unwrap();
+}
+
+#[tokio::test]
 async fn run_until_breaks_and_retries_when_the_target_is_already_running() {
     let log = Arc::new(StdMutex::new(Vec::new()));
     let server_log = Arc::clone(&log);
@@ -2075,6 +2133,77 @@ async fn search_memory_returns_not_found_without_reading_for_empty_or_inverted_r
         client.disconnect().await.unwrap();
         server.await.unwrap();
     }
+}
+
+#[tokio::test]
+async fn search_memory_reports_fault_address_and_resume_offset() {
+    // Live-observed 2026-12-17: three long search_memory calls (23-53 s)
+    // scanned from 0 over a 16 MiB range and two died on API error 16 with no
+    // detail. The whole scan was lost and the agent repeated it without
+    // knowing how far it got. The error must say where it failed, how much was
+    // already searched, and that the outcome is incomplete rather than a
+    // confirmed not-found.
+    let (listener, port) = bind_tcp().await;
+    let server = run_server(listener, |request| {
+        match (request.command, request.option) {
+            (0x74, 0x30) => match (request.address, request.size) {
+                (0x1000, 2048) => (0, vec![0u8; 2048]),
+                (0x1800, 1024) => (16, Vec::new()),
+                other => panic!("unexpected memory read {other:?}"),
+            },
+            _ => (90, b"unexpected request".to_vec()),
+        }
+    })
+    .await;
+
+    let context = ToolContext {
+        client: ClientSlot::with_client(port, Some(connect_client(port).await)),
+        config: Arc::new(test_config()),
+        pdf_program: None,
+    };
+    let error = match call(
+        "search_memory",
+        &context,
+        json!({
+            "start_address": "0x1000",
+            "end_address": "0x1c00",
+            "pattern": "aabb",
+        }),
+    )
+    .await
+    {
+        Err(error) => error,
+        Ok(_) => panic!("the failed chunk must still fail the search"),
+    };
+    match error {
+        Error::Api {
+            code: 16,
+            detail: Some(detail),
+        } => {
+            let lower = detail.to_ascii_lowercase();
+            assert!(
+                detail.contains("0x1800"),
+                "must name the fault address: {detail}"
+            );
+            assert!(
+                detail.contains("2048 of 3072"),
+                "must report scanned/total bytes: {detail}"
+            );
+            assert!(
+                detail.contains("incomplete"),
+                "must say the scan is incomplete, not not-found: {detail}"
+            );
+            assert!(
+                lower.contains("start_address") && detail.contains("0x17ff"),
+                "must offer a resume address that keeps the boundary overlap: {detail}"
+            );
+        }
+        other => panic!("expected the original Api code 16 with progress detail, got {other:?}"),
+    }
+
+    let mut client = disconnect(&context).await;
+    client.disconnect().await.unwrap();
+    server.await.unwrap();
 }
 
 #[tokio::test]

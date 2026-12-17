@@ -76,7 +76,7 @@
 
 - `disconnect`：从不返回错误。
 - `get_context`、`get_source_location`、`evaluate_expression`、`get_system_info`、`backtrace`、`list_functions`、`list_global_variables`：除未连接/入参错误外不返回错误，子查询失败降级为 `null` 或空集合；`get_system_info` 例外：`strict` 策略下 `include_registers=true` 返回 `PolicyError`，见 §`get_system_info`。
-- `run_until`：超时**不是**错误；返回 `reached=false` 的成功结果。
+- `run_until`：超时或在别的断点提前停止**不是**错误；返回 `reached=false` 的成功结果（`status` 分别为 `timeout`/`stopped_elsewhere`）。
 - `evaluate_expression`：表达式求值失败**不是**工具错误；成功结果中带 `error` 字段。
 - `load_per_file`：文件不存在**不是**工具错误；返回 `loaded=false` 的成功结果。
 
@@ -413,7 +413,7 @@ Instances
 | `pc_fallback` | bool | `disassemble`：PC 读取失败并用 `0x0` 时为 `true` |
 | `query` | string | `search_trace32_docs`：入参 query 原样 |
 | `raw` | string | `snoop_pc`：采样记录整行原文（始终保留） |
-| `reached` | bool | `run_until`：是否在超时前观测到目标停止（官方状态 2 = stopped） |
+| `reached` | bool | `run_until`：是否在超时前停在请求的 `target` 地址（仅 halted 不够；见 §`run_until`） |
 | `records` | array | `snoop_pc`：采样记录数组（`fields` + `raw`） |
 | `registers` | array/null | `snapshot`/`get_system_info`：`include_registers=true` 时存在 |
 | `result` | 任意 JSON | `evaluate_function`：函数求值结果 |
@@ -429,7 +429,7 @@ Instances
 | `state` | integer/null | `get_context`/`get_system_info`：目标状态码：0 down、1 bootstall、2 stopped、3 running，其他为 `state_<n>` |
 | `state_line` | string/null | `get_system_info`：`STATE.TARGET()` 的 PRACTICE 求值结果（原样） |
 | `state_name` | string/null | `get_context`/`get_system_info`：状态名，见 §稳定文本 |
-| `status` | string | `running`/`halted`/`completed`/`written`/`timeout` |
+| `status` | string | `running`/`halted`/`completed`/`written`/`timeout`/`stopped_elsewhere` |
 | `string` | string | `read_string`：解码后的 C 字符串 |
 | `symbol` | string | `set_breakpoint_at_symbol`：入参原样 |
 | `target` | string | `run_until`：入参原样 |
@@ -684,7 +684,13 @@ The target is in reset (T32_ERR_STD_RESET, code 4) — the debug connection to t
 The target answered with a bus error (T32_ERR_STD_BUSERROR, code 16): the address is likely unmapped, protected, or outside the memory this target maps. The connection is fine — do not reconnect. Read a small range inside a mapped region first (check the ELF or board map for valid ranges) and keep reads and searches within it.
 ```
 
-（官方 `t32.h`：4 = `T32_ERR_STD_RESET`，123 才是 `T32_ERR_STD_LOCKED`；16 = `T32_ERR_STD_BUSERROR`。真机验证：R.2023.02 上系统 down 时寄存器对象读取即回状态 4、无 detail；对目标未映射的地址（如超出映射窗口）读内存/搜索内存回状态 16、无 detail，此时连接本身健康——两种情况都只有代码可驱动建议，其余 API 代码保持上面的通用默认。）
+`Error::Api` 代码特例（`code: 140`）：
+
+```text
+T32_ERR_STD_DEBUGPORTFAIL (code 140): TRACE32 could not access the target's debug port. This is a target-side hardware/debug-link failure (target power, JTAG/SWD cable, VTref, reset/security lock) or a wrong SYStem.CONFIG (COREDEBUG/CTI base), not a stale host connection. Do not loop target_setup or SYStem.Up, and do not ping/reconnect to fix it: verify the link and configuration, then report the failure. If you just attached without reset, do not fall back to a cold reset/UP without user approval.
+```
+
+（官方 `t32.h`：4 = `T32_ERR_STD_RESET`，123 才是 `T32_ERR_STD_LOCKED`，140 = `T32_ERR_STD_DEBUGPORTFAIL`；16 = `T32_ERR_STD_BUSERROR`。真机验证：R.2023.02 上系统 down 时寄存器对象读取即回状态 4、无 detail；对目标未映射的地址（如超出映射窗口）读内存/搜索内存回状态 16、无 detail，此时连接本身健康——两种情况都只有代码可驱动建议，其余 API 代码保持上面的通用默认。2026-12-17 日志里 `read_memory_typed(0x30040000)` 在真机回 140 无 detail；旧代码落入上面的 “Connection state may be stale” 默认，错误地把健康的宿主机连接当成问题，因此补上 140 的目标调试口诊断。）
 
 消息模式覆盖建议：
 
@@ -2573,7 +2579,14 @@ PowerView 核焦点、目标状态与状态行，以及可选的寄存器快照�
 {"note":"run_until timed out and the follow-up break_ failed, so the target may still be running. Check get_state and call break_ before reading registers/memory.","reached":false,"status":"timeout","target":"main"}
 ```
 
-- `reached=true` 的条件：轮询 `get_state` 观测到状态码 2（halted）。
+另有断点提前停住（已 halted，但 PC 不是请求的 target）：
+
+```json
+{"function":"main","note":"run_until stopped before reaching the target: the halted pc is a different address. Another breakpoint (often a stale one from an earlier run) likely stopped execution first. The target is halted: call list_breakpoints to find the unrelated breakpoint, delete it, then retry run_until. Do not treat this stop as having reached the target.","pc":"0x5f180","reached":false,"source_file":"main.c","source_line":42,"status":"stopped_elsewhere","target":"0xb1c6c"}
+```
+
+- `reached=true` 的条件：轮询 `get_state` 观测到状态码 2（halted）**且** halted PC 等于请求的 target。数字地址按值比较；符号名先查符号表，偏移/表达式用 PRACTICE 求值；只有符号查询不可用时才以 `function` 的末段名兜底。
+- 若只看到状态 2 但 PC 不同（典型是历史遗留断点抢先命中，真实日志：target `0xb1c6c` 却停在 `main` 的 `0x78dd0`），返回 `reached=false`、`status="stopped_elsewhere"` 和上面的 note：目标确实已 halted，但**不是**到达了 target，也不是 timeout。按 note 调 `list_breakpoints` 找到并删除无关断点后重试 `run_until`；不要再把矛盾的 `reached=true` 当成成功。
 - 零超时时不轮询，直接进入超时分支（即使目标已 halted）。
 - 超时分支总会尝试 `break_`，**仅对 `target running` 类瞬态拒绝有界重试**：
   最多 3 次、间隔 100 ms（单次 `Break` 被拒不应把目标留在 running）；任一次
@@ -2725,13 +2738,14 @@ PowerView 核焦点、目标状态与状态行，以及可选的寄存器快照�
 
 - 未连接 → `RuntimeError`
 - `pattern` hex 非法或解码后超过 1 MiB → `ValueError`（上限消息冻结：`search_memory 'pattern' must decode to at most 1048576 bytes`）
-- 扫描期间内存读失败（族 MemoryRead）→ `MemoryReadAccessError`（整个调用失败）；其他状态按映射
+- 扫描期间内存读失败 → 保留原错误类别（整个调用仍返回错误而不是假的 `found=false`）；`ApiError` 的 `detail`（以及 `MemoryReadAccessError` / `TimeoutError` / `ApiConnectionError` 的 `message`）会追加进度文本：失败块地址、从 `start` 起已经扫描多少字节/总共多少字节、原区间、明确 "The search is incomplete; do not treat it as a confirmed not-found."，并给出保持跨块边界的 `start_address` 续扫地址（`failed_at - (pattern_bytes - 1)`，不小于原 start）与相同 `end_address`。例如 `search_memory could not read the chunk starting at 0x1800: scanned 2048 of 3072 bytes from 0x1000 to 0x1c00 before the error. ... retry with start_address 0x17ff ...`。
+- 该进度文本不改变 `ApiError` 的 code：例如 code 16 仍用上一节的 bus-error 建议，避免把地址不可读误判成连接过期。此前日志中 23–53 秒的 search 在 16 MiB 区间中失败只回 `TRACE32 API error 16: `，已扫描的部分和断点位置全部丢失，只能从头重扫。
 
 **副作用**：无（只读）。
 
 **依赖**：活动连接；目标 halted；区间可读。
 
-**降级**：无（读取失败即整调用失败）。
+**降级**：读取失败即整调用失败，但错误会说明已扫描前缀与续扫点；不会假装 not-found。
 
 ### `address_translate`
 
