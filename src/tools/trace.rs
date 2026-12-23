@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use crate::error::Error;
 use crate::model::tracerecord::{CycleType, TraceRecord, decode_trace_records, trace_state_name};
 use crate::tools::args::Args;
-use crate::tools::{ToolContext, ToolDef, ToolFuture, ToolOutput};
+use crate::tools::{ToolContext, ToolFuture, ToolOutput};
 
 /// The mask selects record field bits 0..=31; the decoder consumes only
 /// those, so wider masks would silently drop chunks.
@@ -155,20 +155,6 @@ pub fn read_trace(context: ToolContext, arguments: Value) -> ToolFuture {
             "records": records,
         })))
     })
-}
-
-/// The trace analysis tools.
-pub fn tools() -> Vec<ToolDef> {
-    vec![
-        ToolDef {
-            name: "get_trace_state",
-            handler: get_trace_state,
-        },
-        ToolDef {
-            name: "read_trace",
-            handler: read_trace,
-        },
-    ]
 }
 
 #[cfg(test)]

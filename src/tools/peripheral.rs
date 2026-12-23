@@ -24,7 +24,7 @@ use serde_json::{Value, json};
 use crate::error::{Error, Result};
 use crate::model::Address;
 use crate::tools::args::Args;
-use crate::tools::{ToolContext, ToolDef, ToolFuture, ToolOutput};
+use crate::tools::{ToolContext, ToolFuture, ToolOutput};
 use crate::util::{expand_tilde, hex_value};
 
 /// Resolve a `load_per_file` path against the installation directory.
@@ -244,22 +244,4 @@ pub fn per_read_register(context: ToolContext, arguments: Value) -> ToolFuture {
             "value": value,
         })))
     })
-}
-
-/// The peripheral tools implemented by this module.
-pub fn tools() -> Vec<ToolDef> {
-    vec![
-        ToolDef {
-            name: "list_per_files",
-            handler: list_per_files,
-        },
-        ToolDef {
-            name: "load_per_file",
-            handler: load_per_file,
-        },
-        ToolDef {
-            name: "per_read_register",
-            handler: per_read_register,
-        },
-    ]
 }

@@ -27,7 +27,7 @@ use crate::model::{RegisterWidth, normalize_register_name, spr_entry};
 use crate::rcl::RclClient;
 use crate::tools::args::Args;
 use crate::tools::execution::value_text;
-use crate::tools::{ToolContext, ToolDef, ToolFuture, ToolOutput};
+use crate::tools::{ToolContext, ToolFuture, ToolOutput};
 
 /// Upper bound on the number of names enumerated from `Register.LIST`.
 pub const REGISTER_LIST_LIMIT: usize = 4096;
@@ -979,22 +979,4 @@ fn check_f32_range(value: f64) -> Result<()> {
 /// Render a float as a JSON number, or `null` when JSON cannot carry it.
 fn float_value(value: f64) -> Value {
     Number::from_f64(value).map_or(Value::Null, Value::Number)
-}
-
-/// The register tools implemented by this module.
-pub fn tools() -> Vec<ToolDef> {
-    vec![
-        ToolDef {
-            name: "read_register",
-            handler: read_register,
-        },
-        ToolDef {
-            name: "read_all_registers",
-            handler: read_all_registers,
-        },
-        ToolDef {
-            name: "write_register",
-            handler: write_register,
-        },
-    ]
 }

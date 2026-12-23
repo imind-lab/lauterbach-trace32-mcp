@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 
 use crate::error::Error;
 use crate::tools::args::Args;
-use crate::tools::{ToolContext, ToolDef, ToolFuture, ToolOutput};
+use crate::tools::{ToolContext, ToolFuture, ToolOutput};
 
 const WINDOW_COMMAND_MAX: usize = 240;
 const WINDOW_DEFAULT_REQUESTED: i64 = 4096;
@@ -101,14 +101,6 @@ pub fn get_window_content(context: ToolContext, arguments: Value) -> ToolFuture 
             "truncated": truncated,
         })))
     })
-}
-
-/// The window tools.
-pub fn tools() -> Vec<ToolDef> {
-    vec![ToolDef {
-        name: "get_window_content",
-        handler: get_window_content,
-    }]
 }
 
 #[cfg(test)]

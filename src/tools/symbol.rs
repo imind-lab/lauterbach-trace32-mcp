@@ -14,7 +14,7 @@ use serde_json::{Map, Value, json};
 use crate::error::Error;
 use crate::model::{Address, Symbol};
 use crate::tools::args::Args;
-use crate::tools::{ToolContext, ToolDef, ToolFuture, ToolOutput};
+use crate::tools::{ToolContext, ToolFuture, ToolOutput};
 
 /// Frozen explanation for an address that is not a symbol start.
 pub const CLIENT_NOTE: &str = "An empty name means the address is not at a symbol's start address (TRACE32 only \
@@ -113,18 +113,4 @@ pub fn query_symbol_by_address(context: ToolContext, arguments: Value) -> ToolFu
             &name,
         )))
     })
-}
-
-/// The symbol tools implemented by this module.
-pub fn tools() -> Vec<ToolDef> {
-    vec![
-        ToolDef {
-            name: "query_symbol_by_name",
-            handler: query_symbol_by_name,
-        },
-        ToolDef {
-            name: "query_symbol_by_address",
-            handler: query_symbol_by_address,
-        },
-    ]
 }

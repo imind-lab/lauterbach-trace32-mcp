@@ -5,6 +5,7 @@
 //! The protocol layer is implemented from the official Remote API
 //! specification; the tool contract is documented in `docs/tool-spec.md`.
 
+pub mod catalog;
 pub mod config;
 pub mod error;
 pub mod mcp;

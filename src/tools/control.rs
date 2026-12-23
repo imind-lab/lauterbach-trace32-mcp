@@ -11,7 +11,7 @@
 use serde_json::{Value, json};
 
 use crate::error::Error;
-use crate::tools::{ToolContext, ToolDef, ToolFuture, ToolOutput};
+use crate::tools::{ToolContext, ToolFuture, ToolOutput};
 
 /// Reset the target CPU and bring the emulation up.
 pub fn reset_cpu(context: ToolContext, _arguments: Value) -> ToolFuture {
@@ -41,22 +41,4 @@ pub fn get_practice_state(context: ToolContext, _arguments: Value) -> ToolFuture
         let running = client.practice_state().await?;
         Ok(ToolOutput::Json(json!({"running": running})))
     })
-}
-
-/// The target control tools.
-pub fn tools() -> Vec<ToolDef> {
-    vec![
-        ToolDef {
-            name: "reset_cpu",
-            handler: reset_cpu,
-        },
-        ToolDef {
-            name: "stop_practice_script",
-            handler: stop_practice_script,
-        },
-        ToolDef {
-            name: "get_practice_state",
-            handler: get_practice_state,
-        },
-    ]
 }

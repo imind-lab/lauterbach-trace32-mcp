@@ -21,7 +21,7 @@ use crate::model::{Address, Breakpoint, BreakpointImpl, BreakpointKind};
 use crate::tools::args::Args;
 use crate::tools::execution::symbol_location;
 use crate::tools::symbol::{symbol_not_found, symbol_without_address};
-use crate::tools::{ToolContext, ToolDef, ToolFuture, ToolOutput};
+use crate::tools::{ToolContext, ToolFuture, ToolOutput};
 
 /// Frozen note for a `set_breakpoint_at_symbol` address literal.
 pub const ADDRESS_LITERAL_NOTE: &str =
@@ -286,26 +286,4 @@ pub fn set_breakpoint_at_symbol(context: ToolContext, arguments: Value) -> ToolF
         }
         Ok(ToolOutput::Json(Value::Object(output)))
     })
-}
-
-/// The breakpoint tools implemented by this module.
-pub fn tools() -> Vec<ToolDef> {
-    vec![
-        ToolDef {
-            name: "set_breakpoint",
-            handler: set_breakpoint,
-        },
-        ToolDef {
-            name: "list_breakpoints",
-            handler: list_breakpoints,
-        },
-        ToolDef {
-            name: "delete_breakpoint",
-            handler: delete_breakpoint,
-        },
-        ToolDef {
-            name: "set_breakpoint_at_symbol",
-            handler: set_breakpoint_at_symbol,
-        },
-    ]
 }

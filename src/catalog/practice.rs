@@ -2,15 +2,15 @@
 
 //! PRACTICE command, function, script and macro tools.
 
-use rmcp::model::Tool;
 use serde_json::json;
 
-use super::tool;
+use super::ToolSpec;
+use crate::tools::policy::PolicyClass;
 
 /// Arbitrary PRACTICE execution plus global macro access.
-pub fn tools() -> Vec<Tool> {
+pub fn specs() -> Vec<ToolSpec> {
     vec![
-        tool(
+        ToolSpec::new(
             "run_command",
             "Execute an arbitrary PRACTICE command on the connected debugger and echo it in the success message; the command may change target or debugger state.",
             json!({
@@ -21,16 +21,20 @@ pub fn tools() -> Vec<Tool> {
                 }
             }),
             &["command"],
+            PolicyClass::Practice,
+            crate::tools::practice::run_command,
         ),
-        tool(
+        ToolSpec::new(
             "evaluate_function",
             "Evaluate a PRACTICE function expression and return its decoded result; Register(NAME) lookups automatically retry AArch64 aliases and known system registers.",
             json!({
                 "function": {"type": "string"}
             }),
             &["function"],
+            PolicyClass::Practice,
+            crate::tools::practice::evaluate_function,
         ),
-        tool(
+        ToolSpec::new(
             "run_practice_script",
             "Run a PRACTICE CMM script on the TRACE32 host, waiting for completion unless an optional timeout in seconds is supplied.",
             json!({
@@ -46,16 +50,20 @@ pub fn tools() -> Vec<Tool> {
                 }
             }),
             &["script_path"],
+            PolicyClass::Practice,
+            crate::tools::practice::run_practice_script,
         ),
-        tool(
+        ToolSpec::new(
             "get_practice_macro",
             "Read the current value of a global PRACTICE macro by name and return the decoded value.",
             json!({
                 "name": {"type": "string"}
             }),
             &["name"],
+            PolicyClass::Read,
+            crate::tools::practice::get_practice_macro,
         ),
-        tool(
+        ToolSpec::new(
             "set_practice_macro",
             "Assign a string value to a global PRACTICE macro, replacing the previous value seen by later commands and scripts.",
             json!({
@@ -63,6 +71,8 @@ pub fn tools() -> Vec<Tool> {
                 "value": {"type": "string"}
             }),
             &["name", "value"],
+            PolicyClass::Write,
+            crate::tools::practice::set_practice_macro,
         ),
     ]
 }

@@ -2,14 +2,14 @@
 
 //! Skill script execution tool.
 
-use rmcp::model::Tool;
 use serde_json::json;
 
-use super::tool;
+use super::ToolSpec;
+use crate::tools::policy::PolicyClass;
 
 /// Run a PRACTICE script from a configured skill directory.
-pub fn tools() -> Vec<Tool> {
-    vec![tool(
+pub fn specs() -> Vec<ToolSpec> {
+    vec![ToolSpec::new(
         "run_skill_script",
         "Run a PRACTICE CMM script from a configured skill directory; skill_name selects the skill and script_name names the .cmm file without its extension.",
         json!({
@@ -28,5 +28,7 @@ pub fn tools() -> Vec<Tool> {
         // The frozen baseline lists the arguments alphabetically, so the
         // required array follows the same order.
         &["script_name", "skill_name"],
+        PolicyClass::Practice,
+        crate::tools::skills::run_skill_script,
     )]
 }

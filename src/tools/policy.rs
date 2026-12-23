@@ -52,8 +52,9 @@ impl ExecutionPolicy {
     }
 }
 
-/// A tool's policy class. Everything not listed in the three explicit
-/// tables is a [`PolicyClass::Read`] tool.
+/// A tool's policy class, carried per tool by the catalog
+/// ([`crate::catalog::ToolSpec`]). Everything not classified as Control, Write
+/// or Practice is a [`PolicyClass::Read`] tool.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PolicyClass {
     /// Changes target execution (`go`, stepping, resets, ...) or manages the
@@ -82,52 +83,6 @@ impl PolicyClass {
     }
 }
 
-/// Control-class tools (frozen by `docs/tool-spec.md` §执行策略).
-const CONTROL_TOOLS: &[&str] = &[
-    "go",
-    "break_",
-    "step",
-    "step_asm",
-    "step_hll",
-    "step_over",
-    "go_up",
-    "go_return",
-    "reset_cpu",
-    "run_until",
-    "manage_instances",
-];
-
-/// Write-class tools (frozen by `docs/tool-spec.md` §执行策略).
-const WRITE_TOOLS: &[&str] = &[
-    "write_memory",
-    "write_memory_typed",
-    "write_register",
-    "write_variable",
-    "set_breakpoint",
-    "delete_breakpoint",
-    "set_breakpoint_at_symbol",
-    "set_practice_macro",
-    "load_per_file",
-];
-
-/// Practice-class tools (frozen by `docs/tool-spec.md` §执行策略).
-///
-/// `get_window_content` lives here because its `command` argument is an
-/// arbitrary PRACTICE command (the official `T32_GetWindowContent` executes
-/// it to open the window), so it cannot be offered under a policy that
-/// promises no PRACTICE execution.
-const PRACTICE_TOOLS: &[&str] = &[
-    "run_command",
-    "run_practice_script",
-    "stop_practice_script",
-    "evaluate_function",
-    "evaluate_expression",
-    "run_lua_script",
-    "run_skill_script",
-    "get_window_content",
-    "snoop_pc",
-];
-
 /// The frozen strict whitelist. Order is significant: it is part of the
 /// contract and asserted verbatim by `tests/tools_policy.rs`.
 pub const STRICT_WHITELIST: &[&str] = &[
@@ -148,19 +103,11 @@ pub const STRICT_WHITELIST: &[&str] = &[
     "run_skill_script",
 ];
 
-/// The policy class of a tool. Unknown names default to
-/// [`PolicyClass::Read`] (defensive; dispatch never sees one, since the
-/// registry is closed).
+/// The policy class of a tool, delegated to the catalog. Unknown names
+/// default to [`PolicyClass::Read`] (defensive; dispatch never sees one,
+/// since the registry is closed).
 pub fn class_of(name: &str) -> PolicyClass {
-    if CONTROL_TOOLS.contains(&name) {
-        PolicyClass::Control
-    } else if WRITE_TOOLS.contains(&name) {
-        PolicyClass::Write
-    } else if PRACTICE_TOOLS.contains(&name) {
-        PolicyClass::Practice
-    } else {
-        PolicyClass::Read
-    }
+    crate::catalog::class_of(name)
 }
 
 /// Whether a tool is callable under a policy.

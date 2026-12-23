@@ -6,14 +6,14 @@
 //! itself, so it selects an instance through its own `port` argument instead
 //! of the `instance` selector injected into every other tool's schema.
 
-use rmcp::model::Tool;
 use serde_json::json;
 
-use super::tool;
+use super::ToolSpec;
+use crate::tools::policy::PolicyClass;
 
 /// The instance-management tool declaration.
-pub fn tools() -> Vec<Tool> {
-    vec![tool(
+pub fn specs() -> Vec<ToolSpec> {
+    vec![ToolSpec::new(
         "manage_instances",
         "List, connect, or disconnect TRACE32 instances by Remote API port (multi-instance/AMP setups).",
         json!({
@@ -24,5 +24,7 @@ pub fn tools() -> Vec<Tool> {
             }
         }),
         &["action"],
+        PolicyClass::Control,
+        crate::tools::manage::manage_instances,
     )]
 }

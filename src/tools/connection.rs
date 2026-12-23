@@ -19,7 +19,7 @@ use crate::config::{Config, Protocol};
 use crate::error::Error;
 use crate::rcl::RclClient;
 use crate::tools::args::Args;
-use crate::tools::{ToolContext, ToolDef, ToolFuture, ToolOutput};
+use crate::tools::{ToolContext, ToolFuture, ToolOutput};
 
 /// Frozen success text of `connect`.
 const CONNECTED: &str = "Connected to TRACE32 debugger.";
@@ -208,30 +208,4 @@ pub fn get_message(context: ToolContext, _arguments: Value) -> ToolFuture {
         }
         Ok(ToolOutput::Json(Value::Object(output)))
     })
-}
-
-/// The connection and diagnostic tools implemented by this module.
-pub fn tools() -> Vec<ToolDef> {
-    vec![
-        ToolDef {
-            name: "connect",
-            handler: connect,
-        },
-        ToolDef {
-            name: "disconnect",
-            handler: disconnect,
-        },
-        ToolDef {
-            name: "ping",
-            handler: ping,
-        },
-        ToolDef {
-            name: "get_state",
-            handler: get_state,
-        },
-        ToolDef {
-            name: "get_message",
-            handler: get_message,
-        },
-    ]
 }

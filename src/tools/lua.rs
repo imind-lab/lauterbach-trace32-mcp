@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 
 use crate::error::Error;
 use crate::tools::args::Args;
-use crate::tools::{ToolContext, ToolDef, ToolFuture, ToolOutput};
+use crate::tools::{ToolContext, ToolFuture, ToolOutput};
 
 const LUA_PATH_MAX: usize = 512;
 const LUA_INPUT_MAX: usize = 4095;
@@ -81,12 +81,4 @@ pub fn run_lua_script(context: ToolContext, arguments: Value) -> ToolFuture {
             "output_size": output_size,
         })))
     })
-}
-
-/// The Lua tools.
-pub fn tools() -> Vec<ToolDef> {
-    vec![ToolDef {
-        name: "run_lua_script",
-        handler: run_lua_script,
-    }]
 }

@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use crate::error::Error;
 use crate::model::Address;
 use crate::tools::args::Args;
-use crate::tools::{ToolContext, ToolDef, ToolFuture, ToolOutput};
+use crate::tools::{ToolContext, ToolFuture, ToolOutput};
 
 /// Map a `translation` name to its official numeric value.
 ///
@@ -60,14 +60,6 @@ pub fn address_translate(context: ToolContext, arguments: Value) -> ToolFuture {
             "output": Value::Object(output_object),
         })))
     })
-}
-
-/// The address translation tools.
-pub fn tools() -> Vec<ToolDef> {
-    vec![ToolDef {
-        name: "address_translate",
-        handler: address_translate,
-    }]
 }
 
 #[cfg(test)]

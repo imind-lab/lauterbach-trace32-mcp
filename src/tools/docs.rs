@@ -26,7 +26,7 @@ use serde_json::{Map, Value, json};
 
 use crate::error::{Error, Result};
 use crate::tools::args::Args;
-use crate::tools::{ToolContext, ToolDef, ToolFuture, ToolOutput};
+use crate::tools::{ToolContext, ToolFuture, ToolOutput};
 use crate::util::PdfCache;
 
 /// Characters of context kept on each side of a match.
@@ -403,18 +403,4 @@ fn steps_forward(text: &str, mut index: usize, steps: usize) -> usize {
         }
     }
     index
-}
-
-/// The documentation tools implemented by this module.
-pub fn tools() -> Vec<ToolDef> {
-    vec![
-        ToolDef {
-            name: "list_trace32_docs",
-            handler: list_trace32_docs,
-        },
-        ToolDef {
-            name: "search_trace32_docs",
-            handler: search_trace32_docs,
-        },
-    ]
 }

@@ -33,7 +33,7 @@ use crate::model::{normalize_register_name, spr_entry};
 use crate::rcl::RclClient;
 use crate::tools::args::Args;
 use crate::tools::register::{spr_read_expression, target_is_aarch64};
-use crate::tools::{ToolContext, ToolDef, ToolFuture, ToolOutput};
+use crate::tools::{ToolContext, ToolFuture, ToolOutput};
 
 /// Default bound for `run_practice_script` when no `timeout` argument is
 /// given (or it is non-numeric). `run_practice_script` holds the single
@@ -896,30 +896,4 @@ pub fn set_practice_macro(context: ToolContext, arguments: Value) -> ToolFuture 
             .await?;
         Ok(ToolOutput::Json(json!({"name": name, "value": value})))
     })
-}
-
-/// The PRACTICE and macro tools implemented by this module.
-pub fn tools() -> Vec<ToolDef> {
-    vec![
-        ToolDef {
-            name: "run_command",
-            handler: run_command,
-        },
-        ToolDef {
-            name: "evaluate_function",
-            handler: evaluate_function,
-        },
-        ToolDef {
-            name: "run_practice_script",
-            handler: run_practice_script,
-        },
-        ToolDef {
-            name: "get_practice_macro",
-            handler: get_practice_macro,
-        },
-        ToolDef {
-            name: "set_practice_macro",
-            handler: set_practice_macro,
-        },
-    ]
 }

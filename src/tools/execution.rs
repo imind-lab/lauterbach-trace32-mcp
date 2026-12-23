@@ -18,7 +18,7 @@ use crate::error::{Error, Result};
 use crate::rcl::RclClient;
 use crate::tools::composite;
 use crate::tools::{
-    ToolContext, ToolDef, ToolFuture, ToolOutput, go_return_blocked_message, target_running_message,
+    ToolContext, ToolFuture, ToolOutput, go_return_blocked_message, target_running_message,
 };
 use crate::util::{hex_value, parse_int};
 
@@ -330,42 +330,4 @@ pub fn go_return(context: ToolContext, _arguments: Value) -> ToolFuture {
         }
         Ok(ToolOutput::Json(Value::Object(output)))
     })
-}
-
-/// The execution-control tools implemented by this module.
-pub fn tools() -> Vec<ToolDef> {
-    vec![
-        ToolDef {
-            name: "go",
-            handler: go,
-        },
-        ToolDef {
-            name: "break_",
-            handler: break_,
-        },
-        ToolDef {
-            name: "step",
-            handler: step,
-        },
-        ToolDef {
-            name: "step_asm",
-            handler: step_asm,
-        },
-        ToolDef {
-            name: "step_hll",
-            handler: step_hll,
-        },
-        ToolDef {
-            name: "step_over",
-            handler: step_over,
-        },
-        ToolDef {
-            name: "go_up",
-            handler: go_up,
-        },
-        ToolDef {
-            name: "go_return",
-            handler: go_return,
-        },
-    ]
 }

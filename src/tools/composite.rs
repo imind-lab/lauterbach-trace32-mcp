@@ -33,9 +33,7 @@ use crate::tools::execution::{Location, read_location, symbol_location, value_u6
 use crate::tools::policy::ExecutionPolicy;
 use crate::tools::practice::duration_from_seconds;
 use crate::tools::register::{all_registers_value, focus_from_value};
-use crate::tools::{
-    ToolContext, ToolDef, ToolFuture, ToolOutput, json_to_hex, target_running_message,
-};
+use crate::tools::{ToolContext, ToolFuture, ToolOutput, json_to_hex, target_running_message};
 use crate::util::{hex_decode, hex_dump, hex_value, parse_int};
 
 /// Frozen `disassemble` note.
@@ -1208,62 +1206,4 @@ pub fn search_memory(context: ToolContext, arguments: Value) -> ToolFuture {
         );
         Ok(ToolOutput::Json(Value::Object(output)))
     })
-}
-
-/// The composite inspection tools implemented by this module.
-pub fn tools() -> Vec<ToolDef> {
-    vec![
-        ToolDef {
-            name: "get_context",
-            handler: get_context,
-        },
-        ToolDef {
-            name: "get_source_location",
-            handler: get_source_location,
-        },
-        ToolDef {
-            name: "evaluate_expression",
-            handler: evaluate_expression,
-        },
-        ToolDef {
-            name: "get_system_info",
-            handler: get_system_info,
-        },
-        ToolDef {
-            name: "read_string",
-            handler: read_string,
-        },
-        ToolDef {
-            name: "dump_memory_formatted",
-            handler: dump_memory_formatted,
-        },
-        ToolDef {
-            name: "backtrace",
-            handler: backtrace,
-        },
-        ToolDef {
-            name: "disassemble",
-            handler: disassemble,
-        },
-        ToolDef {
-            name: "run_until",
-            handler: run_until,
-        },
-        ToolDef {
-            name: "snapshot",
-            handler: snapshot,
-        },
-        ToolDef {
-            name: "list_functions",
-            handler: list_functions,
-        },
-        ToolDef {
-            name: "list_global_variables",
-            handler: list_global_variables,
-        },
-        ToolDef {
-            name: "search_memory",
-            handler: search_memory,
-        },
-    ]
 }

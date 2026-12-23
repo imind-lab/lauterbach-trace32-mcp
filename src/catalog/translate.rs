@@ -2,14 +2,14 @@
 
 //! Declarations of the address translation tools.
 
-use rmcp::model::Tool;
 use serde_json::json;
 
-use super::tool;
+use super::ToolSpec;
+use crate::tools::policy::PolicyClass;
 
 /// The address translation tool declarations, in registry order.
-pub fn tools() -> Vec<Tool> {
-    vec![tool(
+pub fn specs() -> Vec<ToolSpec> {
+    vec![ToolSpec::new(
         "address_translate",
         "Translate an address between the physical, logical and linear address spaces, for targets with an MMU; the result reports the translated address and the access class of the address space it landed in (D: data, P: program).",
         json!({
@@ -20,5 +20,7 @@ pub fn tools() -> Vec<Tool> {
             }
         }),
         &["address", "translation"],
+        PolicyClass::Read,
+        crate::tools::translate::address_translate,
     )]
 }

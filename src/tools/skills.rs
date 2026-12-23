@@ -34,7 +34,7 @@ use crate::tools::practice::{
     PreparedScript, next_script_id, practice_script_timeout, prepare_script, read_script_file,
     run_script_file, strict_policy_error,
 };
-use crate::tools::{ToolContext, ToolDef, ToolFuture};
+use crate::tools::{ToolContext, ToolFuture};
 
 /// Message for a script path that cannot be represented inside the quoted
 /// `DO` argument (frozen by `docs/tool-spec.md`).
@@ -223,12 +223,4 @@ pub(crate) fn preflight_strict(config: &Config, arguments: &Value) -> Result<()>
             Err(strict_policy_error(&format!("{skill_name}/{script_name}")))
         }
     }
-}
-
-/// The skill script tool implemented by this module.
-pub fn tools() -> Vec<ToolDef> {
-    vec![ToolDef {
-        name: "run_skill_script",
-        handler: run_skill_script,
-    }]
 }

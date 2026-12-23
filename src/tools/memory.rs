@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 use crate::error::{Error, Result};
 use crate::model::Address;
 use crate::tools::args::Args;
-use crate::tools::{ToolContext, ToolDef, ToolFuture, ToolOutput};
+use crate::tools::{ToolContext, ToolFuture, ToolOutput};
 use crate::util::{ascii_repr, decode_typed, dtype_width, encode_typed, hex_decode};
 
 /// Frozen error text when `read_memory` has no usable `length`.
@@ -157,26 +157,4 @@ pub fn write_memory(context: ToolContext, arguments: Value) -> ToolFuture {
             "length": data.len(),
         })))
     })
-}
-
-/// The memory tools implemented by this module.
-pub fn tools() -> Vec<ToolDef> {
-    vec![
-        ToolDef {
-            name: "read_memory",
-            handler: read_memory,
-        },
-        ToolDef {
-            name: "read_memory_typed",
-            handler: read_memory_typed,
-        },
-        ToolDef {
-            name: "write_memory_typed",
-            handler: write_memory_typed,
-        },
-        ToolDef {
-            name: "write_memory",
-            handler: write_memory,
-        },
-    ]
 }

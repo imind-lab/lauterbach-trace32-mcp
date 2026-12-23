@@ -3,8 +3,9 @@
 //! Tool registry seam shared by the MCP server and the tool handlers.
 //!
 //! The server only knows how to look a name up; each handler owns its argument
-//! parsing, its access to the shared RCL client, and its result shape. Tasks
-//! 16–19 populate [`registry`] category by category.
+//! parsing, its access to the shared RCL client, and its result shape. The
+//! registry is derived from the single ordered tool catalog
+//! ([`crate::catalog`]).
 
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
@@ -68,42 +69,29 @@ pub enum ToolOutput {
 /// stays a `'static` table.
 pub type ToolFuture = Pin<Box<dyn Future<Output = Result<ToolOutput, Error>> + Send>>;
 
+/// A tool handler: takes the call context and parsed arguments, returning the
+/// boxed future.
+pub type ToolHandler = fn(ToolContext, serde_json::Value) -> ToolFuture;
+
 /// One registry entry: the dispatch name plus its handler.
 pub struct ToolDef {
     pub name: &'static str,
-    pub handler: fn(ToolContext, serde_json::Value) -> ToolFuture,
+    pub handler: ToolHandler,
 }
 
-/// Every handler implemented so far, assembled once on first lookup.
-///
-/// Each category module exposes a `tools()` constructor; later tasks append
-/// theirs here. Every name must also appear in [`crate::schema::all`].
+/// Every handler, assembled once on first lookup from the ordered catalog.
 static REGISTRY: OnceLock<Vec<ToolDef>> = OnceLock::new();
 
 pub fn registry() -> &'static [ToolDef] {
     REGISTRY
         .get_or_init(|| {
-            let mut tools = Vec::with_capacity(62);
-            tools.extend(connection::tools());
-            tools.extend(execution::tools());
-            tools.extend(memory::tools());
-            tools.extend(register::tools());
-            tools.extend(breakpoint::tools());
-            tools.extend(variable::tools());
-            tools.extend(symbol::tools());
-            tools.extend(practice::tools());
-            tools.extend(skills::tools());
-            tools.extend(control::tools());
-            tools.extend(manage::tools());
-            tools.extend(composite::tools());
-            tools.extend(docs::tools());
-            tools.extend(peripheral::tools());
-            tools.extend(trace::tools());
-            tools.extend(window::tools());
-            tools.extend(snoop::tools());
-            tools.extend(lua::tools());
-            tools.extend(translate::tools());
-            tools
+            crate::catalog::all()
+                .iter()
+                .map(|spec| ToolDef {
+                    name: spec.name,
+                    handler: spec.handler,
+                })
+                .collect()
         })
         .as_slice()
 }

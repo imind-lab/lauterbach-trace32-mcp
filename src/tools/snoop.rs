@@ -24,7 +24,7 @@ use serde_json::{Value, json};
 use crate::error::Error;
 use crate::tools::args::Args;
 use crate::tools::window::print_code_value;
-use crate::tools::{ToolContext, ToolDef, ToolFuture, ToolOutput};
+use crate::tools::{ToolContext, ToolFuture, ToolOutput};
 
 const SNOOP_MIN_DURATION_SECS: f64 = 0.1;
 const SNOOP_MAX_DURATION_SECS: f64 = 60.0;
@@ -304,14 +304,6 @@ pub fn snoop_pc(context: ToolContext, arguments: Value) -> ToolFuture {
         }
         Ok(ToolOutput::Json(result))
     })
-}
-
-/// The snoop tools.
-pub fn tools() -> Vec<ToolDef> {
-    vec![ToolDef {
-        name: "snoop_pc",
-        handler: snoop_pc,
-    }]
 }
 
 #[cfg(test)]

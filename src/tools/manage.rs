@@ -16,7 +16,7 @@ use crate::config::Config;
 use crate::error::Error;
 use crate::rcl::RclClient;
 use crate::tools::args::Args;
-use crate::tools::{ToolContext, ToolDef, ToolFuture, ToolOutput};
+use crate::tools::{ToolContext, ToolFuture, ToolOutput};
 
 /// The registered tool name and argument-error label.
 const TOOL: &str = "manage_instances";
@@ -152,12 +152,4 @@ pub fn manage_instances(context: ToolContext, arguments: Value) -> ToolFuture {
         };
         Ok(ToolOutput::Json(output))
     })
-}
-
-/// The instance-management tool.
-pub fn tools() -> Vec<ToolDef> {
-    vec![ToolDef {
-        name: TOOL,
-        handler: manage_instances,
-    }]
 }

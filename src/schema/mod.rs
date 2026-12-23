@@ -2,36 +2,19 @@
 
 //! Definitions of the 62 MCP tools.
 //!
-//! Tool declarations are grouped by category. Each category module exposes a
-//! `tools()` function returning its slice of the registry; [`all`] concatenates
-//! them in dispatch order. The authoritative shape of every name, argument and
-//! JSON schema is frozen in `docs/baseline/contract.json` and checked by
-//! `tests/schema_contract.rs`.
-
-pub mod breakpoint;
-pub mod composite;
-pub mod connection;
-pub mod control;
-pub mod execution;
-pub mod lua;
-pub mod manage;
-pub mod memory;
-pub mod practice;
-pub mod register;
-pub mod skills;
-pub mod snoop;
-pub mod symbol;
-pub mod trace;
-pub mod translate;
-pub mod variable;
-pub mod window;
+//! Tool declarations live in the single ordered catalog ([`crate::catalog`]);
+//! [`all`] projects each entry into an `rmcp` [`Tool`] by adding the shared
+//! `instance` selector, the JSON input schema and the annotations derived
+//! from its execution-policy class. The authoritative shape of every name,
+//! argument and JSON schema is frozen in `docs/baseline/contract.json` and
+//! checked by `tests/schema_contract.rs`.
 
 use std::sync::Arc;
 
 use rmcp::model::{JsonObject, Tool, ToolAnnotations};
 use serde_json::{Map, Value};
 
-use crate::tools::policy::{PolicyClass, class_of};
+use crate::tools::policy::PolicyClass;
 
 /// Build a tool input schema from an argument property map.
 ///
@@ -61,8 +44,8 @@ pub(crate) fn input_schema(properties: Value, required: &[&str]) -> Arc<JsonObje
 /// tools are non-destructive and idempotent; control/write/PRACTICE tools
 /// are conservatively destructive and non-idempotent. The debugging domain
 /// is closed (`openWorldHint=false`), and no display title is set.
-fn annotations(name: &str) -> ToolAnnotations {
-    let read_only = class_of(name) == PolicyClass::Read;
+fn annotations(policy: PolicyClass) -> ToolAnnotations {
+    let read_only = policy == PolicyClass::Read;
     let mut annotations = ToolAnnotations::new();
     annotations.read_only_hint = Some(read_only);
     annotations.destructive_hint = Some(!read_only);
@@ -100,38 +83,19 @@ fn with_instance_selector(name: &str, properties: Value) -> Value {
     Value::Object(properties)
 }
 
-/// Declare one MCP tool with its JSON input schema and behavior hints.
-pub(crate) fn tool(
-    name: &'static str,
-    description: &'static str,
-    properties: Value,
-    required: &[&str],
-) -> Tool {
-    let properties = with_instance_selector(name, properties);
-    let mut tool = Tool::new(name, description, input_schema(properties, required));
-    tool.annotations = Some(annotations(name));
-    tool
-}
-
 /// Every tool exposed by the server, in dispatch order.
 pub fn all() -> Vec<Tool> {
-    let mut tools = Vec::with_capacity(62);
-    tools.extend(connection::tools());
-    tools.extend(execution::tools());
-    tools.extend(memory::tools());
-    tools.extend(register::tools());
-    tools.extend(breakpoint::tools());
-    tools.extend(variable::tools());
-    tools.extend(symbol::tools());
-    tools.extend(practice::tools());
-    tools.extend(skills::tools());
-    tools.extend(control::tools());
-    tools.extend(manage::tools());
-    tools.extend(composite::tools());
-    tools.extend(trace::tools());
-    tools.extend(window::tools());
-    tools.extend(snoop::tools());
-    tools.extend(lua::tools());
-    tools.extend(translate::tools());
-    tools
+    crate::catalog::all()
+        .iter()
+        .map(|spec| {
+            let properties = with_instance_selector(spec.name, spec.properties.clone());
+            let mut tool = Tool::new(
+                spec.name,
+                spec.description,
+                input_schema(properties, spec.required),
+            );
+            tool.annotations = Some(annotations(spec.policy));
+            tool
+        })
+        .collect()
 }

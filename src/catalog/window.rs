@@ -2,14 +2,14 @@
 
 //! Declarations of the window tools.
 
-use rmcp::model::Tool;
 use serde_json::json;
 
-use super::tool;
+use super::ToolSpec;
+use crate::tools::policy::PolicyClass;
 
 /// The window tool declarations, in registry order.
-pub fn tools() -> Vec<Tool> {
-    vec![tool(
+pub fn specs() -> Vec<ToolSpec> {
+    vec![ToolSpec::new(
         "get_window_content",
         "Read the text content of a TRACE32 window opened by a PRACTICE command such as List, Data.List or Register, up to requested bytes at a byte offset, reporting truncation for paging.",
         json!({
@@ -19,5 +19,7 @@ pub fn tools() -> Vec<Tool> {
             "print_code": {"type": "string", "enum": ["ascii", "asciie", "asciip", "csv", "xml"], "default": "ascii"}
         }),
         &["command"],
+        PolicyClass::Practice,
+        crate::tools::window::get_window_content,
     )]
 }

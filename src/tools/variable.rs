@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 
 use crate::error::Error;
 use crate::tools::args::Args;
-use crate::tools::{ToolContext, ToolDef, ToolFuture, ToolOutput};
+use crate::tools::{ToolContext, ToolFuture, ToolOutput};
 use crate::util::parse_int;
 
 /// Whether `name` is safe to splice into `Var.VALUE(<name>)` /
@@ -137,18 +137,4 @@ pub fn write_variable(context: ToolContext, arguments: Value) -> ToolFuture {
             .await?;
         Ok(ToolOutput::Json(variable_result(&name, normalized)))
     })
-}
-
-/// The variable tools implemented by this module.
-pub fn tools() -> Vec<ToolDef> {
-    vec![
-        ToolDef {
-            name: "read_variable",
-            handler: read_variable,
-        },
-        ToolDef {
-            name: "write_variable",
-            handler: write_variable,
-        },
-    ]
 }
