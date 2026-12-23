@@ -509,6 +509,50 @@ async fn tcp_handshake_accepts_a_longer_server_info_payload() {
 }
 
 #[tokio::test]
+async fn tcp_timeout_closes_the_transport_to_prevent_desync() {
+    let (listener, port) = bind_tcp().await;
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        tcp_handshake(&mut stream).await;
+        read_tcp_frame(&mut stream).await;
+        // Deliberately send half a frame, then stay silent past the deadline:
+        // the receiver buffers the partial frame, and a later response would
+        // otherwise be stitched onto it.
+        let header = [0x0c, 0x00, 0x00, 0x00, 0x11, 0x00, 0x00, 0x00];
+        stream.write_all(&header).await.unwrap();
+        stream.write_all(&[0x00, 0x2a]).await.unwrap();
+        tokio::time::sleep(Duration::from_secs(60)).await;
+    });
+
+    let mut transport = Transport::open("127.0.0.1", port, Protocol::Tcp, Duration::from_secs(2))
+        .await
+        .unwrap();
+    transport.send_request(&ping(0x2a)).await.unwrap();
+    let error = transport
+        .recv_response(0x2a, Instant::now() + Duration::from_millis(100))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, Error::Timeout(_)),
+        "unexpected error: {error}"
+    );
+    assert!(
+        transport.is_closed(),
+        "a TCP timeout must close the transport so a partial frame cannot desync the next request"
+    );
+    let error = transport
+        .send_request(&ping(0x2b))
+        .await
+        .expect_err("closed transport must reject the next request");
+    assert!(
+        matches!(error, Error::Connection(_)),
+        "unexpected error: {error}"
+    );
+    transport.close().await;
+    server.abort();
+}
+
+#[tokio::test]
 async fn tcp_deadline_elapsed_returns_timeout() {
     let (listener, port) = bind_tcp().await;
     let server = tokio::spawn(async move {
@@ -1665,6 +1709,27 @@ async fn udp_a_lost_middle_fragment_costs_only_the_current_call() {
     assert_eq!(response.payload, vec![0x22; 1500]);
     transport.close().await;
     server.await.unwrap();
+}
+
+#[test]
+fn reassembler_drops_an_ahead_tail_fragment_instead_of_completing_it() {
+    // A final fragment arriving ahead while a message is partially assembled
+    // is the tail of the interrupted message whose middle fragments were lost.
+    // It must not complete into a fabricated message; the next genuine
+    // message still reassembles.
+    let mut reassembler = Reassembler::new(1);
+    assert!(matches!(
+        reassembler.accept(1, 0x01, b"head").unwrap(),
+        Reassembly::Incomplete
+    ));
+    assert!(matches!(
+        reassembler.accept(3, 0x00, b"tail").unwrap(),
+        Reassembly::Stale
+    ));
+    assert!(matches!(
+        reassembler.accept(4, 0x00, b"next").unwrap(),
+        Reassembly::Complete(bytes) if bytes == b"next"
+    ));
 }
 
 #[test]

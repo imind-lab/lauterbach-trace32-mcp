@@ -165,12 +165,25 @@ fn parse_fixed_width_row(
         return None;
     }
 
+    // Rows without the leading sign (`-`) of a negative record are one column
+    // narrower, shifting every later cell one character left relative to the
+    // header. Align the header spans to the row by the delta between the
+    // first `*` separator on each line, so both signed and unsigned rows map
+    // onto the same columns.
+    let first_header_star = spans.first().map_or(0, |&(_, end)| end);
+    let first_row_star = chars.iter().position(|&ch| ch == '*')?;
+    let shift = first_row_star as isize - first_header_star as isize;
+    let shifted = |bound: usize| -> usize {
+        (bound as isize + shift).clamp(0, chars.len() as isize) as usize
+    };
+
     let mut fields = serde_json::Map::new();
-    for (index, (name, &(start, header_end))) in columns.iter().zip(spans).enumerate() {
+    for (index, (name, &(raw_start, header_end))) in columns.iter().zip(spans).enumerate() {
+        let start = shifted(raw_start);
         let end = if index == columns.len() - 1 {
             chars.len()
         } else {
-            header_end.min(chars.len())
+            shifted(header_end)
         };
         let value = if start >= end {
             String::new()
@@ -198,6 +211,43 @@ fn parse_fixed_width_row(
     has_rest.then_some(fields)
 }
 
+/// Disarms SNOOPer if the sampling future is dropped after arming without a
+/// successful `SNOOPer.OFF` (cancellation during the sampling window, an
+/// error from OFF, or dropping mid-Arm).
+///
+/// The cleanup runs as a detached task that re-acquires the instance slot;
+/// the cancelled handler's slot guard is released as its locals drop, so the
+/// task can send `SNOOPer.OFF` on the same connection. Failures are ignored:
+/// the cleanup is best-effort and must never panic in `Drop`.
+struct DisarmOnDrop {
+    slot: crate::tools::instance::ClientSlot,
+    armed: bool,
+}
+
+impl DisarmOnDrop {
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for DisarmOnDrop {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let slot = self.slot.clone();
+        runtime.spawn(async move {
+            let mut guard = slot.lock().await;
+            if let Some(client) = guard.as_mut() {
+                let _ = client.execute("SNOOPer.OFF").await;
+            }
+        });
+    }
+}
+
 /// Sample where a hung target is executing (SNOOPer in PC mode).
 pub fn snoop_pc(context: ToolContext, arguments: Value) -> ToolFuture {
     Box::pin(async move {
@@ -220,9 +270,17 @@ pub fn snoop_pc(context: ToolContext, arguments: Value) -> ToolFuture {
         }
 
         client.execute("SNOOPer.Mode PC").await?;
+        // Armed from the moment the Arm request is sent: a cancellation
+        // during the Arm exchange or the sampling window, or a failing OFF,
+        // must still turn SNOOPer off once the slot lock is released.
+        let mut disarm = DisarmOnDrop {
+            slot: context.client.clone(),
+            armed: true,
+        };
         client.execute("SNOOPer.Arm").await?;
         tokio::time::sleep(Duration::from_millis((duration_secs * 1000.0) as u64)).await;
         client.execute("SNOOPer.OFF").await?;
+        disarm.disarm();
 
         let print_code = print_code_value("ascii").expect("ascii is a valid print code");
         let (text, bytes_read) = client
@@ -290,6 +348,25 @@ mod tests {
             records[0]["raw"],
             json!("        1*RUN*0x000000000040048C*  4231*0x0*main  *0x480")
         );
+    }
+
+    #[test]
+    fn parse_aligns_unsigned_records_to_the_header_columns() {
+        // An unsigned record has one fewer leading character than the signed
+        // live rows, shifting every subsequent column left by one. The
+        // header spans must be shifted by the first `*` delta so the fields
+        // do not bleed into the next column.
+        let text = window(&["0000007552* 0*              R:0007799C snoop"]);
+        let (columns, records) = parse_snoop_list(&text);
+        assert_eq!(columns.len(), 7);
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0]["fields"]["record"], json!("0000007552"));
+        assert_eq!(records[0]["fields"]["run"], json!("0"));
+        assert_eq!(records[0]["fields"]["address"], json!("R:0007799C"));
+        assert_eq!(records[0]["fields"]["cycle"], json!("snoop"));
+        assert_eq!(records[0]["fields"]["data"], json!(""));
+        assert_eq!(records[0]["fields"]["symbol"], json!(""));
+        assert_eq!(records[0]["fields"]["ti.back"], json!(""));
     }
 
     #[test]

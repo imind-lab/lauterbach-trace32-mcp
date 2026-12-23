@@ -14,8 +14,11 @@
 //!    grammar and restricted to `0..=u64::MAX`.
 //!
 //! Access classes are stored **without** their colon; [`Address::display`]
-//! re-adds it. Machine and space names are parsed and displayed by callers
-//! that need them but are not part of this task's object encoding or display.
+//! re-adds it. Machine and space names are parsed for callers that need them
+//! but are not representable in this object codec (the protocol's `MI`/`SI`
+//! tags carry numeric IDs, not textual names); [`Address::encode`] rejects a
+//! non-empty machine or space instead of silently targeting the debugger's
+//! default machine/space.
 //!
 //! The object codec writes the A64 layout
 //! `type:u16 | address:u64 | AC... | XX`, optionally preceded by nothing else.
@@ -131,8 +134,20 @@ impl Address {
     /// emitted is the access class, when present: `"AC"`, a `u16` length that
     /// includes the terminating NUL and is rounded up to 16-bit alignment,
     /// the access bytes, the NUL, and one pad byte when `len + 1` is odd.
-    /// Machine and space are not encoded.
+    ///
+    /// A non-empty machine or space name cannot be encoded (the protocol's
+    /// `MI`/`SI` tags hold numeric ids, not names), so it is rejected before
+    /// anything is written instead of silently acting on the default
+    /// machine/space.
     pub fn encode(&self, offset: u64, writer: &mut Writer) -> Result<()> {
+        if self.machine.as_deref().is_some_and(|m| !m.is_empty())
+            || self.space.as_deref().is_some_and(|s| !s.is_empty())
+        {
+            return Err(Error::InvalidArgument(
+                "address machine/space prefixes are not supported by the Remote API address encoding"
+                    .to_owned(),
+            ));
+        }
         writer.u16_le(ADDRTYPE_A64);
         writer.u64_le(self.value.wrapping_add(offset));
 

@@ -19,8 +19,9 @@ use capstone::arch::BuildsCapstone;
 /// and R/M-profile names are likewise excluded: their instructions are not
 /// A64.
 const AARCH64_TAGS: &[&str] = &[
-    "a34", "a35", "a53", "a55", "a57", "a65", "a72", "a75", "a76", "a78", "a510", "a520", "a710",
-    "a720", "arm64", "aarch64",
+    "a34", "a35", "a53", "a55", "a57", "a65", "a72", "a75", "a76", "a77", "a78", "a510", "a520",
+    "a710", "a715", "a720", "a725", "cortexx1", "cortexx2", "cortexx3", "cortexx4", "neoverse",
+    "arm64", "aarch64",
 ];
 
 /// Whether a `CPU()` result names an AArch64 (A64) core.

@@ -30,12 +30,10 @@ use crate::mcp::T32Server;
 
 /// Compare two byte strings without data-dependent early exit.
 fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
-    if left.len() != right.len() {
-        return false;
-    }
-    let mut difference = 0u8;
-    for (a, b) in left.iter().zip(right) {
-        difference |= a ^ b;
+    let mut difference = left.len() ^ right.len();
+    for (index, &byte) in left.iter().enumerate() {
+        let other = right.get(index).copied().unwrap_or(0);
+        difference |= usize::from(byte ^ other);
     }
     difference == 0
 }

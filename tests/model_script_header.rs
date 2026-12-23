@@ -426,6 +426,40 @@ fn a_leading_utf8_bom_does_not_discard_the_header() {
 }
 
 #[test]
+fn non_utf8_script_body_after_the_comment_block_is_ignored() {
+    // The body is opaque and may use a local legacy encoding; only the
+    // leading comment block must be valid UTF-8. A GBK-style body byte after
+    // the first non-comment line must not hide a valid header.
+    let mut bytes = b"; {\"strict\": true}\r\nPRINT \"x\"\r\n".to_vec();
+    bytes.extend_from_slice(&[0xff, 0xfe, b'\r', b'\n']);
+    let header = parse_header(&bytes)
+        .expect("non-UTF-8 body must not fail the header parse")
+        .expect("header must be present");
+    assert!(header.strict);
+}
+
+#[test]
+fn invalid_utf8_inside_the_header_comment_is_rejected() {
+    let bytes = b"; {\"strict\": true} \xff\nPRINT \"x\"\n";
+    let error = parse_header(bytes).expect_err("header comment must be valid UTF-8");
+    assert!(
+        error.starts_with("script header is not valid JSON: "),
+        "unexpected error: {error}"
+    );
+}
+
+#[test]
+fn the_header_block_ends_at_the_first_non_comment_line() {
+    // A later comment block in the script body must not contribute header
+    // fields (for example, silently enabling strict mode).
+    let bytes = b"; {\"interface\": 1}\nPRINT \"x\"\n; {\"strict\": true}\n";
+    let header = parse_header(bytes)
+        .expect("header parses")
+        .expect("header present");
+    assert!(!header.strict);
+}
+
+#[test]
 fn predefined_types_match_their_frozen_character_classes() {
     assert!(ArgumentType::Address.matches("D:0x20000000"));
     assert!(ArgumentType::Address.matches("0x1000"));

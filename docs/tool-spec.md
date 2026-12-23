@@ -148,20 +148,23 @@
 5. 含 `register not found` → 寄存器窗口/SPR 建议。
 6. 含 `unknown command` → 命令拼写建议。
 7. 含 `bus error at address` → 内存访问/`/Nocode` 建议。
-8. 含 `target running` 或 `err_std_running` → 先 `break_` 的建议。
-9. 含 `no breakpoint exists` → 断点不存在的建议。
-10. 含 `still listed` 且含 `breakpoint` → 删除未生效的建议。
-11. 含 `halt was rejected` → 停机请求被拒建议（`break_` 专属包装消息；**先于**第 8
+8. 含 `target not running` 或 `err_std_notrunning` → 目标未运行建议（已停机或系统 down；
+    先查状态，down 时用 bring-up 而非调用 `break_`；**先于**下一条 `target running`
+    匹配，避免 T32 的 NOTRUNNING 文本被误当成 running）。
+9. 含 `target running` 或 `err_std_running` → 先 `break_` 的建议。
+10. 含 `no breakpoint exists` → 断点不存在的建议。
+11. 含 `still listed` 且含 `breakpoint` → 删除未生效的建议。
+12. 含 `halt was rejected` → 停机请求被拒建议（`break_` 专属包装消息；**先于**第 8/9
     条检查——`break_` 失败时绝不能建议"先调 break_"）。
-12. 含 `no such stack frame` → 停机点无栈帧建议（`go_up`/`go_return`；真机观测
+13. 含 `no such stack frame` → 停机点无栈帧建议（`go_up`/`go_return`；真机观测
     2026-12-15/16：停在复位入口/coredump 循环等无栈帧位置时 `Go.Up`/`Go.Return`
     的稳定拒绝文本，通用"检查命令语法"建议具有误导性）。
-13. 含 `t32_err_std_fatal` → T32 致命错误建议（状态 255 为通用致命码；无 Lua
+14. 含 `t32_err_std_fatal` → T32 致命错误建议（状态 255 为通用致命码；无 Lua
     集成的 T32 构建上 `run_lua_script` 的稳定失败模式，真机观测 R.2023.02）。
-14. 含 `tcp handshake with` → 端点非 Remote API 建议（真机观测 2026-12-16：探测端口上的
+15. 含 `tcp handshake with` → 端点非 Remote API 建议（真机观测 2026-12-16：探测端口上的
     HTTP 服务接受 TCP 但对 client-info 帧回 501 文本，触发帧长度错误；建议核对 host/port 与
     config.t32 的 `RCL=NETASSIST/NETTCP`/`PORT`，而非笼统重连）。
-15. 含 `tcp connection to` → TCP 连接建立失败建议（拒绝/不可达/超时；同样先核对端点与
+16. 含 `tcp connection to` → TCP 连接建立失败建议（拒绝/不可达/超时；同样先核对端点与
     TRACE32 配置再重试）。
 
 所有建议原文见 §稳定文本。
@@ -214,7 +217,11 @@
   space=`D`，不是访问类 `D`。
 - `<数值>` 按 `parse_int` 解析，但必须是非负且不超过 `u64::MAX`；负值与溢出均拒绝。
 - 访问类、machine、space 段内含任何空白字符即整体拒绝（冻结解析错误）：
-  这些段会原样进入线上地址块，目标无法接受带空白的段（如 `"D :0x1000"`）。
+  访问类会原样进入线上地址块，目标无法接受带空白的段（如 `"D :0x1000"`）。
+- machine/space 名称可被解析，但线上地址块的 `MI`/`SI` 标签携带数字 ID 而非名称，
+  当前编码不表示它们：任何需要编码地址的工具遇到非空 machine 或 space 时返回
+  `ValueError`（`address machine/space prefixes are not supported by the Remote API address encoding`），
+  不会静默丢弃前缀而作用到默认 machine/space；空前缀（如 `::0x100`）视为默认。
 - 裸地址（无任何前缀）允许，如 `0x20000000`、`4096`。
 - 常见有效形式：`D:0x1000`、`P:0x8000`、`cpu0:::0x8000`、`D:cpu0:::0x8000`、
   `myspace::0x100`。
@@ -434,7 +441,7 @@ Instances
 | `symbol` | string | `set_breakpoint_at_symbol`：入参原样 |
 | `target` | string | `run_until`：入参原样 |
 | `total` | integer | 文档/PER 列表或搜索结果数量 |
-| `truncated` | bool | `backtrace`：`帧数 >= depth` |
+| `truncated` | bool | `backtrace`：`depth > 0 且 帧数 >= depth` |
 | `type` | string 或整数 | 断点类型/内存类型回显；`get_message` 消息类型码 |
 | `txt_path` | string | 文档文本缓存文件路径；仅当扫描时缓存已存在（名为 `<stem>.<目录 token>.<pdf MD5>.txt`） |
 | `unit` | string | 寄存器单元：`CPU`/`FPU`/`VPU`/`SPR` |
@@ -727,6 +734,10 @@ The target rejected this memory access (unmapped/read-only/protected region or w
 ```
 
 ```text
+The target is not running (T32_ERR_STD_NOTRUNNING) — it is already stopped or the system is down. Check get_state; if the system is down, bring it up with run_command("SYStem.Up") or your board bring-up script instead of calling 'break_'.
+```
+
+```text
 The target is already running. Call 'break_' first (run_until now stops a running target automatically).
 ```
 
@@ -738,7 +749,7 @@ The halt point is not inside a call stack frame TRACE32 can unwind (e.g., the re
 T32 answered with a fatal error (T32_ERR_STD_FATAL). On a TRACE32 build without Lua integrated this is how run_lua_script always fails (live-observed on R.2023.02); script through run_practice_script or run_skill_script instead. If the error came from another tool, check the TRACE32 message log with get_message before retrying.
 ```
 
-连接失败专属建议（模式 14/15；真机观测 2026-12-16）——端点可连但非 Remote API（如
+连接失败专属建议（模式 15/16；真机观测 2026-12-16）——端点可连但非 Remote API（如
 HTTP 服务）与 TCP 建立失败（拒绝/不可达/超时）：
 
 ```text
@@ -749,7 +760,7 @@ The port accepted the TCP connection but did not answer the TRACE32 Remote API h
 The TCP connection to the endpoint could not be established. Check that the host and port are correct and reachable — the port must be a TRACE32 Remote API endpoint (RCL=NETASSIST/NETTCP and PORT in config.t32) — then call 'connect' again.
 ```
 
-break_ 停机失败专属 message 前缀与建议（bug #11；前缀用于建议模式 11 的匹配）：
+break_ 停机失败专属 message 前缀与建议（bug #11；前缀用于建议模式 12 的匹配）：
 
 ```text
 halt was rejected while the target is running: {原始错误文本}
@@ -864,7 +875,7 @@ op0<<16 | op1<<12 | CRn<<8 | CRm<<4 | op2
 | `CONTEXTIDR_EL1` | 0x30D01 | 8 | 64 | `d.q(spr:0x30D01)` |
 | `MIDR_EL1` | 0x30000 | 4 | 32 | `d.l(spr:0x30000)` |
 | `MPIDR_EL1` | 0x30005 | 8 | 64 | `d.q(spr:0x30005)` |
-| `CPACR_EL1` | 0x30112 | 4 | 32 | `d.l(spr:0x30112)` |
+| `CPACR_EL1` | 0x30102 | 4 | 32 | `d.l(spr:0x30102)` |
 | `CNTKCTL_EL1` | 0x30E10 | 4 | 32 | `d.l(spr:0x30E10)` |
 | `ESR_EL2` | 0x34520 | 4 | 32 | `d.l(spr:0x34520)` |
 | `FAR_EL2` | 0x34600 | 8 | 64 | `d.q(spr:0x34600)` |
@@ -879,7 +890,6 @@ op0<<16 | op1<<12 | CRn<<8 | CRm<<4 | op2
 | `SCTLR_EL3` | 0x36100 | 4 | 32 | `d.l(spr:0x36100)` |
 | `VBAR_EL3` | 0x36C00 | 8 | 64 | `d.q(spr:0x36C00)` |
 | `TTBR0_EL3` | 0x36200 | 8 | 64 | `d.q(spr:0x36200)` |
-| `TTBR1_EL3` | 0x36201 | 8 | 64 | `d.q(spr:0x36201)` |
 | `TCR_EL3` | 0x36202 | 8 | 64 | `d.q(spr:0x36202)` |
 | `MAIR_EL3` | 0x36A20 | 8 | 64 | `d.q(spr:0x36A20)` |
 | `CNTPCT_EL0` | 0x33E01 | 8 | 64 | `d.q(spr:0x33E01)` |
@@ -920,7 +930,7 @@ op0<<16 | op1<<12 | CRn<<8 | CRm<<4 | op2
 
 以下失败均置 `isError=true`：
 
-- 连接/传输失败 → `ApiConnectionError`。TCP 建立失败（拒绝/不可达/超时）：message 为 `TCP connection to {host}:{port} failed: {原因}` 或 `TCP connection to {host}:{port} timed out`；端口可连但说的不是 Remote API（真机观测 2026-12-16：探测端口上的 HTTP 服务对 client-info 帧回 501 文本，触发帧长度错误）：message 为 `TCP handshake with {host}:{port} failed — the endpoint is not answering the TRACE32 Remote API protocol: {原因}`。两者均有专属建议（§消息模式覆盖 14/15），不再给出笼统的"重连"建议
+- 连接/传输失败 → `ApiConnectionError`。TCP 建立失败（拒绝/不可达/超时）：message 为 `TCP connection to {host}:{port} failed: {原因}` 或 `TCP connection to {host}:{port} timed out`；端口可连但说的不是 Remote API（真机观测 2026-12-16：探测端口上的 HTTP 服务对 client-info 帧回 501 文本，触发帧长度错误）：message 为 `TCP handshake with {host}:{port} failed — the endpoint is not answering the TRACE32 Remote API protocol: {原因}`。两者均有专属建议（§消息模式覆盖 15/16），不再给出笼统的"重连"建议
 - 连接超时 → `TimeoutError`（TCP 握手超时保持超时类别——端点可能只是响应慢）
 - RCL 握手返回非零状态 → `ApiError`（状态 2/3/113/255 按映射表为 `FunctionError`）
 - `instance` 非法或与 `port` 冲突 → `ValueError`（见 §实例选择）
@@ -1470,15 +1480,14 @@ AArch64 SPR 回退：
 - 检测到错误行 → `PracticeError`，消息为 `script aborted: <错误行；错误行…>`（行文本去除首尾空白）；报告错误前发送一条顶层 `ENDDO`（见下方"中止清栈"）；
 - 读数达到上限仍未见到哨兵行 → 无法归因，按成功返回（文档化限制）；
 - 消息区同一行会被 T32 重复返回多次（每个打开的 AREA 窗口一份），去重依赖文本比较而非读数。
-- 当前行语义下，同一（类型, 文本）行连续 4 次相同即视为消息区已稳定，提前结束排干（重复读只会空转剩余上限）。
 
-**LF 行尾兼容**：T32（R.2023.02 真机验证）对 **LF-only** 脚本文件解析错乱（例如 `GLOBAL &g1=4711` 报 "illegal macro name"，宏赋值失效、脚本文本错位执行——实测一块来自 Linux 环境的 LF 板级脚本因此从未加载 ELF）。工具在 `DO` 前读取脚本文件字节：检测到裸 `\n`（前一字节非 `\r`）时，把全部行尾归一为 CRLF 写入唯一的临时副本（`%TEMP%/t32-mcp-script-<pid>-<n>-<nonce>-<attempt>.cmm`，以 `create_new`/O_EXCL 创建——绝不跟随或覆盖已存在的文件/符号链接）并 `DO` 该副本（副本路径以双引号包裹：Windows `%TEMP%` 可能含空格，未加引号会被 T32 截断；调用方原始路径仍按原样发送）；否则直接 `DO` 原路径。等待模式在 `DO` 完成后删除副本；fire-and-forget 模式保留副本（T32 可能仍在读取）。文件不可打开（缺失/权限）或副本写入失败 → 回退 `DO` 原路径（由 T32 报告其自身错误，保持既有行为）。真实存在的**非常规文件**（FIFO、目录、设备）与超过 `MAX_SCRIPT_BYTES = 16 MiB` 的文件在读取前即拒绝（`ValueError`，不会阻塞 worker）。成功文本仍报**原始** `script_path`。等待与 fire-and-forget 两种模式同样处理。
+**LF 行尾兼容**：T32（R.2023.02 真机验证）对 **LF-only** 脚本文件解析错乱（例如 `GLOBAL &g1=4711` 报 "illegal macro name"，宏赋值失效、脚本文本错位执行——实测一块来自 Linux 环境的 LF 板级脚本因此从未加载 ELF）。工具在 `DO` 前读取脚本文件字节：检测到裸 `\n`（前一字节非 `\r`）时，把全部行尾归一为 CRLF 写入唯一的临时副本（`%TEMP%/t32-mcp-script-<pid>-<n>-<nonce>-<attempt>.cmm`，以 `create_new`/O_EXCL 创建——绝不跟随或覆盖已存在的文件/符号链接）并 `DO` 该副本（副本路径以双引号包裹：Windows `%TEMP%` 可能含空格，未加引号会被 T32 截断；调用方原始路径仍按原样发送）；否则直接 `DO` 原路径。等待与 fire-and-forget 两种模式均**保留**副本（唯一命名，`create_new` 不覆盖既有文件；T32 的 `DO` 响应可能早于脚本读完副本，保留可避免竞态删除）；不做自动清理。文件不可打开（缺失/权限）或副本写入失败 → 回退 `DO` 原路径（由 T32 报告其自身错误，保持既有行为）。真实存在的**非常规文件**（FIFO、目录、设备）与超过 `MAX_SCRIPT_BYTES = 16 MiB` 的文件在读取前即拒绝（`ValueError`，不会阻塞 worker）。成功文本仍报**原始** `script_path`。等待与 fire-and-forget 两种模式同样处理。
 
 文件读取在 `spawn_blocking` 中、且在持有实例连接锁之前完成；头部校验与 CRLF 副本同样不占用连接锁。
 
 **脚本头部声明式校验（`script_args` 提供时）**：借鉴官方 t32mcp 的 PRACTICE 脚本头部契约（见 `docs/official-t32mcp-review.md` P0-2）。工具首先读取 `script_path` 引用的本地文件（**server 与脚本同机部署时**；读取失败 → 校验与传参整体跳过，行为与未提供 `script_args` 一致）：
 
-1. 解析文件**起始注释块**（`;` 或 `//` 前缀行，含空行）中的首个完整 JSON 对象——脚本头部。注释放文本中的方括号（`see [README]`）与非 JSON 的 `{name}` 占位符视为散文，不构成头部；完整对象之后的同块文本（补充说明行）忽略；形如 JSON 对象（`{` 后接可选空白与 `"` 或 `}`）却无法解析为对象 → 规则 3 的错误。头部声明：
+1. 解析文件**起始注释块**（`;` 或 `//` 前缀行，含空行）中的首个完整 JSON 对象——脚本头部。解析前剥离 UTF-8 BOM；仅起始注释块必须为 UTF-8，注释块结束后的脚本正文可为任意字节（非 UTF-8 正文不导致失败），而起始注释块内的非法 UTF-8 按格式错误拒绝。注释放文本中的方括号（`see [README]`）与非 JSON 的 `{name}` 占位符视为散文，不构成头部；完整对象之后的同块文本（补充说明行）忽略；形如 JSON 对象（`{` 后接可选空白与 `"` 或 `}`）却无法解析为对象 → 规则 3 的错误。头部声明：
    - `interface`（可选）：脚本接口版本；`> 1`（`SCRIPT_INTERFACE_VERSION`）→ 拒绝；`0` 或其他 ≠ 1 → 拒绝；
    - `strict`（可选，布尔）：由 `run_skill_script` 在 `strict` 执行策略下强制（脚本须声明 `"strict": true`，否则拒绝且不发送 RCL 请求），`run_practice_script` 只解析不强制；
    - `arguments`（可选，对象）：每个参数名 → `{type|pattern|enum}`（**三选一**，多填或未知键 → 拒绝）+ `optional`（布尔，默认 false）；
@@ -1517,7 +1526,7 @@ AArch64 SPR 回退：
 - T32 侧：`DO` 命令本身的 RCL 错误（状态码 90..=93 等）按操作族映射（通常 `PracticeError` 或 `CommandError`，超时为 `TimeoutError`；见 §待确认项）；**脚本中止（RCL 成功但消息区出现错误类型行）→ `PracticeError`（`script aborted: …`）**
 - 传输失败 → `ApiConnectionError`
 
-**副作用**：在 T32 侧执行脚本，可能产生任意目标/文件/环境副作用；等待模式下 LF-only 脚本的 CRLF 副本在 `DO` 完成后删除，fire-and-forget 模式保留副本（唯一命名，不覆盖既有文件）。
+**副作用**：在 T32 侧执行脚本，可能产生任意目标/文件/环境副作用；LF-only 脚本的 CRLF 副本在等待与 fire-and-forget 两种模式下均保留（唯一命名，不覆盖既有文件，不做自动清理）。
 
 **依赖**：活动连接；脚本路径对 T32 宿主机可见。
 
@@ -1549,7 +1558,9 @@ skill 脚本（见下方"strict 门控"）。
 同一个共享执行器。
 
 **执行**：校验 skill/脚本名 → 在配置根中发现 skill（同名取首个有效定义）
-→ 按名字解析脚本并做规范化包含性检查（见 `src/skills.rs`）→
+→ 按名字解析脚本并做规范化包含性检查（见 `src/skills.rs`；与技能发现共用
+`scripts/` 直接普通文件遍历：仅直接子项、`*.cmm` 扩展名大小写不敏感、
+最终 `canonicalize` 必须仍位于 skill 根内）→
 读取脚本并准备 LF 副本 → `DO "<脚本路径>"`。脚本路径始终作为
 **一个带双引号的参数**发送（根目录含空格也安全）；路径含 `"`/ASCII 控制
 字符/非 UTF-8 时拒绝（`ValueError`）而不发送请求。Windows 扩展长度前缀
@@ -1588,7 +1599,7 @@ skill 脚本（见下方"strict 门控"）。
 - strict 拒绝 → `PolicyError`：`script '<skill>/<script>' is disabled by the 'strict' execution policy: declare "strict": true in its header`
 - 执行期：与 `run_practice_script` 相同（`PracticeError`（含 `script aborted: …`）/`TimeoutError`/`ApiConnectionError` 等）
 
-**副作用**：在 T32 侧执行脚本，可能产生任意目标/文件/环境副作用；等待模式下 LF-only 脚本的 CRLF 副本在 `DO` 完成后删除，fire-and-forget 模式保留副本（唯一命名，不覆盖既有文件）。
+**副作用**：在 T32 侧执行脚本，可能产生任意目标/文件/环境副作用；LF-only 脚本的 CRLF 副本在等待与 fire-and-forget 两种模式下均保留（唯一命名，不覆盖既有文件，不做自动清理）。
 
 **依赖**：活动连接；`--skills`/`T32_SKILLS` 配置了至少一个 skills 根；
 脚本路径对 T32 宿主机可见。
@@ -1795,6 +1806,7 @@ SPR 回退：
 
 - 回退触发条件（R.2023.02 真机验证修订）：寄存器对象读取失败且错误为 `RegisterNotFound`（错误类别或消息小写含 `register not found`；真机上 T32 对未知寄存器名回 **状态 92 "function-specific error FN3"**，映射为该类别），随后经 **AArch64 探针**（寄存器对象 API 读 `X29` 成功——`X` 命名寄存器仅存在于 AArch64，且与回退重试同一条 API）确认目标为 AArch64；非 AArch64 目标直接返回原始错误，不发送 `Register(X29)`/`d.l(spr:…)` 等 AArch64-only 表达式。早先用 `Register(CurrentEL)` 求值或 `CPU()` 名单做探针：`CPU()` 名单漏主流核，而 `Register(CurrentEL)` 在真机 R.2023.02 Cortex-A53 上被求值通道拒绝（"unknown register name: CURRENTEL"），导致回退在真机上不可达——已废弃。
 - `CurrentEL` 走不可读分支，返回 `RegisterError`。
+- 探针缓存：`unit` 探针与 AArch64 探针（读 `X29`）只在明确结果（成功，或明确不支持/未找到等非瞬态错误）时缓存；瞬态失败（目标 running/down、超时、连接/协议错误）不缓存，下次调用重新探测。
 
 **错误**
 
@@ -1829,19 +1841,20 @@ JSON 数组，每项为 `read_register` 的寄存器对象（`core`/`value` 等�
 [{"core":0,"name":"PC","unit":"CPU","value":389504},{"fvalue":1.5,"name":"F0","unit":"FPU"}]
 ```
 
-未指定 `unit` 时，单个寄存器读取失败的元素为 `null`（保留槽位，使部分枚举可与完整枚举区分）；指定 `unit` 时，读取失败的寄存器单元未知，无法证明属于所请求单元，因此**省略**而不放入 `null`——过滤结果只含寄存器对象。
+未指定 `unit` 时，单个寄存器读取失败的元素为 `null`（保留槽位，使部分枚举可与完整枚举区分）；指定 `unit` 时，读取失败的寄存器单元未知，无法证明属于所请求单元，因此**省略**而不放入 `null`——过滤结果只含寄存器对象。但连接级错误（`Connection`/`Timeout`/`Desync`/`NotConnected`）不按单寄存器降级，而是终止并传播整个调用。
 
 **错误**
 
 - 未连接 → `RuntimeError`
 - `unit` 非法 → `ValueError`（`invalid register unit ...`）；`core` 越界（> 32767）→ `ValueError`
 - 寄存器枚举失败（族 Register）→ `RegisterError`；其他状态按映射
+- 枚举或读取寄存器时遇到连接级错误（`ApiConnectionError`/`TimeoutError`/`Desync`/`RuntimeError` 未连接）→ 原样传播整个调用，不降级为空值
 
 **副作用**：无。
 
 **依赖**：活动连接；目标 halted。
 
-**降级**：单个寄存器读取失败时，未过滤结果中该元素为 `null`；指定 `unit` 时该元素省略（见 §成功结果）。
+**降级**：单个寄存器读取失败时，未过滤结果中该元素为 `null`；指定 `unit` 时该元素省略（见 §成功结果）。连接级错误不降级，整体传播。
 
 ### `write_register`
 
@@ -1862,6 +1875,8 @@ JSON 数组，每项为 `read_register` 的寄存器对象（`core`/`value` 等�
 ```json
 {"core":0,"name":"PC","unit":"CPU","value":389504}
 ```
+
+- `name` 回显优先使用目标返回的 `NM` 名，目标未返回时回退为请求名（与 `read_register` 一致）。
 
 **错误**
 
@@ -2034,6 +2049,7 @@ JSON 数组；每项：
 - 未连接 → `RuntimeError`
 - `name` 缺失、`value` 缺失 → `ValueError`
 - `name` 含不允许字符 → `ValueError`（消息同 `read_variable`）
+- 规范化后为字符串且含控制字符（`char::is_control`）→ `ValueError`：`write_variable string value must not contain control characters`（不发送请求）
 - 变量写失败（族 Variable）→ `VariableError`；其他状态按映射
 
 **副作用**：修改目标程序变量值。
@@ -2465,7 +2481,7 @@ PowerView 核焦点、目标状态与状态行，以及可选的寄存器快照�
 
 - `frames`（array）：每帧 `frame`（0 起）、`address`（最小 hex）、`function`/`source_file`/`source_line`（可 `null`）。
 - `depth`（integer）：实际帧数。
-- `truncated`（bool）：`帧数 >= 入参 depth`（`depth=0` 时为 `true`）。
+- `truncated`（bool）：`depth > 0` 且 `帧数 >= 入参 depth`（`depth=0` 时为 `false`）。
 
 **错误**
 
@@ -2767,7 +2783,7 @@ PowerView 核焦点、目标状态与状态行，以及可选的寄存器快照�
 - `input`：入参地址的规范化显示（访问类前缀 + `0x` + 至少 8 位小写 hex）。
 - `translation`：入参原样。
 - `output.address`：翻译后地址的规范化显示（同上）。
-- `output.access_class`：翻译结果带访问类时输出（`D`/`P`），无则省略该键。
+- `output.access_class`：翻译结果带非空访问类时输出（`D`/`P`）；无访问类或空访问类时省略该键。
 
 **错误**
 
@@ -2802,7 +2818,8 @@ PowerView 核焦点、目标状态与状态行，以及可选的寄存器快照�
 ```
 
 - 文档对象字段：`category`（string）、`name`（string）、`pdf_path`（string）、`size_kb`（integer，字节/1024 向下取整）。
-- `txt_path`（string，可选）：扫描时磁盘上已存在该 PDF 的文本缓存文件时出现，值为缓存 txt 路径。缓存文件名为 `<stem>.<目录 token>.<pdf 内容 MD5>.txt`（目录 token 为 PDF 所在目录路径 MD5 的前 8 个十六进制字符——各 T32 安装的同名 PDF 共享一个缓存目录时互不清除对方条目；与 `src/util/pdf.rs` 的内容寻址一致，不同版本同一文档缓存于不同文件）。
+- `txt_path`（string，可选）：扫描时磁盘上已存在该 PDF 的文本缓存文件时出现，值为缓存 txt 路径。缓存文件名为 `<stem>.<目录 token>.<pdf 内容 MD5>.txt`（目录 token 为 PDF 所在目录 `canonicalize` 后路径 MD5 的前 8 个十六进制字符，父目录无法规范化时退回原路径——各 T32 安装的同名 PDF 共享一个缓存目录时互不清除对方条目，同一安装经符号链接或路径别名访问时映射到同一 token；与 `src/util/pdf.rs` 的内容寻址一致，不同版本同一文档缓存于不同文件；缓存目录中的符号链接条目既不列出也不读取）。
+- 路径归一化：`<T32SYS>/pdf` 先做词法归一（`.` 去除、`..` 弹出、根之上丢弃）；以 `..` 开头的相对路径先锚定当前工作目录再归一化。
 - 列表按文件名升序（字节序）；无 `_` 的文件名类别为 `other`，否则为第一个 `_` 前的前缀（保留原大小写）。
 - 过滤规则：`category` 小写后与文件名类别小写后的前缀匹配。
 
@@ -2906,11 +2923,13 @@ PowerView 核焦点、目标状态与状态行，以及可选的寄存器快照�
 
 - 路径解析：`~` 展开；绝对路径原样；相对路径与展开后的 `<T32SYS>` 拼接。不做 canonicalize。
 - 存在性检查使用 `is_file()`。
+- 解析后的路径含控制字符时在任何存在性探测或 RCL 请求之前拒绝。
 
 **错误**
 
 - 未连接 → `RuntimeError`
 - `file_path` 缺失/类型不符 → `ValueError`
+- 解析后路径含控制字符 → `ValueError`：`load_per_file path must not contain control characters`（不发请求）
 - `PER.Program <resolved>` 执行失败（族 Command）→ `CommandError`；其他状态按映射
 
 **副作用**：向 T32 发送 `PER.Program <resolved-path>`，加载外设描述。
@@ -3111,6 +3130,10 @@ PRACTICE 代码），仅 `unrestricted` 可用。
 一个 `*` 分隔符（落在该列表头 span 的起始位置），切分后从映射值两端剔除 `*`；
 此类行同样按表头列位映射，样本行如
 `-0000002000* 0*              R:00200800 snoop                    *aer_rec_count_list_ctrl+0x1080`。
+**无符号记录对齐（真机补充观测）**：record 不含前导 `-` 时整行比表头窄一列，
+解析以表头与记录行各自首个 `*` 的列偏移差平移所有列边界，再按同一固定列宽
+映射，因此无符号行同样正确落入各列（断言见 `src/tools/snoop.rs`
+`parse_aligns_unsigned_records_to_the_header_columns`）。
 
 **宽容解析**：不符合上述两种布局的行只保留 `raw`（`fields` 为空对象），原始行
 始终不丢；表头行缺失时不产出记录（结果带 `note`）。真机样本与断言见
@@ -3136,6 +3159,9 @@ docs/live-verification-report.md §22/§23。
 `run_command` 同款 PRACTICE 通道执行、`SNOOPer.List` 经窗口命令开窗，因此本工具归
 `Practice` 类：`readonly`/`strict` 策略下不可用，仅 `unrestricted` 可用。整个序列
 （含采样等待）持实例锁完成，并发调用不会把其他 PRACTICE 命令交错进采样窗口。
+若在 `SNOOPer.Arm` 之后采样等待或后续步骤被取消（future drop），或 `SNOOPer.OFF`
+失败，`DisarmOnDrop` 守卫以 detached task 重新取得实例锁并在同一连接上尽力补发
+`SNOOPer.OFF`（失败忽略），避免 SNOOPer 残留 Armed 状态；清理不阻塞取消返回。
 
 **依赖**：活动连接；SNOOPer 能力视设备（不支持时 Arm/OFF 回 `CommandError`）。
 

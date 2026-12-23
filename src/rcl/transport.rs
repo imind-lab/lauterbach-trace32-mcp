@@ -73,12 +73,18 @@ const SEND_GRACE: Duration = Duration::from_secs(10);
 /// errors, the FN families, and the fatal code) make a candidate trustworthy;
 /// anything else is still usable when no better candidate exists.
 fn known_status(status: u8) -> bool {
-    // 4 (T32_ERR_STD_RESET) and 16 (T32_ERR_STD_BUSERROR) are live-verified
-    // response codes on real targets (docs/live-verification-report.md);
-    // leaving them out lets a payload-shifted candidate with a coincidental
-    // documented status win the UDP arbitration over the real bus-error or
-    // reset reply.
-    matches!(status, 0 | 2 | 3 | 4 | 6 | 16 | 90..=93 | 113 | 255)
+    // Every status documented in protocol-spec §6 (the T32_ERR_STD_* table)
+    // plus the function-specific FN1..FN4 codes. 4 (RESET) and 16
+    // (BUSERROR) are additionally live-verified on real targets; leaving any
+    // documented code out lets a payload-shifted candidate with a
+    // coincidental status win the UDP arbitration over the real reply.
+    // 254 is the protocol's T32_ERR_STD_ATTACH and also this client's
+    // keepalive status; keepalive responses are filtered before arbitration.
+    matches!(
+        status,
+        0 | 1 | 2 | 3 | 4 | 6 | 10 | 14 | 15 | 16 | 22 | 48 | 49 | 57 | 60 | 64 | 67 | 83 | 90
+            ..=93 | 113 | 123 | 128 | 140 | 144 | 147 | 161 | 162 | 164 | 254 | 255
+    )
 }
 
 /// Minimum spacing between duplicate-triggered request replays, so a peer
@@ -200,12 +206,27 @@ impl Transport {
         if self.closed {
             return Err(Error::Connection("transport is closed".to_owned()));
         }
+        let is_tcp = matches!(&self.inner, Inner::Tcp(_));
         let result = match &mut self.inner {
             Inner::Tcp(tcp) => tcp.recv_response(id, deadline).await,
             Inner::Udp(udp) => udp.recv_response(id, deadline).await,
         };
         self.note_receive(&result);
+        // A TCP timeout may have left a partial frame in the decoder or a
+        // late response still arriving on the stream; the next request would
+        // otherwise read those bytes as its own reply (desync). Closing the
+        // TCP stream lets the client reconnect. UDP is datagram-based and
+        // already resets its reassembly state on timeout, so it stays usable.
+        if is_tcp && matches!(result, Err(Error::Timeout(_))) {
+            self.close().await;
+        }
         result
+    }
+
+    /// Marks the transport unusable after a cancelled send without awaiting
+    /// a graceful shutdown (`Drop` cannot run async work).
+    pub(crate) fn mark_closed(&mut self) {
+        self.closed = true;
     }
 
     /// Closes the transport. Calling it more than once is a no-op.
@@ -919,4 +940,21 @@ async fn udp_sync(socket: &UdpSocket, transmit_seq: u16, deadline: Instant) -> R
 /// Returns the earlier of two instants.
 fn earlier(first: Instant, second: Instant) -> Instant {
     if first < second { first } else { second }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::known_status;
+
+    #[test]
+    fn known_status_covers_the_documented_standard_errors() {
+        for status in [
+            0u8, 1, 2, 3, 4, 6, 10, 14, 15, 16, 22, 48, 49, 57, 60, 64, 67, 83, 90, 91, 92, 93,
+            113, 123, 128, 140, 144, 147, 161, 162, 164, 254, 255,
+        ] {
+            assert!(known_status(status), "status {status} is documented");
+        }
+        assert!(!known_status(7));
+        assert!(!known_status(200));
+    }
 }

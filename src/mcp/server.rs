@@ -10,6 +10,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use rmcp::ServerHandler;
@@ -109,7 +110,11 @@ impl T32Server {
         let registry = Arc::clone(&self.registry);
 
         tokio::spawn(async move {
+            let cancelled = registry.lock().await.autoconnect_cancelled();
             loop {
+                if cancelled.load(Ordering::SeqCst) {
+                    return;
+                }
                 // The default instance's slot is created up front; the
                 // registry guard is released before dialing and before taking
                 // the slot guard.
@@ -122,16 +127,30 @@ impl T32Server {
                 {
                     Ok(mut connected) => {
                         let mut slot = slot.lock().await;
-                        if slot.is_none() {
-                            *slot = Some(connected);
+                        if cancelled.load(Ordering::SeqCst) {
+                            // An explicit disconnect happened while dialing;
+                            // do not install a session after the user removed
+                            // it.
+                            drop(slot);
+                            let _ = connected.disconnect().await;
+                            return;
+                        }
+                        if slot.as_ref().is_none_or(|client| client.is_closed()) {
+                            // Fill an empty slot, or replace a dead closed
+                            // session left by a connection-level failure.
+                            let previous = slot.replace(connected);
+                            if let Some(mut old) = previous {
+                                let _ = old.disconnect().await;
+                            }
                             tracing::info!(
                                 "connected to TRACE32 at {}:{}",
                                 config.host,
                                 config.port
                             );
                         } else {
-                            // An explicit connect won the race; release the
-                            // duplicate session instead of replacing it.
+                            // An explicit connect (or another live session) won
+                            // the race; release the duplicate session instead of
+                            // replacing it.
                             drop(slot);
                             let _ = connected.disconnect().await;
                         }

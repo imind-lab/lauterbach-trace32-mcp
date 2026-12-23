@@ -1198,6 +1198,181 @@ async fn write_register_writes_after_probing() {
 }
 
 #[tokio::test]
+async fn write_register_echoes_the_requested_name_when_the_target_returns_none() {
+    let named = register_object_payload(b"R0", &[0x78, 0x56, 0x34, 0x12]);
+    let mut unnamed = named[..2].to_vec();
+    unnamed.extend_from_slice(&named[10..]);
+    let (client, server, _connected) =
+        setup(move |request| match (request.command, request.option) {
+            (0x74, 0x25) if request.width == 3 => (92, b"not found\0".to_vec()),
+            (0x74, 0x25) => (0, unnamed.clone()),
+            (0x74, 0x26) => (0, Vec::new()),
+            (0x72, 0x05) => (90, b"probe failed\0".to_vec()),
+            _ => (90, b"unexpected request".to_vec()),
+        })
+        .await;
+
+    let value = call(
+        &client,
+        "write_register",
+        json!({"name": "R0", "value": 305419896}),
+    )
+    .await;
+    assert_eq!(
+        value,
+        json!({"name": "R0", "unit": "CPU", "value": 305419896})
+    );
+
+    client.cancel().await.expect("cancel client");
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn transient_unit_probe_failures_are_not_cached() {
+    // A probe rejected because the target is running is not an answer about
+    // the register's unit; the next call must probe again instead of sticking
+    // with the misclassified CPU unit for the whole session.
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let probes = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&probes);
+    let (client, server, _connected) =
+        setup(move |request| match (request.command, request.option) {
+            (0x74, 0x25) if request.width == 3 => (92, b"not found\0".to_vec()),
+            (0x74, 0x25) => (0, register_object_payload(b"R0", &[0x78, 0x56, 0x34, 0x12])),
+            (0x72, 0x05)
+                if request.text.starts_with("FPU(R0)") || request.text.starts_with("VPU(R0)") =>
+            {
+                let nth = seen.fetch_add(1, Ordering::SeqCst);
+                if nth < 2 {
+                    (2, function_payload(0, "target running"))
+                } else {
+                    (0, function_payload(0x0008, "1"))
+                }
+            }
+            _ => (90, b"unexpected request".to_vec()),
+        })
+        .await;
+
+    let first = call(&client, "read_register", json!({"name": "R0"})).await;
+    assert_eq!(first["unit"], json!("CPU"));
+    assert_eq!(
+        probes.load(Ordering::SeqCst),
+        2,
+        "a transient failure still runs FPU() then VPU() for this call"
+    );
+
+    let second = call(&client, "read_register", json!({"name": "R0"})).await;
+    assert_eq!(
+        second["unit"],
+        json!("FPU"),
+        "the next call must re-probe after the transient failure cleared"
+    );
+    assert_eq!(
+        probes.load(Ordering::SeqCst),
+        3,
+        "the successful FPU probe is definitive and skips VPU"
+    );
+
+    client.cancel().await.expect("cancel client");
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn transient_aarch64_probe_failures_are_not_cached() {
+    // A transient target-running error while probing X29 must not be
+    // remembered as "not AArch64": the next call probes again and enables
+    // the alias fallback once the target answers.
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let ready = Arc::new(AtomicBool::new(false));
+    let server_ready = Arc::clone(&ready);
+    let (client, server, _connected) =
+        setup(move |request| match (request.command, request.option) {
+            (0x74, 0x25) if request.register_name == "X29" => {
+                if server_ready.load(Ordering::SeqCst) {
+                    (0, register_object_payload(b"X3", &[0, 0, 0, 0]))
+                } else {
+                    (2, b"target running\0".to_vec())
+                }
+            }
+            (0x74, 0x25) => (92, b"register not found\0".to_vec()),
+            _ => (90, b"unexpected request".to_vec()),
+        })
+        .await;
+
+    let first = call_err(&client, "read_register", json!({"name": "FP"})).await;
+    assert_eq!(first["error"], json!("RegisterError"), "first: {first}");
+    assert!(
+        first["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("not found")),
+        "first call keeps the original register error: {first}"
+    );
+
+    ready.store(true, Ordering::SeqCst);
+    let second = call(&client, "read_register", json!({"name": "FP"})).await;
+    assert_eq!(
+        second["alias_of"],
+        json!("X29"),
+        "the retry must re-probe X29 and use the FP alias: {second}"
+    );
+
+    client.cancel().await.expect("cancel client");
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn read_all_registers_propagates_connection_errors() {
+    // A dropped connection while reading one enumerated register is not a
+    // single failed register: returning a `null` slot would report a partial
+    // enumeration instead of a broken session.
+    let (listener, port) = bind_mock().await;
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        tcp_handshake(&mut stream).await;
+        while let Some((_, body)) = try_read_tcp_frame(&mut stream).await {
+            let request = parse_request(&body);
+            match (request.command, request.option, request.text.as_str()) {
+                (0x72, 0x05, r#"Register.LIST("")"#) => {
+                    stream
+                        .write_all(&response_frame(request.id, 0, &function_payload(0, "R0")))
+                        .await
+                        .unwrap();
+                }
+                (0x72, 0x05, r#"Register.LIST("R0")"#) => {
+                    stream
+                        .write_all(&response_frame(
+                            request.id,
+                            0,
+                            &function_payload(0x8000, ""),
+                        ))
+                        .await
+                        .unwrap();
+                }
+                (0x74, 0x25, _) => {
+                    // Close the socket without answering the register read.
+                    return;
+                }
+                _ => return,
+            }
+        }
+    });
+    let client = connect_server(e2e_config(port, scratch_dir(port))).await;
+    let _ = connect_via_tool(&client, port).await;
+
+    let result = call_raw(&client, "read_all_registers", json!({})).await;
+    assert_eq!(
+        result.is_error,
+        Some(true),
+        "connection failure must be an error"
+    );
+    let body: Value = serde_json::from_str(&text_of(&result)).expect("error JSON");
+    assert_eq!(body["error"], json!("ApiConnectionError"), "body: {body}");
+
+    client.cancel().await.expect("cancel client");
+    server.await.unwrap();
+}
+
+#[tokio::test]
 async fn read_all_registers_enumerates_two_names_then_stops() {
     // Requests arrive in a fixed order (enumerate R0 → read R0 → enumerate
     // R1 → read R1 → enumerate stop), so a counter routes the register reads.

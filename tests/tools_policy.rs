@@ -257,4 +257,7 @@ fn policy_parse_error_message_names_the_choices() {
     assert!(error.contains("unrestricted"), "{error}");
     assert!(error.contains("readonly"), "{error}");
     assert!(error.contains("strict"), "{error}");
+    // The message quotes the value as the operator wrote it, not lowercased.
+    let error = ExecutionPolicy::parse("Bogus").expect_err("Bogus");
+    assert!(error.contains("'Bogus'"), "{error}");
 }

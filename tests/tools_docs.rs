@@ -284,7 +284,12 @@ fn cache_name(pdf: &Path, content: &[u8]) -> String {
         .expect("pdf file stem");
     let parent = pdf
         .parent()
-        .map(|parent| parent.to_string_lossy().into_owned())
+        .map(|parent| {
+            fs::canonicalize(parent)
+                .unwrap_or_else(|_| parent.to_path_buf())
+                .to_string_lossy()
+                .into_owned()
+        })
         .unwrap_or_default();
     let token = &md5_hex(parent.as_bytes())[..8];
     format!("{stem}.{token}.{}.txt", md5_hex(content))
@@ -715,6 +720,78 @@ async fn a_t32_dir_with_parent_components_lists_and_searches_normally() {
         "reported paths are normalized: {reported}"
     );
     assert_eq!(reported, path_text(&pdf_dir.join("alpha_debug.pdf")));
+
+    let search = json_output(
+        call(
+            "search_trace32_docs",
+            &session.context,
+            json!({"query": "gamma"}),
+        )
+        .await
+        .expect("search must succeed"),
+    );
+    assert_eq!(search["total"], json!(1));
+    assert_eq!(search["results"][0]["name"], json!("alpha_debug.pdf"));
+
+    assert_eq!(
+        session.finish().await,
+        0,
+        "docs tools must not use the wire"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_relative_t32_dir_starting_with_parent_components_lists_and_searches() {
+    // A relative T32SYS such as `../t32` used to keep the leading `..` after
+    // lexical normalization, listing files whose paths the PDF cache then
+    // rejected. Anchoring a leading-`..` relative path at the current
+    // directory resolves it to an absolute path with no `..` components.
+    let temp = TempDir::new("leading-dotdot");
+    let t32 = temp.path().join("t32");
+    let pdf_dir = t32.join("pdf");
+    fs::create_dir_all(&pdf_dir).expect("create pdf dir");
+    fs::write(pdf_dir.join("alpha_debug.pdf"), b"alpha beta GAMMA delta").expect("write alpha");
+    let cache = temp.path().join("cache");
+    fs::create_dir_all(&cache).expect("create cache dir");
+
+    let cwd = std::env::current_dir().expect("current dir");
+    let cwd_components: Vec<_> = cwd.components().collect();
+    let target_components: Vec<_> = t32.components().collect();
+    let common = cwd_components
+        .iter()
+        .zip(&target_components)
+        .take_while(|(left, right)| left == right)
+        .count();
+    let mut relative = PathBuf::new();
+    for _ in common..cwd_components.len() {
+        relative.push("..");
+    }
+    for component in &target_components[common..] {
+        relative.push(component.as_os_str());
+    }
+    assert!(
+        relative.components().next() == Some(std::path::Component::ParentDir),
+        "test path must start with '..': {}",
+        relative.display()
+    );
+
+    let stub = fake_pdftotext(temp.path(), "cat \"$2\"");
+    let session = Session::new(&relative, &cache, Some(stub)).await;
+
+    let listing = json_output(
+        call("list_trace32_docs", &session.context, json!({}))
+            .await
+            .expect("listing must succeed"),
+    );
+    assert_eq!(listing["total"], json!(1));
+    let reported = listing["docs"][0]["pdf_path"]
+        .as_str()
+        .expect("pdf_path is a string");
+    assert!(
+        !reported.contains(".."),
+        "reported paths are normalized: {reported}"
+    );
 
     let search = json_output(
         call(

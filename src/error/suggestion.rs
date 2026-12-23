@@ -186,6 +186,13 @@ pub fn from_message(message: &str) -> Option<&'static str> {
              debug connection itself is fine and does not need reconnecting.",
         );
     }
+    if lower.contains("target not running") || lower.contains("err_std_notrunning") {
+        return Some(
+            "The target is not running (T32_ERR_STD_NOTRUNNING) — it is already stopped or the \
+             system is down. Check get_state; if the system is down, bring it up with \
+             run_command(\"SYStem.Up\") or your board bring-up script instead of calling 'break_'.",
+        );
+    }
     if lower.contains("target running") || lower.contains("err_std_running") {
         return Some(
             "The target is already running. Call 'break_' first (run_until now stops a running \

@@ -724,10 +724,11 @@ async fn run_practice_script_sends_a_raw_do_command_and_reports_practice_errors(
 }
 
 #[tokio::test]
-async fn run_practice_script_converges_on_a_repeating_message_line() {
-    // `T32_GetMessage` has current-line semantics (live-verified): a stable
-    // line repeats identically forever, so the drain loop must stop after a
-    // few identical reads instead of spinning to the drain cap.
+async fn run_practice_script_drains_past_repeating_lines_to_a_later_error() {
+    // `T32_GetMessage` has current-line semantics with one copy per open AREA
+    // window: the same line legitimately repeats. The drain must not stop on
+    // repetition, because a later read can still surface a different error
+    // line that would otherwise be missed.
     let (listener, port) = bind_tcp().await;
     let server = tokio::spawn(async move {
         let (mut stream, _) = listener.accept().await.unwrap();
@@ -744,29 +745,29 @@ async fn run_practice_script_converges_on_a_repeating_message_line() {
         assert_eq!(body, text_request_body(2, 0x04, "DO demo.cmm"));
         stream.write_all(&response_frame(2, 0, &[])).await.unwrap();
 
-        // The message line never clears: every read returns the same
-        // sentinel line. Four reads (the first plus three repeats) must be
-        // the last.
-        for expected_id in 3..=6u8 {
+        let lines: Vec<(u32, String)> = vec![
+            (64, sentinel.clone()),
+            (64, sentinel.clone()),
+            (64, sentinel.clone()),
+            (64, sentinel.clone()),
+            (2, "late script failure".to_owned()),
+            (0, String::new()),
+        ];
+        for (index, (kind, text)) in lines.iter().enumerate() {
+            let id = u8::try_from(3 + index).unwrap();
             let (_, body) = read_tcp_frame(&mut stream).await;
-            assert_eq!(body, [2, 0x76, 0x00, expected_id]);
+            assert_eq!(body, [2, 0x76, 0x00, id]);
             stream
-                .write_all(&response_frame(
-                    expected_id,
-                    0,
-                    &message_payload(64, &sentinel),
-                ))
+                .write_all(&response_frame(id, 0, &message_payload(*kind, text)))
                 .await
                 .unwrap();
         }
-        // A fifth message read must not arrive: the next byte is the
-        // disconnect (EOF).
-        let mut buffer = [0u8; 8];
-        assert_eq!(
-            stream.read(&mut buffer).await.unwrap(),
-            0,
-            "the drain must converge on a repeating line"
-        );
+
+        // The error must trigger the top-level ENDDO cleanup before returning.
+        let (_, body) = read_tcp_frame(&mut stream).await;
+        assert_eq!(body, text_request_body(9, 0x04, "ENDDO"));
+        stream.write_all(&response_frame(9, 0, &[])).await.unwrap();
+        stream.shutdown().await.ok();
     });
 
     let context = ToolContext {
@@ -774,14 +775,19 @@ async fn run_practice_script_converges_on_a_repeating_message_line() {
         config: Arc::new(test_config()),
         pdf_program: None,
     };
-    let output = call(
+    match call(
         "run_practice_script",
         &context,
         json!({"script_path": "demo.cmm", "timeout": 5}),
     )
     .await
-    .expect("run_practice_script must succeed");
-    assert_eq!(text_output(output), "Script completed: demo.cmm");
+    {
+        Err(Error::Practice(message)) => {
+            assert_eq!(message, "script aborted: late script failure")
+        }
+        Err(other) => panic!("expected PracticeError, got {other:?}"),
+        Ok(_) => panic!("an error after repeated lines must not be missed"),
+    }
 
     let mut client = disconnect(&context).await;
     client.disconnect().await.unwrap();
@@ -1369,8 +1375,9 @@ async fn run_practice_script_converts_lf_scripts_to_a_crlf_copy() {
     };
     assert_eq!(text, format!("Script completed: {}", original.display()));
 
-    // The waiting mode removes the copy once the DO completed; the caller's
-    // original file is never touched.
+    // The CRLF copy is kept on disk even in waiting mode: T32's DO response
+    // can arrive before the script finishes reading the copy. The caller's
+    // original file is never modified.
     let copied = do_path
         .lock()
         .unwrap()
@@ -1385,9 +1392,10 @@ async fn run_practice_script_converts_lf_scripts_to_a_crlf_copy() {
     let copied_path = std::path::PathBuf::from(copied.trim_matches('"'));
     assert_ne!(copied_path, original, "the copy must not be the original");
     assert!(
-        !copied_path.exists(),
-        "waiting mode removes the CRLF copy after the DO: {copied}"
+        copied_path.exists(),
+        "waiting mode keeps the CRLF copy: {copied}"
     );
+    let _ = std::fs::remove_file(&copied_path);
     assert!(original.exists(), "the original script must be kept");
 
     let mut client = disconnect(&context).await;

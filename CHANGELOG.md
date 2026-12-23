@@ -29,6 +29,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `search_memory` 扫描期间读失败时，错误文本追加失败块地址、已扫描/总字节与
   保持跨块边界的续扫 `start_address`；原错误类别与 code 不变，明确搜索未完成、
   不得当作已确认未找到。
+- 全量深度 review 修复（协议/模型/传输/工具安全与一致性）：
+  - AArch64 SPR 表：`CPACR_EL1` 的 MRS 编码修正为 `0x30102`，删除不存在的
+    `TTBR1_EL3`；`disassemble` 补齐现代 AArch64 实现者标签；`address_translate`
+    在翻译结果访问类为空时省略 `access_class`。
+  - `Address::encode` 拒绝非空 machine/space 前缀（`ValueError`），不再静默丢弃
+    无法编码的地址限定；符号解码先拼接 `NE`/`NM` 与路径的原始字节再统一做 UTF-8
+    解码，修复跨字段截断的乱码。
+  - PRACTICE 脚本头解析：剥离 UTF-8 BOM，仅解析起始注释块，正文允许非 UTF-8；
+    起始注释块内非法 UTF-8 明确拒绝；块结束于首个非注释行。
+  - 错误建议新增 `target not running`/`T32_ERR_STD_NOTRUNNING` 模式（先于
+    `target running` 匹配），避免把 NOTRUNNING 误判为 running 并建议 `break_`；
+    `ExecutionPolicy::parse` 错误保留原始大小写。
+  - 寄存器探针（`unit`/AArch64）仅缓存明确结果，瞬态失败（target running/down、
+    超时、连接错误）不缓存；`write_register` 在目标未返回 `NM` 名时回退请求名；
+    `read_all_registers` 对连接级错误整体传播，不再降级为 `null`/省略。
+  - `write_variable` 拒绝规范化后为字符串且含控制字符的值；`load_per_file`
+    在存在性探测前拒绝解析路径中的控制字符（均返回 `ValueError` 且不发请求）。
+  - `snoop_pc` 修复无前导 `-` 的无符号记录列错位（按首个 `*` 偏移差对齐），并在
+    采样等待被取消或 `SNOOPer.OFF` 失败时由 Drop 守卫异步尽力补发 `SNOOPer.OFF`。
+  - `run_practice_script`/`run_skill_script`：LF→CRLF 副本在等待与 fire-and-forget
+    模式下均保留（避免 T32 `DO` 响应早于读取完副本的竞态）；消息排干移除“连续重复
+    即收敛”提前结束（会漏掉之后的错误行）；strict 预检在惰性连接前把非法脚本头
+    报为 `ValueError`；技能脚本解析复用与发现一致的直接普通文件遍历。
+  - 内存读写入口在任何 RCL 请求前校验 32 位地址范围；请求发送 future 在等待响应
+    时被取消会标记传输不可用，避免下一调用读到迟到响应；TCP 接收超时关闭连接并
+    扩展已识别协议状态码；UDP 重组丢弃 `flags==0` 的前置尾部陈旧分片，避免拼出
+    截断尾部。
+  - HTTP 安全与配置：token 比较覆盖全部字节（长度差异并入结果）；`--allow-origin`
+    改为 URI 解析校验（严格 IPv6 字面量、拒绝 fragment/query/非 http(s)、端口
+    越界/空端口等），显式空值能正确触发启动错误；`--skills` 过滤空条目。
+  - PDF 缓存拒绝符号链接条目、父目录 `canonicalize` 后生成目录 token、临时文件用
+    `create_new`（O_EXCL）防预置符号链接/覆盖；文档工具对以 `..` 开头的相对路径
+    先锚定当前目录再归一化。
+  - 自动连接与 `disconnect` 竞争：显式断开默认端口会取消正在进行的自动连接；
+    自动连接完成时若已取消则丢弃新连接；死连接槽自动重连时替换并断开旧客户端。
 
 ## [0.1.1] - 2026-12-16
 

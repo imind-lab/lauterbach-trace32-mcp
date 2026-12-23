@@ -87,16 +87,32 @@ fn doc_category(name: &str) -> String {
 fn normalize_path(path: &std::path::Path) -> PathBuf {
     use std::path::Component;
 
-    let mut normalized = PathBuf::new();
+    let is_absolute = path.is_absolute();
+    // A relative path starting with `..` cannot be lexically collapsed in
+    // place; anchor it at the current directory first so the whole `..` chain
+    // resolves to a concrete path that contains no `..` components (which the
+    // PDF cache's traversal guard rejects). Paths that do not start with `..`
+    // keep their original relative form.
+    let mut normalized = if !is_absolute
+        && path
+            .components()
+            .find(|component| !matches!(component, Component::CurDir))
+            .is_some_and(|component| matches!(component, Component::ParentDir))
+    {
+        std::env::current_dir().unwrap_or_default()
+    } else {
+        PathBuf::new()
+    };
+    let absolute = is_absolute || normalized.is_absolute();
     for component in path.components() {
         match component {
             Component::CurDir => {}
             Component::ParentDir => {
-                // A `..` that cannot pop (leading `..`, or above the root)
-                // stays as written; the cache's guard rejects it as before.
-                if !normalized.pop() {
+                if !normalized.pop() && !absolute {
                     normalized.push(component.as_os_str());
                 }
+                // Above the root, `..` is a no-op rather than a literal
+                // component that would later fail the cache guard.
             }
             other => normalized.push(other.as_os_str()),
         }

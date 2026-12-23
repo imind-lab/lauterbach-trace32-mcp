@@ -44,8 +44,8 @@ impl ExecutionPolicy {
             "unrestricted" => Ok(Self::Unrestricted),
             "readonly" => Ok(Self::Readonly),
             "strict" => Ok(Self::Strict),
-            other => Err(format!(
-                "unsupported execution policy '{other}' (expected one of: unrestricted, \
+            _ => Err(format!(
+                "unsupported execution policy '{name}' (expected one of: unrestricted, \
                  readonly, strict)"
             )),
         }

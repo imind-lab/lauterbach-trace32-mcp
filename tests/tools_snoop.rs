@@ -343,6 +343,51 @@ async fn snoop_pc_rejects_out_of_range_duration_before_any_request() {
 }
 
 #[tokio::test]
+async fn snoop_pc_disarms_when_cancelled_during_the_sampling_window() {
+    let (listener, port) = bind_tcp().await;
+    let (armed_tx, armed_rx) = tokio::sync::oneshot::channel();
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        tcp_handshake(&mut stream).await;
+
+        let (_, body) = read_tcp_frame(&mut stream).await;
+        assert_eq!(body, text_request_body(1, "SNOOPer.Mode PC"));
+        stream.write_all(&response_frame(1, 0, &[])).await.unwrap();
+
+        let (_, body) = read_tcp_frame(&mut stream).await;
+        assert_eq!(body, text_request_body(2, "SNOOPer.Arm"));
+        stream.write_all(&response_frame(2, 0, &[])).await.unwrap();
+        armed_tx.send(()).unwrap();
+
+        // Cancelling `snoop_pc` mid-window must still send SNOOPer.OFF on the
+        // same connection once the slot lock is released.
+        let (_, body) = tokio::time::timeout(Duration::from_secs(2), read_tcp_frame(&mut stream))
+            .await
+            .expect("cancel cleanup must send SNOOPer.OFF");
+        assert_eq!(body, text_request_body(3, "SNOOPer.OFF"));
+        stream.write_all(&response_frame(3, 0, &[])).await.unwrap();
+        stream.shutdown().await.ok();
+    });
+
+    let context = connected_context(port).await;
+    let task_context = ToolContext {
+        client: context.client.clone(),
+        config: Arc::clone(&context.config),
+        pdf_program: None,
+    };
+    let task = tokio::spawn(async move {
+        let _ = tools::snoop::snoop_pc(task_context, json!({"duration": 5.0})).await;
+    });
+    armed_rx.await.expect("Arm was sent");
+    task.abort();
+    let _ = task.await;
+
+    server.await.expect("cleanup OFF must be observed");
+    let mut client = disconnect(&context).await;
+    client.disconnect().await.unwrap();
+}
+
+#[tokio::test]
 async fn snoop_pc_requires_a_connection() {
     let context = ToolContext {
         client: ClientSlot::standalone(20000),

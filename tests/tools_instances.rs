@@ -452,8 +452,96 @@ async fn strict_skill_header_gate_runs_before_the_lazy_connection() {
         "a policy-denied call must not open a session"
     );
 
+    // A malformed header is a ValueError; the preflight must return it before
+    // dialing too, not let the handler fail after opening a session.
+    write_skill_script(
+        &root,
+        "demo",
+        "broken",
+        "; {\"interface\": 1,\r\nPRINT \"x\"\r\nENDDO\r\n",
+    );
+    let error = call_err(
+        &client,
+        "run_skill_script",
+        json!({"skill_name": "demo", "script_name": "broken", "instance": mock.port}),
+    )
+    .await;
+    assert_eq!(error["error"], json!("ValueError"));
+    assert!(
+        error["message"]
+            .as_str()
+            .is_some_and(|message| { message.contains("script header is not valid JSON: ") }),
+        "unexpected error: {error}"
+    );
+    assert_eq!(
+        mock.accepts(),
+        0,
+        "a malformed script header must not open a session"
+    );
+
     client.cancel().await.expect("cancel client");
     let _ = std::fs::remove_dir_all(&root);
+}
+
+#[tokio::test]
+async fn explicit_disconnect_cancels_a_dialing_autoconnect() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (accepted_tx, accepted_rx) = tokio::sync::oneshot::channel::<()>();
+    let (release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
+    let accepts = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&accepts);
+    let server_handle = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        seen.fetch_add(1, Ordering::SeqCst);
+        accepted_tx.send(()).unwrap();
+        let _ = release_rx.await;
+        tcp_handshake(&mut stream).await;
+        // Wait for the cancelled dialer to close the connection.
+        let mut buffer = [0u8; 1];
+        let _ = stream.read(&mut buffer).await;
+    });
+
+    let (server_transport, client_transport) = tokio::io::duplex(4096);
+    let server = T32Server::new(test_config(port, Vec::new()));
+    server.spawn_autoconnect();
+    tokio::spawn(async move {
+        if let Ok(server) = rmcp::serve_server(server, server_transport).await {
+            let _ = server.waiting().await;
+        }
+    });
+    let client = ClientConfig::default()
+        .serve(client_transport)
+        .await
+        .expect("client initializes");
+
+    accepted_rx
+        .await
+        .expect("autoconnect dials the default port");
+    // The session is still in the handshake, so disconnect has nothing to
+    // drop; it must still cancel the pending automatic connection.
+    let result = call_raw(&client, "disconnect", json!({})).await;
+    assert_ne!(result.is_error, Some(true), "disconnect must succeed");
+    release_tx.send(()).unwrap();
+
+    // The mock finishes only after the cancelled dialer closes the socket,
+    // which happens after it observes the cancellation flag.
+    server_handle.await.expect("mock server finished");
+    let result = call_raw(&client, "get_state", json!({})).await;
+    assert_eq!(
+        result.is_error,
+        Some(true),
+        "no session may be installed after an explicit disconnect"
+    );
+    let body: Value = serde_json::from_str(&text_of(&result)).expect("error JSON");
+    assert_eq!(body["error"], json!("RuntimeError"), "body: {body}");
+    assert_eq!(
+        accepts.load(Ordering::SeqCst),
+        1,
+        "the cancelled autoconnect must not retry"
+    );
+
+    client.cancel().await.expect("cancel client");
 }
 
 #[tokio::test]

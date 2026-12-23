@@ -124,6 +124,14 @@ pub fn write_variable(context: ToolContext, arguments: Value) -> ToolFuture {
             .ok_or_else(|| Error::InvalidArgument("write_variable requires 'value'".to_owned()))?;
 
         let normalized = normalize_write_value(&value);
+        if normalized
+            .as_str()
+            .is_some_and(|text| text.chars().any(char::is_control))
+        {
+            return Err(Error::InvalidArgument(
+                "write_variable string value must not contain control characters".to_owned(),
+            ));
+        }
         client
             .write_variable(&name, &assignment_text(&normalized))
             .await?;

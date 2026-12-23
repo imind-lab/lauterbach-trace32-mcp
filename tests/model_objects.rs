@@ -350,12 +350,16 @@ fn breakpoint_display_matches_the_frozen_text() {
 // ---------------------------------------------------------------------------
 
 fn encode_symbol_name(name: &str) -> Vec<u8> {
+    encode_symbol_name_bytes(b"NM", name.as_bytes())
+}
+
+fn encode_symbol_name_bytes(tag: &[u8; 2], bytes: &[u8]) -> Vec<u8> {
     let mut writer = Writer::new();
-    writer.bytes(b"NM");
-    let unpadded = name.len() + 1;
+    writer.bytes(tag);
+    let unpadded = bytes.len() + 1;
     let padded = unpadded + (unpadded % 2);
     writer.u16_le(padded as u16);
-    writer.bytes(name.as_bytes());
+    writer.bytes(bytes);
     writer.u8(0);
     if padded > unpadded {
         writer.u8(0);
@@ -506,6 +510,27 @@ fn symbol_decode_rejects_unknown_tags_and_truncation() {
             }
         }
     }
+}
+
+#[test]
+fn symbol_decode_concatenates_ne_before_nm_and_splits_utf8_across_fields() {
+    // NE may arrive before NM; both are raw byte segments concatenated in
+    // order with the name before a single UTF-8 decode.
+    let mut block = Vec::new();
+    block.extend_from_slice(&encode_symbol_name_bytes(b"NE", b"_tail"));
+    block.extend_from_slice(&encode_symbol_name_bytes(b"NM", b"main"));
+    block.extend_from_slice(b"XX");
+    let symbol = Symbol::decode(&mut Reader::new(&block)).expect("out-of-order NE decodes");
+    assert_eq!(symbol.name, "main_tail");
+
+    // A two-byte UTF-8 sequence split across the NM/NE boundary must be
+    // decoded as one character rather than two replacement characters.
+    let mut split = Vec::new();
+    split.extend_from_slice(&encode_symbol_name_bytes(b"NM", &[b'f', 0xc3]));
+    split.extend_from_slice(&encode_symbol_name_bytes(b"NE", &[0xa9]));
+    split.extend_from_slice(b"XX");
+    let symbol = Symbol::decode(&mut Reader::new(&split)).expect("split UTF-8 decodes");
+    assert_eq!(symbol.name, "f\u{e9}");
 }
 
 #[test]

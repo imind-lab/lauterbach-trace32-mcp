@@ -67,6 +67,22 @@ fn skills_are_repeatable_and_override_the_environment() {
     )
     .expect("resolve");
     assert_eq!(config.skills, vec![PathBuf::from("c")]);
+
+    // An empty CLI entry is dropped rather than configuring an empty root;
+    // the CLI values still replace the environment.
+    let config = Config::resolve(
+        Cli::try_parse_from(["lauterbach-trace32-mcp", "--skills", ""]).expect("parse"),
+        |name| (name == "T32_SKILLS").then(|| "a".to_owned()),
+    )
+    .expect("resolve");
+    assert!(config.skills.is_empty());
+    let config = Config::resolve(
+        Cli::try_parse_from(["lauterbach-trace32-mcp", "--skills", "", "--skills", "c"])
+            .expect("parse"),
+        |name| (name == "T32_SKILLS").then(|| "a".to_owned()),
+    )
+    .expect("resolve");
+    assert_eq!(config.skills, vec![PathBuf::from("c")]);
 }
 
 #[test]
@@ -481,7 +497,6 @@ fn allow_origin_entries_must_carry_a_scheme_and_host() {
     // still see it.
     for bad in [
         "app.example",
-        "https://",
         "https://host/path",
         "https://host?q=1",
         "https://host#fragment",
@@ -494,6 +509,11 @@ fn allow_origin_entries_must_carry_a_scheme_and_host() {
         "https://host:443:*",
         "https://user@host",
         "https://[::1",
+        "https://host name",
+        "https://host\u{00e9}",
+        "https://[zz::1]",
+        "https://host:abc/path",
+        "http://:8080",
     ] {
         let error = Config::from_iter([
             "lauterbach-trace32-mcp",
@@ -535,6 +555,9 @@ fn allow_origin_entries_must_carry_a_scheme_and_host() {
         "http://[::1]:8080",
         "--allow-origin",
         "http://[::1]",
+        // The scheme is matched ASCII-case-insensitively by rmcp's Uri parser.
+        "--allow-origin",
+        "HTTPS://Upper.Example:8443",
     ]);
     assert_eq!(
         c.allow_origins,
@@ -542,7 +565,20 @@ fn allow_origin_entries_must_carry_a_scheme_and_host() {
             "https://app.example:*".to_owned(),
             "http://[::1]:8080".to_owned(),
             "http://[::1]".to_owned(),
+            "HTTPS://Upper.Example:8443".to_owned(),
         ]
+    );
+}
+
+#[test]
+fn empty_allow_origin_without_bind_is_rejected_like_a_given_option() {
+    // A CLI `--allow-origin ""` is still an explicitly provided HTTP-only
+    // option; it must fail the no-bind gate instead of silently running stdio.
+    let error = Config::from_iter(["lauterbach-trace32-mcp", "--allow-origin", ""])
+        .expect_err("empty --allow-origin without --bind must fail");
+    assert_eq!(
+        error.to_string(),
+        "--token and --allow-origin require --bind (they only apply to the HTTP transport)"
     );
 }
 

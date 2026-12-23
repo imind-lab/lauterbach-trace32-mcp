@@ -18,8 +18,8 @@
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::fmt::Write as _;
-use std::fs;
-use std::io::{self, Read};
+use std::fs::{self, OpenOptions};
+use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -167,7 +167,9 @@ impl PdfCache {
             if !rest.as_bytes()[..32].iter().all(u8::is_ascii_hexdigit) {
                 continue;
             }
-            let Ok(metadata) = entry.metadata() else {
+            // Use symlink_metadata so a symlink in the cache directory cannot
+            // make a listing advertise a file outside the cache root.
+            let Ok(metadata) = fs::symlink_metadata(entry.path()) else {
                 continue;
             };
             if !metadata.is_file() {
@@ -194,9 +196,17 @@ impl PdfCache {
 /// entries on every write. The token namespaces the entries per source
 /// directory while the checksum keeps versions of one file apart.
 fn parent_token(pdf: &Path) -> String {
+    // Resolve the parent directory so the same installation reached through a
+    // different spelling (a symlink, or a `/var` vs `/private/var` alias on
+    // macOS) maps to the same token for both listing and extraction.
     let parent = pdf
         .parent()
-        .map(|parent| parent.to_string_lossy().into_owned())
+        .map(|parent| {
+            fs::canonicalize(parent)
+                .unwrap_or_else(|_| parent.to_path_buf())
+                .to_string_lossy()
+                .into_owned()
+        })
         .unwrap_or_default();
     let mut hasher = Md5::new();
     hasher.update(parent.as_bytes());
@@ -293,7 +303,7 @@ fn validate_pdf(pdf: &Path) -> Result<()> {
 
 fn cached_text(root: &Path, pdf: &Path, checksum: &str) -> Option<String> {
     let path = content_path(root, pdf, checksum);
-    let metadata = fs::metadata(&path).ok()?;
+    let metadata = fs::symlink_metadata(&path).ok()?;
     if !metadata.is_file() {
         return None;
     }
@@ -396,19 +406,56 @@ fn write_atomic(path: &Path, contents: &[u8]) -> Result<()> {
     let file_name = path.file_name().ok_or_else(|| {
         Error::Command(format!("cache path '{}' has no file name", path.display()))
     })?;
-    let counter = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let mut temp_name = OsString::from(".");
-    temp_name.push(file_name);
-    temp_name.push(format!(".{}.{counter}.tmp", std::process::id()));
-    let temp_path = parent.join(temp_name);
-
-    fs::write(&temp_path, contents).map_err(|error| {
+    // Create the temporary file with O_EXCL (`create_new`) and an
+    // unpredictable suffix so a pre-planted symlink or file at the temporary
+    // name can neither redirect the write nor be truncated.
+    let mut created = None;
+    for _ in 0..16 {
+        let counter = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let nanos = SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or_default();
+        let mut temp_name = OsString::from(".");
+        temp_name.push(file_name);
+        temp_name.push(format!(".{}.{counter}.{nanos}.tmp", std::process::id()));
+        let temp_path = parent.join(temp_name);
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temp_path)
+        {
+            Ok(file) => {
+                created = Some((file, temp_path));
+                break;
+            }
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => {
+                return Err(Error::Command(format!(
+                    "failed to write PDF cache file '{}': {error}",
+                    path.display()
+                )));
+            }
+        }
+    }
+    let Some((mut temp_file, temp_path)) = created else {
+        return Err(Error::Command(format!(
+            "failed to create a temporary PDF cache file for '{}'",
+            path.display()
+        )));
+    };
+    if let Err(error) = temp_file
+        .write_all(contents)
+        .and_then(|()| temp_file.flush())
+    {
+        drop(temp_file);
         let _ = fs::remove_file(&temp_path);
-        Error::Command(format!(
+        return Err(Error::Command(format!(
             "failed to write PDF cache file '{}': {error}",
             path.display()
-        ))
-    })?;
+        )));
+    }
+    drop(temp_file);
 
     fs::rename(&temp_path, path).map_err(|error| {
         let _ = fs::remove_file(&temp_path);

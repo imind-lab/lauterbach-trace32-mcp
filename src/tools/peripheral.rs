@@ -156,6 +156,12 @@ pub fn load_per_file(context: ToolContext, arguments: Value) -> ToolFuture {
         let file_path = args.required_s("load_per_file", "file_path")?;
         let resolved =
             crate::util::normalize_path(&resolve_per_path(&context.config.t32_dir, &file_path));
+        let resolved_text = resolved.to_string_lossy();
+        if resolved_text.chars().any(char::is_control) {
+            return Err(Error::InvalidArgument(
+                "load_per_file path must not contain control characters".to_owned(),
+            ));
+        }
 
         let probe = resolved.clone();
         let is_file = tokio::task::spawn_blocking(move || probe.is_file())
@@ -175,7 +181,7 @@ pub fn load_per_file(context: ToolContext, arguments: Value) -> ToolFuture {
         // PRACTICE's escape convention.
         let quoted = format!(
             "PER.Program \"{}\"",
-            crate::tools::practice::escape_quotes(&resolved.to_string_lossy())
+            crate::tools::practice::escape_quotes(&resolved_text)
         );
         let mut slot = context.client.lock().await;
         let client = slot.as_mut().ok_or(Error::NotConnected)?;

@@ -31,8 +31,8 @@ use crate::skills::{SkillCatalog, t32_path_text, valid_name};
 use crate::tools::args::Args;
 use crate::tools::policy::ExecutionPolicy;
 use crate::tools::practice::{
-    PreparedScript, TempScript, next_script_id, practice_script_timeout, prepare_script,
-    read_script_file, run_script_file, strict_policy_error,
+    PreparedScript, next_script_id, practice_script_timeout, prepare_script, read_script_file,
+    run_script_file, strict_policy_error,
 };
 use crate::tools::{ToolContext, ToolDef, ToolFuture};
 
@@ -160,13 +160,8 @@ pub fn run_skill_script(context: ToolContext, arguments: Value) -> ToolFuture {
         .await
         .map_err(|error| Error::Command(format!("skill preparation task failed: {error}")))??;
 
-        // Keep the CRLF copy alive until `DO` completes. Fire-and-forget
-        // calls keep the (uniquely named) file: T32 may still be reading it.
-        let _temp = TempScript(if timeout == Some(std::time::Duration::ZERO) {
-            None
-        } else {
-            prepared.temp_copy.clone()
-        });
+        // The uniquely named CRLF copy is kept on disk in both modes: T32's
+        // DO response can arrive before the script finishes reading it.
 
         let mut slot = context.client.lock().await;
         let client = slot.as_mut().ok_or(Error::NotConnected)?;
@@ -218,8 +213,10 @@ pub(crate) fn preflight_strict(config: &Config, arguments: &Value) -> Result<()>
             match parse_header(bytes) {
                 Ok(Some(header)) if header.strict => Ok(()),
                 Ok(_) => Err(strict_policy_error(&format!("{skill_name}/{script_name}"))),
-                // Malformed headers keep the handler's ValueError.
-                Err(_) => Ok(()),
+                // A malformed header is a ValueError, returned here so the
+                // gate rejects it before any lazy connection is opened,
+                // matching the handler's parse error without dialing.
+                Err(error) => Err(Error::InvalidArgument(error)),
             }
         }
         crate::tools::practice::ScriptSource::Unreadable => {

@@ -95,9 +95,9 @@ async fn spr_encoding_and_width_probe() {
         "d.l(spr:0x33E22)",
         // CNTV_TVAL_EL0 (corrected 0x33E30).
         "d.l(spr:0x33E30)",
-        // CPACR_EL1 (corrected 0x30112) vs ACTLR_EL1 (0x30102).
-        "d.l(spr:0x30112)",
+        // CPACR_EL1 (0x30102) vs S3_0_C1_C1_2 (0x30112) vs ACTLR_EL1 (0x30101).
         "d.l(spr:0x30102)",
+        "d.l(spr:0x30112)",
         // AFSR0_EL0 (0x30510), a 32-bit register: the byte width of the
         // d.q answer decides the documented width (8 vs 4).
         "d.q(spr:0x30510)",

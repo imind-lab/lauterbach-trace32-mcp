@@ -661,6 +661,24 @@ fn target_running_suggestion_points_at_break_() {
 }
 
 #[test]
+fn target_not_running_suggestion_points_at_state_without_recommending_break() {
+    let err = Error::from_status(ApiFamily::Function, 3, None);
+    assert_eq!(category(&err), "FunctionError");
+    assert!(message(&err).contains("target not running (T32_ERR_STD_NOTRUNNING)"));
+    assert_eq!(
+        suggestion(&err),
+        "The target is not running (T32_ERR_STD_NOTRUNNING) — it is already stopped or the \
+         system is down. Check get_state; if the system is down, bring it up with \
+         run_command(\"SYStem.Up\") or your board bring-up script instead of calling 'break_'."
+    );
+    // A custom detail still matches the NOTRUNNING pattern through its STD name.
+    let hint = suggestion_for("TRACE32 function evaluation failed: T32_ERR_STD_NOTRUNNING")
+        .to_ascii_lowercase();
+    assert!(hint.contains("get_state"), "hint: {hint}");
+    assert!(hint.contains("system.up"), "hint: {hint}");
+}
+
+#[test]
 fn target_system_down_suggestion_points_at_bringup() {
     // Live-verified on R.2023.02: evaluate_function reports "target system
     // down" when the debug connection to the core is gone (state 0).

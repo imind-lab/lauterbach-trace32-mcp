@@ -145,6 +145,17 @@ pub fn connect(context: ToolContext, arguments: Value) -> ToolFuture {
 /// Close the shared session; succeeds when there is none.
 pub fn disconnect(context: ToolContext, _arguments: Value) -> ToolFuture {
     Box::pin(async move {
+        // An explicit disconnect of the default instance must also stop a
+        // background autoconnect still dialing, or it would install a session
+        // right after this call reported none open.
+        let registry = context.client.registry();
+        let selected_port = context.client.port();
+        {
+            let mut registry = registry.lock().await;
+            if selected_port == registry.default_port() {
+                registry.cancel_autoconnect();
+            }
+        }
         let previous = {
             let mut slot = context.client.lock().await;
             slot.take()

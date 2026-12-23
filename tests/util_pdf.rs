@@ -86,7 +86,12 @@ fn cache_name(pdf: &Path, content: &[u8]) -> String {
         .expect("pdf file stem");
     let parent = pdf
         .parent()
-        .map(|parent| parent.to_string_lossy().into_owned())
+        .map(|parent| {
+            fs::canonicalize(parent)
+                .unwrap_or_else(|_| parent.to_path_buf())
+                .to_string_lossy()
+                .into_owned()
+        })
         .unwrap_or_default();
     let token = &md5_hex(parent.as_bytes())[..8];
     format!("{stem}.{token}.{}.txt", md5_hex(content))
@@ -371,6 +376,58 @@ fn same_stemmed_pdfs_in_different_directories_keep_their_own_entries() {
             .join(cache_name(&pdf_b, b"%PDF install b"))
             .exists(),
         "install B keeps its entry after install A's prune"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn cache_lookups_do_not_follow_symlinks() {
+    use std::os::unix::fs::symlink;
+
+    let dir = TempDir::new("symlink");
+    let pdf = write_pdf(dir.path(), "manual.pdf", b"%PDF payload");
+    let tool = fake_pdftotext(dir.path(), "printf 'fresh\\n'");
+    let cache_root = dir.path().join("cache");
+    let cache = PdfCache::with_pdftotext(cache_root.clone(), tool.clone());
+
+    let entry = cache_root.join(cache_name(&pdf, b"%PDF payload"));
+    fs::create_dir_all(&cache_root).expect("create cache dir");
+    let outside = dir.path().join("outside.txt");
+    fs::write(&outside, "secret target\n").expect("write outside file");
+    symlink(&outside, &entry).expect("plant symlink cache entry");
+
+    assert_eq!(
+        cache.existing_cache_path(&pdf),
+        None,
+        "listing must not advertise a symlink cache entry"
+    );
+    assert_eq!(
+        cache
+            .extract(&pdf)
+            .expect("extract through planted symlink"),
+        "fresh\n",
+        "a planted symlink must not serve its target's contents"
+    );
+    assert_eq!(
+        fs::read_to_string(&outside).unwrap(),
+        "secret target\n",
+        "a cache write must not overwrite the symlink's target"
+    );
+    let metadata = fs::symlink_metadata(&entry).unwrap();
+    assert!(
+        metadata.is_file(),
+        "the atomic rename must replace the symlink with a regular cache file"
+    );
+    assert_eq!(fs::read_to_string(&entry).unwrap(), "fresh\n");
+
+    // A new symlink planted after the extraction must also be rejected on read.
+    fs::remove_file(&entry).unwrap();
+    fs::write(&outside, "poisoned\n").unwrap();
+    symlink(&outside, &entry).unwrap();
+    assert_eq!(
+        cache.extract(&pdf).expect("extract with poisoned symlink"),
+        "fresh\n",
+        "a symlink entry must be ignored rather than read"
     );
 }
 

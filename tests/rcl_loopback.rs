@@ -1598,6 +1598,40 @@ async fn zero_timeout_never_waits_for_a_response() {
 }
 
 #[tokio::test]
+async fn memory_ranges_crossing_the_u32_boundary_are_rejected_before_any_request() {
+    let (listener, port) = bind_tcp().await;
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        tcp_handshake(&mut stream).await;
+        // Both calls must fail locally: no request frame may arrive before the
+        // disconnect closes the socket.
+        let mut buffer = [0u8; 8];
+        let read = stream.read(&mut buffer).await.unwrap();
+        assert_eq!(read, 0, "expected EOF without any request frame");
+    });
+
+    let mut client = connect_client(port).await;
+    let start = u64::from(u32::MAX) - 1;
+    match client.read_memory(&address(Some("D"), start), 4).await {
+        Err(Error::InvalidArgument(message)) => {
+            assert!(message.contains("32-bit"), "unexpected message: {message}");
+        }
+        other => panic!("expected InvalidArgument, got {other:?}"),
+    }
+    match client
+        .write_memory(&address(Some("D"), start), &[1, 2, 3, 4])
+        .await
+    {
+        Err(Error::InvalidArgument(message)) => {
+            assert!(message.contains("32-bit"), "unexpected message: {message}");
+        }
+        other => panic!("expected InvalidArgument, got {other:?}"),
+    }
+    client.disconnect().await.unwrap();
+    server.await.unwrap();
+}
+
+#[tokio::test]
 async fn read_memory_rejects_lengths_above_16_mib_without_sending() {
     let (listener, port) = bind_tcp().await;
     let server = tokio::spawn(async move {

@@ -328,8 +328,8 @@ fn spr_addresses_match_the_mrs_encoding() {
     // Every table row is derived from its architectural (op0, op1, CRn,
     // CRm, op2) tuple (ARM DDI 0487), so a mistyped encoding cannot hide
     // behind an untested row: CNTV_CTL_EL0 at the CNTP_CVAL_EL0 encoding
-    // (0x33E22) or CPACR_EL1 at ACTLR_EL1's (0x30102) would read the
-    // wrong physical register with no error.
+    // (0x33E22) or CPACR_EL1 at ACTLR_EL1's (0x30101) or S3_0_C1_C1_2
+    // (0x30112) would read the wrong physical register with no error.
     fn mrs(op0: u32, op1: u32, crn: u32, crm: u32, op2: u32) -> u32 {
         (op0 << 16) | (op1 << 12) | (crn << 8) | (crm << 4) | op2
     }
@@ -339,7 +339,7 @@ fn spr_addresses_match_the_mrs_encoding() {
         ("MIDR_EL1", mrs(3, 0, 0, 0, 0)),
         ("MPIDR_EL1", mrs(3, 0, 0, 0, 5)),
         ("SCTLR_EL1", mrs(3, 0, 1, 0, 0)),
-        ("CPACR_EL1", mrs(3, 0, 1, 1, 2)),
+        ("CPACR_EL1", mrs(3, 0, 1, 0, 2)),
         ("TTBR0_EL1", mrs(3, 0, 2, 0, 0)),
         ("TTBR1_EL1", mrs(3, 0, 2, 0, 1)),
         ("TCR_EL1", mrs(3, 0, 2, 0, 2)),
@@ -364,7 +364,6 @@ fn spr_addresses_match_the_mrs_encoding() {
         // EL3 (op0=3, op1=6).
         ("SCTLR_EL3", mrs(3, 6, 1, 0, 0)),
         ("TTBR0_EL3", mrs(3, 6, 2, 0, 0)),
-        ("TTBR1_EL3", mrs(3, 6, 2, 0, 1)),
         ("TCR_EL3", mrs(3, 6, 2, 0, 2)),
         ("ESR_EL3", mrs(3, 6, 5, 2, 0)),
         ("FAR_EL3", mrs(3, 6, 6, 0, 0)),
@@ -397,15 +396,23 @@ fn unknown_spr_names_are_not_guessed() {
     // rows, so they must not be assigned guessed addresses (tool-spec
     // §AArch64 SPR 表: "do not guess SPR addresses"). `CurrentEL` is
     // deliberately unreadable.
-    for name in ["ELR_EL1", "SPSR_EL1", "CurrentEL", "X0", "BOGUS", ""] {
+    for name in [
+        "ELR_EL1",
+        "SPSR_EL1",
+        "TTBR1_EL3",
+        "CurrentEL",
+        "X0",
+        "BOGUS",
+        "",
+    ] {
         assert_eq!(spr_address(name), None, "name {name}");
     }
 }
 
 #[test]
 fn spr_table_has_every_documented_row_exactly_once() {
-    // 16 EL1 rows + 8 EL2 rows + 8 EL3 rows + 7 EL0 counter rows.
-    assert_eq!(SPR_NAMES.len(), 39);
+    // 16 EL1 rows + 8 EL2 rows + 7 EL3 rows + 7 EL0 counter rows.
+    assert_eq!(SPR_NAMES.len(), 38);
 
     for (name, address, _) in SPR_NAMES {
         assert_eq!(spr_address(name), Some(*address), "name {name}");
@@ -437,7 +444,7 @@ fn spr_table_rows_carry_the_documented_byte_widths() {
     assert_eq!(spr_entry("ESR_EL1"), Some((0x30520, 4)));
     assert_eq!(spr_entry("FAR_EL1"), Some((0x30600, 8)));
     assert_eq!(spr_entry("AFSR0_EL1"), Some((0x30510, 8)));
-    assert_eq!(spr_entry("CPACR_EL1"), Some((0x30112, 4)));
+    assert_eq!(spr_entry("CPACR_EL1"), Some((0x30102, 4)));
     assert_eq!(spr_entry("CNTV_TVAL_EL0"), Some((0x33E30, 4)));
 }
 

@@ -569,6 +569,32 @@ async fn load_per_file_missing_file_is_a_success_result_and_sends_nothing() {
 }
 
 #[tokio::test]
+async fn load_per_file_rejects_control_characters_before_any_request() {
+    let temp = TempDir::new("load-control");
+    let t32 = temp.path().join("t32");
+    fs::create_dir_all(&t32).expect("create t32");
+    let session = Session::idle(&t32).await;
+
+    for file_path in ["bad\nname.per", "/tmp/bad\tname.per"] {
+        match call(
+            "load_per_file",
+            &session.context,
+            json!({"file_path": file_path}),
+        )
+        .await
+        {
+            Err(Error::InvalidArgument(message)) => assert_eq!(
+                message,
+                "load_per_file path must not contain control characters"
+            ),
+            Err(other) => panic!("expected InvalidArgument, got {other:?}"),
+            Ok(_) => panic!("a control-character path must be rejected"),
+        }
+    }
+    assert_eq!(session.finish().await, 0, "no PER command may be sent");
+}
+
+#[tokio::test]
 async fn load_per_file_executes_per_program_with_status_errors_as_command_errors() {
     let temp = TempDir::new("load-failure");
     let t32 = temp.path().join("t32");

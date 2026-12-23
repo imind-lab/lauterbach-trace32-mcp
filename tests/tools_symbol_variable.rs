@@ -385,6 +385,48 @@ async fn variable_names_are_validated_before_any_request() {
     server.await.unwrap();
 }
 
+#[tokio::test]
+async fn write_variable_rejects_control_characters_before_any_request() {
+    let (listener, port) = bind_tcp().await;
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        tcp_handshake(&mut stream).await;
+        // No request may arrive: control characters are rejected locally so
+        // they cannot break out of the Var.Assign line.
+        stream.shutdown().await.ok();
+    });
+
+    let context = ToolContext {
+        client: ClientSlot::with_client(port, Some(connect_client(port).await)),
+        config: Arc::new(test_config()),
+        pdf_program: None,
+    };
+    for value in [
+        json!("line1\nline2"),
+        json!("tab\there"),
+        json!("del\u{7f}"),
+    ] {
+        match call(
+            "write_variable",
+            &context,
+            json!({"name": "myVar", "value": value}),
+        )
+        .await
+        {
+            Err(Error::InvalidArgument(message)) => assert_eq!(
+                message,
+                "write_variable string value must not contain control characters"
+            ),
+            Err(other) => panic!("expected InvalidArgument, got {other:?}"),
+            Ok(_) => panic!("a control-character string value must be rejected"),
+        }
+    }
+
+    let mut client = disconnect(&context).await;
+    client.disconnect().await.unwrap();
+    server.await.unwrap();
+}
+
 #[test]
 fn variable_result_echoes_the_name_and_value() {
     assert_eq!(

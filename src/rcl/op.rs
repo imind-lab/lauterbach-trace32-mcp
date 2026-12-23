@@ -401,6 +401,15 @@ impl RclClient {
             )));
         }
         let access = memory_access(addr)?;
+        // Validate the whole requested range before sending any chunk: a
+        // range crossing the 32-bit address boundary must fail with no
+        // partial request, not after earlier chunks were already exchanged.
+        let last_address = addr
+            .value
+            .checked_add(u64::from(len) - 1)
+            .ok_or_else(|| Error::InvalidArgument("memory address overflow".to_owned()))?;
+        u32_address(addr.value)?;
+        u32_address(last_address)?;
         let mut address_value = addr.value;
         let mut remaining = len;
         let mut data = Vec::new();
@@ -450,6 +459,14 @@ impl RclClient {
             )));
         }
         let access = memory_access(addr)?;
+        // Reject a range crossing the 32-bit address boundary upfront so no
+        // earlier chunk is written before the out-of-range tail is noticed.
+        let last_address = addr
+            .value
+            .checked_add(data.len() as u64 - 1)
+            .ok_or_else(|| Error::InvalidArgument("memory address overflow".to_owned()))?;
+        u32_address(addr.value)?;
+        u32_address(last_address)?;
         let mut address_value = addr.value;
         let mut offset = 0usize;
 
@@ -1145,7 +1162,32 @@ impl RclClient {
             deadline_after(timeout)
         };
 
-        let sent = timeout_at(deadline, self.transport.send_request_as(&request, format)).await;
+        // If the caller's future is cancelled while the send is in flight,
+        // the partial TCP frame (or partial UDP fragment sequence) must not
+        // be mistaken for a usable stream. The guard marks the transport
+        // closed on drop unless the send completed normally.
+        struct SendCancelGuard<'a> {
+            transport: &'a mut Transport,
+            completed: bool,
+        }
+        impl Drop for SendCancelGuard<'_> {
+            fn drop(&mut self) {
+                if !self.completed {
+                    self.transport.mark_closed();
+                }
+            }
+        }
+
+        let sent = {
+            let mut guard = SendCancelGuard {
+                transport: &mut self.transport,
+                completed: false,
+            };
+            let result =
+                timeout_at(deadline, guard.transport.send_request_as(&request, format)).await;
+            guard.completed = true;
+            result
+        };
         match sent {
             Err(_) => {
                 // A send cut short by the deadline may have left a partial

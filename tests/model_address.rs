@@ -235,8 +235,8 @@ fn encode_applies_offset_and_wraps() {
 fn encode_decode_round_trip() {
     let address = Address {
         access: Some("ND".to_owned()),
-        machine: Some("cpu0".to_owned()),
-        space: Some("space".to_owned()),
+        machine: None,
+        space: None,
         value: 0xdead_beef,
     };
     let mut writer = Writer::new();
@@ -245,10 +245,43 @@ fn encode_decode_round_trip() {
 
     let decoded = Address::decode(&mut Reader::new(&bytes)).expect("round trip should decode");
     assert_eq!(decoded.access.as_deref(), Some("ND"));
-    // This task does not encode machine/space tags, so they decode as absent.
     assert_eq!(decoded.machine, None);
     assert_eq!(decoded.space, None);
     assert_eq!(decoded.value, 0xdead_beef_u64.wrapping_add(0x24));
+}
+
+#[test]
+fn encode_rejects_machine_and_space_prefixes_instead_of_dropping_them() {
+    for (machine, space) in [
+        (Some("cpu0"), None),
+        (None, Some("space")),
+        (Some("cpu0"), Some("space")),
+    ] {
+        let address = Address {
+            access: Some("D".to_owned()),
+            machine: machine.map(str::to_owned),
+            space: space.map(str::to_owned),
+            value: 0x1000,
+        };
+        let mut writer = Writer::new();
+        let error = address
+            .encode(0, &mut writer)
+            .expect_err("machine/space names must not be silently dropped");
+        assert!(
+            matches!(error, Error::InvalidArgument(_)),
+            "expected InvalidArgument, got {error:?}"
+        );
+        assert!(
+            writer.into_inner().is_empty(),
+            "rejection must happen before writing any bytes"
+        );
+    }
+
+    // Empty prefixes denote the default and stay encodable.
+    let empty = Address::parse("::0x100").unwrap();
+    let mut writer = Writer::new();
+    empty.encode(0, &mut writer).unwrap();
+    assert!(!writer.into_inner().is_empty());
 }
 
 #[test]

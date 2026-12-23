@@ -160,27 +160,12 @@ impl SkillCatalog {
         }
 
         let unsupported = || Error::InvalidArgument(UNSUPPORTED_PATH_MESSAGE.to_owned());
-        let entries = fs::read_dir(skill.dir.join(SCRIPTS_DIR)).map_err(|_| unsupported())?;
-        let mut candidate = None;
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let is_cmm = path
-                .extension()
-                .and_then(|extension| extension.to_str())
-                .is_some_and(|extension| extension.eq_ignore_ascii_case(SCRIPT_EXTENSION));
-            if is_cmm && path.file_stem().and_then(|stem| stem.to_str()) == Some(script_name) {
-                candidate = Some(path);
-                break;
-            }
-        }
-        let candidate = candidate.ok_or_else(unsupported)?;
-        // Canonicalizing resolves symlinks; a script pointing outside the
-        // skill directory must never be returned.
-        let canonical = candidate.canonicalize().map_err(|_| unsupported())?;
-        let skill_dir = skill.dir.canonicalize().map_err(|_| unsupported())?;
-        if !canonical.starts_with(&skill_dir) {
-            return Err(unsupported());
-        }
+        // Resolve through the same direct-regular-file discovery pass that
+        // populated `skill.scripts`: a directory, symlink, or case-variant
+        // entry that discovery skipped can never be selected here, and the
+        // returned path is already canonical and contained by the skill dir.
+        let files = script_files(&skill.dir);
+        let canonical = files.get(script_name).cloned().ok_or_else(unsupported)?;
         let text = canonical.to_str().ok_or_else(unsupported)?;
         if text.contains('"') || text.chars().any(|character| character.is_ascii_control()) {
             return Err(unsupported());

@@ -439,8 +439,19 @@ impl Reassembler {
             // Ahead of the expectation: a lost fragment has desynchronised
             // the message being assembled, so its remaining fragments can
             // never complete it and the partial assembly is discarded
-            // (forward progress). The fragment begins a new message: jump
-            // the expectation forward and accept it as the new start.
+            // (forward progress).
+            if self.active && flags == 0 {
+                // A final fragment arriving ahead while a message is being
+                // assembled cannot start a new message: it is the tail of
+                // the interrupted message (its middle fragments were lost).
+                // Completing it would fabricate a truncated response from
+                // tail bytes, so drop it and keep waiting for a real start.
+                self.active = false;
+                self.buffer.clear();
+                return Ok(Reassembly::Stale);
+            }
+            // The fragment begins a new message: jump the expectation
+            // forward and accept it as the new start.
             self.active = false;
             self.buffer.clear();
             self.expected_seq = seq;

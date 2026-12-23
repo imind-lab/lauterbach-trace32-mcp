@@ -90,7 +90,7 @@ pub struct Cli {
     pub cache_dir: Option<String>,
 
     /// Skill directory searched for `SKILL.md` definitions (repeatable).
-    #[arg(long, value_name = "DIR")]
+    #[arg(long, value_name = "DIR", value_parser = parse_skill_path)]
     pub skills: Vec<PathBuf>,
 
     /// Bind address (`IP:PORT`) for the Streamable HTTP transport; omit for stdio.
@@ -108,6 +108,13 @@ pub struct Cli {
     /// Increase logging detail (repeat for more: -vv).
     #[arg(short, long, action = ArgAction::Count)]
     pub verbose: u8,
+}
+
+/// Accept an empty `--skills ""` value so [`Config::resolve`] can drop it
+/// instead of clap rejecting it before resolution (the CLI still replaces
+/// the environment even when every entry is dropped).
+fn parse_skill_path(raw: &str) -> Result<PathBuf, String> {
+    Ok(PathBuf::from(raw))
 }
 
 /// Debug output with the raw `--token` value redacted: the command line is
@@ -381,6 +388,9 @@ impl Config {
         // `~/` expansion happens in `T32Server::new`, like the other paths.
         let skills = if !cli.skills.is_empty() {
             cli.skills
+                .into_iter()
+                .filter(|path| !path.as_os_str().is_empty())
+                .collect()
         } else {
             match env("T32_SKILLS") {
                 Some(raw) => std::env::split_paths(&raw)
@@ -427,7 +437,10 @@ impl Config {
 
         // CLI values replace the environment entirely. `T32_ALLOW_ORIGINS` is
         // a comma-separated list; whitespace and empty entries are dropped.
-        let allow_origins = if !cli.allow_origin.is_empty() {
+        // A CLI `--allow-origin ""` was still given, so it must count for the
+        // HTTP-only gate below even though normalization drops it.
+        let cli_allow_origin_given = !cli.allow_origin.is_empty();
+        let allow_origins = if cli_allow_origin_given {
             normalize_origins(cli.allow_origin)
         } else {
             match env("T32_ALLOW_ORIGINS") {
@@ -442,7 +455,11 @@ impl Config {
         // explicit origin allowlist. Error text never echoes the token value.
         match bind {
             None => {
-                if cli_token_given || token.is_some() || !allow_origins.is_empty() {
+                if cli_token_given
+                    || token.is_some()
+                    || cli_allow_origin_given
+                    || !allow_origins.is_empty()
+                {
                     return Err(ConfigError::Settings(
                         "--token and --allow-origin require --bind (they only apply to the HTTP transport)"
                             .to_owned(),
@@ -468,11 +485,7 @@ impl Config {
         // every port, looser than intended). Validate the shape here,
         // where the operator still sees it.
         for origin in &allow_origins {
-            let valid = origin
-                .strip_prefix("https://")
-                .or_else(|| origin.strip_prefix("http://"))
-                .is_some_and(valid_origin_authority);
-            if !valid {
+            if !valid_origin(origin) {
                 return Err(ConfigError::Settings(format!(
                     "invalid --allow-origin (T32_ALLOW_ORIGINS) entry {origin:?}: an origin is \
                      scheme://host[:port], like https://example.com"
@@ -499,42 +512,80 @@ impl Config {
     }
 }
 
-/// Validate the `host[:port]` remainder of an `--allow-origin` entry.
+/// Validate one `--allow-origin` entry with the same `http::Uri` grammar rmcp
+/// uses for both allowlist entries and incoming `Origin` headers.
 ///
-/// rmcp parses each entry with `http::Uri`: a port that is not a plain
-/// number is either dropped (the allowlist silently shrinks behind the
-/// startup gate) or treated as port-unspecified — matching every port,
-/// looser than the operator intended. A `:443:*` suffix is always dropped.
-/// Userinfo (`user@host`) never appears in an `Origin` header and hides the
-/// real host comparison. Reject those here, where the typo is still
-/// visible; `host:*` (any port) and bracketed IPv6 literals stay valid.
-fn valid_origin_authority(rest: &str) -> bool {
-    if rest.is_empty() || rest.contains(['/', '?', '#']) || rest.contains('@') {
+/// The scheme is matched ASCII-case-insensitively like rmcp (an uppercase
+/// `HTTPS://` entry is accepted and matches). Structural validation comes from
+/// `http::Uri`, which rejects spaces, non-ASCII garbage, and malformed IPv6
+/// literals that the hand-rolled parser let through (rmcp then silently
+/// dropped the entry, shrinking the allowlist behind the startup gate). On top
+/// of that, a port must be a plain `u16` > 0 or the documented `host:*`
+/// wildcard: rmcp drops non-numeric ports or treats `:port`-less entries as
+/// matching every port. Userinfo (`user@host`) never appears in an `Origin`
+/// header, so it is rejected; a path/query/fragment is rejected too.
+fn valid_origin(origin: &str) -> bool {
+    let origin = origin.trim();
+    if origin.is_empty() || origin.contains(['#', '?']) {
         return false;
     }
-    let port = if let Some(literal) = rest.strip_prefix('[') {
-        // IPv6 literal: the host ends at `]`, and only an optional
-        // `:port` may follow.
+    let (base, any_port) = match origin.strip_suffix(":*") {
+        Some(base) => (base, true),
+        None => (origin, false),
+    };
+    let Ok(uri) = axum::http::Uri::try_from(base) else {
+        return false;
+    };
+    let Some(scheme) = uri.scheme_str() else {
+        return false;
+    };
+    if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
+        return false;
+    }
+    if uri
+        .path_and_query()
+        .is_some_and(|path| path.query().is_some() || !matches!(path.path(), "" | "/"))
+    {
+        return false;
+    }
+    let Some(authority) = uri.authority() else {
+        return false;
+    };
+    let text = authority.as_str();
+    if text.contains('@') || authority.host().is_empty() {
+        return false;
+    }
+    let port = if let Some(literal) = text.strip_prefix('[') {
+        // IPv6 literal: the host ends at `]` and must parse as an IPv6
+        // address; only an optional `:port` may follow.
         let Some((host, tail)) = literal.split_once(']') else {
             return false;
         };
+        if host.parse::<std::net::Ipv6Addr>().is_err() {
+            return false;
+        }
+        if tail.is_empty() {
+            None
+        } else if let Some(port) = tail.strip_prefix(':') {
+            Some(port)
+        } else {
+            return false;
+        }
+    } else if let Some((host, port)) = text.rsplit_once(':') {
         if host.is_empty() {
             return false;
         }
-        match tail.strip_prefix(':') {
-            Some(port) => port,
-            None => return tail.is_empty(),
-        }
-    } else if let Some((host, port)) = rest.split_once(':') {
-        if host.is_empty() {
-            return false;
-        }
-        port
+        Some(port)
     } else {
-        return true;
+        None
     };
-    if port == "*" {
-        return true;
+    match port {
+        None => true,
+        Some(port) => {
+            !any_port
+                && !port.is_empty()
+                && port != "*"
+                && port.parse::<u16>().is_ok_and(|number| number > 0)
+        }
     }
-    port.parse::<u16>().is_ok_and(|number| number > 0)
 }

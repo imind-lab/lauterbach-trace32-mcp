@@ -259,8 +259,8 @@ fn write_temp_script(
     ))
 }
 
-/// Removes a temporary script copy when dropped (never in fire-and-forget
-/// mode, where T32 may still be reading the file).
+/// Removes a temporary script when dropped (used for the macro reader, whose
+/// output has already been observed before it is dropped).
 pub(crate) struct TempScript(pub(crate) Option<std::path::PathBuf>);
 
 impl Drop for TempScript {
@@ -277,7 +277,8 @@ pub(crate) struct PreparedScript {
     pub do_path: String,
     /// Rendered `script_args` suffix (empty or leading space).
     pub args_suffix: String,
-    /// The CRLF copy to remove once the `DO` has completed.
+    /// The generated CRLF copy passed to `DO`, kept on disk because T32's
+    /// `DO` response can arrive before the script has finished reading it.
     pub temp_copy: Option<std::path::PathBuf>,
 }
 
@@ -690,13 +691,10 @@ pub fn run_practice_script(context: ToolContext, arguments: Value) -> ToolFuture
         .await
         .map_err(|error| Error::Command(format!("script preparation task failed: {error}")))??;
 
-        // Keep the CRLF copy alive until `DO` completes. Fire-and-forget
-        // calls keep the (uniquely named) file: T32 may still be reading it.
-        let _temp = TempScript(if timeout == Some(Duration::ZERO) {
-            None
-        } else {
-            prepared.temp_copy.clone()
-        });
+        // The CRLF copy is kept on disk in both waiting and fire-and-forget
+        // modes: T32's DO response can arrive before the script finishes, so
+        // removing the file right after DO could race the debugger still
+        // reading it. The unique name prevents overwriting anything.
 
         // The caller's path is sent exactly as given (frozen behavior), but
         // the server-generated CRLF copy is quoted: a Windows %TEMP% path can
@@ -768,28 +766,17 @@ pub(crate) async fn run_script_file(
         .await?;
 
     let mut scan = ScriptMessageScan::default();
-    let mut repeats = 0usize;
-    let mut last: Option<(u16, String)> = None;
     for _ in 0..SCRIPT_MESSAGE_DRAIN_CAP {
         let message = client.message().await?;
         if message.text.is_empty() {
             break;
         }
         scan_script_message(&mut scan, &sentinel, message.kind, &message.text);
-        // `T32_GetMessage` has current-line semantics (live-verified on
-        // R.2023.02): a stable line repeats identically forever, so a run
-        // of identical reads means the line has settled and the rest of
-        // the drain cap would only burn round trips.
-        let current = (message.kind, message.text);
-        if last.as_ref() == Some(&current) {
-            repeats += 1;
-            if repeats >= 3 {
-                break;
-            }
-        } else {
-            repeats = 0;
-            last = Some(current);
-        }
+        // Do not stop on repeated identical lines: T32_GetMessage returns the
+        // current line once per open AREA window, so the same line legitimately
+        // repeats, and a later read may still surface a different error line.
+        // The drain continues until the line is empty or the cap is reached;
+        // error deduplication keeps repeated lines from inflating the report.
     }
     if !scan.errors.is_empty() {
         // Live-verified on R.2023.02: an aborted script leaves its

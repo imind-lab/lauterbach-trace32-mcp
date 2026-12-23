@@ -121,6 +121,9 @@ async fn disconnect_instance(context: &ToolContext, args: &Args) -> Result<Value
     let registry = context.client.registry();
     let slot = {
         let mut registry = registry.lock().await;
+        if port == registry.default_port() {
+            registry.cancel_autoconnect();
+        }
         registry.ensure_slot(port)
     };
     let previous = slot.lock().await.take();

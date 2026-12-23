@@ -190,30 +190,54 @@ fn type_regex() -> &'static [Regex; 5] {
 /// `{` is tolerated ("meta: {...}"), so scripts may decorate their header
 /// block with human-readable lines.
 pub fn parse_header(bytes: &[u8]) -> Result<Option<ScriptHeader>, String> {
-    let text = std::str::from_utf8(bytes)
-        .map_err(|error| format!("script header is not valid JSON: {error}"))?;
     // A UTF-8 BOM (PowerShell's `Set-Content -Encoding UTF8` default) is
     // not whitespace, so it would otherwise stop the comment-block scan on
     // the first line and silently discard the header.
-    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
 
+    // Decode only the leading comment block; the script body is opaque and
+    // may use a local legacy encoding (for example GBK comments) that is not
+    // valid UTF-8. Bytes in the leading comment block itself must be UTF-8.
     let mut block = String::new();
-    for line in text.split('\n') {
-        let line = line.strip_suffix('\r').unwrap_or(line);
-        let trimmed = line.trim_start();
-        if trimmed.is_empty() {
+    let mut rest = bytes;
+    while !rest.is_empty() {
+        let (line, tail) = match rest.iter().position(|byte| *byte == b'\n') {
+            Some(index) => (&rest[..index], &rest[index + 1..]),
+            None => (rest, &[][..]),
+        };
+        rest = tail;
+        let line = line.strip_suffix(b"\r").unwrap_or(line);
+        // Blank/non-comment lines end the leading comment block before any
+        // decoding: this is what keeps an undecodable body from failing the
+        // header scan.
+        let ascii_trimmed = line.trim_ascii_start();
+        let is_blank = ascii_trimmed.is_empty();
+        let comment_prefix = if ascii_trimmed.starts_with(b";") {
+            Some(1)
+        } else if ascii_trimmed.starts_with(b"//") {
+            Some(2)
+        } else {
+            None
+        };
+        if is_blank {
             block.push('\n');
             continue;
         }
-        if let Some(rest) = trimmed.strip_prefix(';') {
-            block.push_str(rest);
-            block.push('\n');
-        } else if let Some(rest) = trimmed.strip_prefix("//") {
-            block.push_str(rest);
-            block.push('\n');
-        } else {
+        let Some(prefix_len) = comment_prefix else {
             break;
-        }
+        };
+        let line = std::str::from_utf8(line)
+            .map_err(|error| format!("script header is not valid JSON: {error}"))?;
+        // Re-trim with Unicode whitespace semantics now that the line is
+        // valid UTF-8, matching the previous parser's `trim_start`.
+        let trimmed = line.trim_start();
+        let rest_text = if prefix_len == 1 {
+            trimmed.strip_prefix(';').unwrap_or(trimmed)
+        } else {
+            trimmed.strip_prefix("//").unwrap_or(trimmed)
+        };
+        block.push_str(rest_text);
+        block.push('\n');
     }
 
     // Try every `{` in the block, left to right; the first one that parses

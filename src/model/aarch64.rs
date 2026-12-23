@@ -43,7 +43,7 @@ pub const SPR_NAMES: &[(&str, u32, usize)] = &[
     ("CONTEXTIDR_EL1", 0x30D01, 8),
     ("MIDR_EL1", 0x30000, 4),
     ("MPIDR_EL1", 0x30005, 8),
-    ("CPACR_EL1", 0x30112, 4),
+    ("CPACR_EL1", 0x30102, 4),
     ("CNTKCTL_EL1", 0x30E10, 4),
     // EL2 system registers.
     ("ESR_EL2", 0x34520, 4),
@@ -60,7 +60,6 @@ pub const SPR_NAMES: &[(&str, u32, usize)] = &[
     ("SCTLR_EL3", 0x36100, 4),
     ("VBAR_EL3", 0x36C00, 8),
     ("TTBR0_EL3", 0x36200, 8),
-    ("TTBR1_EL3", 0x36201, 8),
     ("TCR_EL3", 0x36202, 8),
     ("MAIR_EL3", 0x36A20, 8),
     // EL0 counter registers.

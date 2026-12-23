@@ -296,10 +296,47 @@ fn check_integer_width_range(
     Ok(())
 }
 
+/// Whether a probe error reflects a transport or target-state condition
+/// rather than a definitive answer from the target.
+///
+/// Probe outcomes are cached for the session, so a timeout, dropped
+/// connection, target-running/down rejection, or unknown API status must
+/// never be recorded as "this register is CPU": a later call after the
+/// transient condition clears would otherwise stay misclassified until the
+/// connection is redialed.
+fn is_transient_probe_error(error: &Error) -> bool {
+    if matches!(
+        error,
+        Error::Connection(_)
+            | Error::Timeout(_)
+            | Error::Desync
+            | Error::NotConnected
+            | Error::Api { .. }
+    ) {
+        return true;
+    }
+    let text = error.to_string().to_lowercase();
+    [
+        "target running",
+        "t32_err_std_running",
+        "not running",
+        "t32_err_std_notrunning",
+        "timeout",
+        "t32_err_std_failed",
+        "failed (113)",
+        "t32_err_std_fatal",
+        "fatal (255)",
+    ]
+    .iter()
+    .any(|needle| text.contains(needle))
+}
+
 /// Probe the official PRACTICE functions to classify a register.
 ///
 /// `FPU(<name>)` is tried first, then `VPU(<name>)`; every probe error is
-/// ignored and a name for which both fail is a CPU register.
+/// ignored and a name for which both fail is a CPU register. Only definitive
+/// outcomes are remembered in the session probe cache; transient failures
+/// are retried on the next call.
 async fn probe_unit(client: &mut RclClient, name: &str) -> RegisterUnit {
     // The name is interpolated into a `FPU(name)` / `VPU(name)` expression,
     // and the register tools are Read-class: only plain identifiers are
@@ -316,13 +353,28 @@ async fn probe_unit(client: &mut RclClient, name: &str) -> RegisterUnit {
     if let Some((fpu_ok, vpu_ok)) = client.unit_probe(name) {
         return unit_from_probes(fpu_ok, vpu_ok);
     }
-    let fpu_ok = client.evaluate(&format!("FPU({name})")).await.is_ok();
+    let mut definitive = true;
+    let fpu_ok = match client.evaluate(&format!("FPU({name})")).await {
+        Ok(_) => true,
+        Err(error) => {
+            definitive &= !is_transient_probe_error(&error);
+            false
+        }
+    };
     let vpu_ok = if fpu_ok {
         false
     } else {
-        client.evaluate(&format!("VPU({name})")).await.is_ok()
+        match client.evaluate(&format!("VPU({name})")).await {
+            Ok(_) => true,
+            Err(error) => {
+                definitive &= !is_transient_probe_error(&error);
+                false
+            }
+        }
     };
-    client.remember_unit_probe(name, (fpu_ok, vpu_ok));
+    if definitive {
+        client.remember_unit_probe(name, (fpu_ok, vpu_ok));
+    }
     unit_from_probes(fpu_ok, vpu_ok)
 }
 
@@ -356,13 +408,25 @@ fn is_register_not_found(error: &Error) -> bool {
 pub(crate) async fn target_is_aarch64(client: &mut RclClient) -> bool {
     // The ISA does not change during a session; remembering the probe
     // keeps a later fallback (or another failed register in the same
-    // enumeration) from re-reading X29.
+    // enumeration) from re-reading X29. A transient failure (target down or
+    // running, timeout, dropped connection) is not an ISA answer and must
+    // not be cached as false, or fallbacks would stay disabled for the rest
+    // of the session after the target recovers.
     if let Some(cached) = client.aarch64_probe() {
         return cached;
     }
-    let aarch64 = client.read_register_on("X29", None).await.is_ok();
-    client.remember_aarch64(aarch64);
-    aarch64
+    match client.read_register_on("X29", None).await {
+        Ok(_) => {
+            client.remember_aarch64(true);
+            true
+        }
+        Err(error) => {
+            if !is_transient_probe_error(&error) {
+                client.remember_aarch64(false);
+            }
+            false
+        }
+    }
 }
 
 /// Decode the core focus reported by `CORE()`.
@@ -601,6 +665,14 @@ pub(crate) async fn all_registers_value(
         // filtered result therefore contains register objects only.
         let object = match read_register_object(client, &name, core, raw_core).await {
             Ok(object) => object,
+            Err(error)
+                if matches!(
+                    error,
+                    Error::Connection(_) | Error::Timeout(_) | Error::Desync | Error::NotConnected
+                ) =>
+            {
+                return Err(error);
+            }
             Err(_) => {
                 if unit_filter.is_none() {
                     registers.push(Value::Null);
@@ -737,7 +809,7 @@ pub fn write_register(context: ToolContext, arguments: Value) -> ToolFuture {
 
         let echoed = core_echo(raw_core, register.core);
         Ok(ToolOutput::Json(register_object(
-            register.name.as_deref(),
+            register.name.as_deref().or(Some(name.as_str())),
             unit,
             echoed,
             written,

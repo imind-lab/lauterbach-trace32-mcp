@@ -57,7 +57,12 @@ impl Symbol {
     /// unknown tag, truncated input, or a padded string without its NUL is
     /// reported as `Error::InvalidArgument`.
     pub fn decode(reader: &mut Reader<'_>) -> Result<Self> {
-        let mut name = String::new();
+        // Collect the raw name bytes first: `NE` may precede `NM`, and a
+        // multibyte UTF-8 sequence can be split across the 64-byte `NM`/`NE`
+        // boundary by the encoder. Decoding each segment separately would
+        // corrupt that character and lose an `NE` that arrived before `NM`.
+        let mut name = None::<Vec<u8>>;
+        let mut extensions: Vec<Vec<u8>> = Vec::new();
         let mut address = None;
         let mut size = None;
         let mut path = None;
@@ -72,10 +77,15 @@ impl Symbol {
             match tag {
                 TAG_XX => break,
                 TAG_AD => address = Some(Address::decode(reader)?),
-                TAG_NM => name = read_padded_string(reader, "symbol name")?,
-                TAG_NE => name.push_str(&read_padded_string(reader, "symbol name extension")?),
+                TAG_NM => name = Some(read_padded_bytes(reader, "symbol name")?),
+                TAG_NE => extensions.push(read_padded_bytes(reader, "symbol name extension")?),
                 TAG_SZ => size = Some(read_u64(reader)?),
-                TAG_PR | TAG_PT => path = Some(read_padded_string(reader, "symbol path")?),
+                TAG_PR | TAG_PT => {
+                    path = Some(
+                        String::from_utf8_lossy(&read_padded_bytes(reader, "symbol path")?)
+                            .into_owned(),
+                    );
+                }
                 other => {
                     return Err(Error::InvalidArgument(format!(
                         "unknown symbol tag 0x{other:04x}"
@@ -83,6 +93,12 @@ impl Symbol {
                 }
             }
         }
+
+        let mut name_bytes = name.unwrap_or_default();
+        for extension in extensions {
+            name_bytes.extend_from_slice(&extension);
+        }
+        let name = String::from_utf8_lossy(&name_bytes).into_owned();
 
         Ok(Self {
             name,
@@ -162,18 +178,19 @@ fn write_padded_tag_bytes(writer: &mut Writer, tag: u16, text: &[u8]) -> Result<
     Ok(())
 }
 
-/// Read a padded `u16`-length string payload (after the tag).
+/// Read a padded `u16`-length byte payload (after the tag).
 ///
-/// The string must be NUL-terminated inside its padded field. Invalid UTF-8
-/// is replaced with `U+FFFD`; an absent NUL is an error.
-fn read_padded_string(reader: &mut Reader<'_>, what: &str) -> Result<String> {
+/// The string must be NUL-terminated inside its padded field; the bytes before
+/// the NUL are returned undecoded so callers can concatenate `NM`/`NE` before
+/// UTF-8 decoding. An absent NUL is an error.
+fn read_padded_bytes(reader: &mut Reader<'_>, what: &str) -> Result<Vec<u8>> {
     let length = usize::from(read_u16(reader)?);
     let data = read_bytes(reader, length)?;
     let terminator = data
         .iter()
         .position(|byte| *byte == 0)
         .ok_or_else(|| Error::InvalidArgument(format!("{what} tag is not NUL-terminated")))?;
-    Ok(String::from_utf8_lossy(&data[..terminator]).into_owned())
+    Ok(data[..terminator].to_vec())
 }
 
 /// Map a cursor failure to the model's argument error category.

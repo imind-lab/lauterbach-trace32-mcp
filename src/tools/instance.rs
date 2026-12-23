@@ -16,6 +16,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use tokio::sync::{Mutex, MutexGuard};
@@ -110,6 +111,10 @@ pub struct InstanceRegistry {
     /// The default port plus every configured extra instance port.
     configured: Vec<u16>,
     slots: BTreeMap<u16, Arc<Mutex<Option<RclClient>>>>,
+    /// Set once an explicit `disconnect` targets the default instance, so a
+    /// background autoconnect still dialing cannot install a session after
+    /// the user asked for none.
+    autoconnect_cancelled: Arc<AtomicBool>,
 }
 
 impl InstanceRegistry {
@@ -133,6 +138,7 @@ impl InstanceRegistry {
             default_port: config.port,
             configured,
             slots: BTreeMap::new(),
+            autoconnect_cancelled: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -145,7 +151,19 @@ impl InstanceRegistry {
             default_port: port,
             configured: vec![port],
             slots: BTreeMap::new(),
+            autoconnect_cancelled: Arc::new(AtomicBool::new(false)),
         }
+    }
+
+    /// Handle used by the background autoconnect task to observe an explicit
+    /// disconnect of the default instance.
+    pub(crate) fn autoconnect_cancelled(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.autoconnect_cancelled)
+    }
+
+    /// Stop any background autoconnect attempt for the default instance.
+    pub(crate) fn cancel_autoconnect(&mut self) {
+        self.autoconnect_cancelled.store(true, Ordering::SeqCst);
     }
 
     /// The configured default instance port.

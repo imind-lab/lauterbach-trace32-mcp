@@ -276,6 +276,51 @@ async fn address_translate_returns_translated_address() {
 }
 
 #[tokio::test]
+async fn address_translate_omits_an_empty_access_class() {
+    // An `AC` tag carrying only the official C-API colon decodes to an empty
+    // access class. The display drops it, and the result must omit the
+    // access_class key instead of emitting "".
+    let mut writer = Writer::new();
+    Address {
+        access: Some(":".to_owned()),
+        machine: None,
+        space: None,
+        value: 0x0800_4000,
+    }
+    .encode(0, &mut writer)
+    .unwrap();
+    let block = writer.into_inner();
+    let (listener, port) = bind_tcp().await;
+    let server = run_server(listener, move |_| Some((0, block.clone()))).await;
+    let context = connected_context(port).await;
+
+    let output = call(
+        "address_translate",
+        &context,
+        json!({"address": "0x08004000", "translation": "physical"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        json_output(output),
+        json!({
+            "input": "0x08004000",
+            "translation": "physical",
+            "output": {"address": "0x08004000"},
+        })
+    );
+
+    let mut client = context
+        .client
+        .lock()
+        .await
+        .take()
+        .expect("client must still be connected");
+    client.disconnect().await.unwrap();
+    server.await.unwrap();
+}
+
+#[tokio::test]
 async fn address_translate_physical_logical_linear() {
     let calls = Arc::new(AtomicUsize::new(0));
     let (listener, port) = bind_tcp().await;
