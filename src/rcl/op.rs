@@ -346,12 +346,6 @@ impl RclClient {
         self.evaluate_family(ApiFamily::Function, expr).await
     }
 
-    /// Evaluates a PRACTICE expression with status errors in the `Practice`
-    /// family (used by the global-macro tools).
-    pub async fn evaluate_practice(&mut self, expr: &str) -> Result<Value> {
-        self.evaluate_family(ApiFamily::Practice, expr).await
-    }
-
     /// Shared `T32_ExecuteCommand` path with an operation family and timeout.
     async fn execute_family(
         &mut self,

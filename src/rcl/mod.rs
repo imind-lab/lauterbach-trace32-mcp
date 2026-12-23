@@ -16,8 +16,7 @@ pub mod op;
 pub mod status;
 pub mod transport;
 
-pub use op::{MAX_PACKET_SIZE, RclClient, RemoteMessage, chunk_len, next_id};
-pub use status::{TargetState, status_error};
+pub use op::{MAX_PACKET_SIZE, RclClient};
 pub use transport::Transport;
 
 /// A century-scale span used when a caller asks for no deadline, or when the

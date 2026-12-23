@@ -23,5 +23,5 @@ pub mod packet;
 pub mod udp;
 
 pub use cursor::{CursorError, Reader, Writer};
-pub use frame::{FRAME_HEADER, Frame, FrameBody, FrameDecoder, FrameError, MAX_FRAME_BODY};
-pub use packet::{PacketError, Request, RequestFormat, Response};
+pub use frame::{Frame, FrameBody, FrameDecoder, FrameError, MAX_FRAME_BODY};
+pub use packet::{Request, RequestFormat, Response};

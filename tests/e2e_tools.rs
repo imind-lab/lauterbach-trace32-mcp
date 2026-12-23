@@ -127,20 +127,15 @@ struct Request {
     command: u8,
     option: u8,
     text: String,
-    #[allow(dead_code)]
     address: u32,
-    #[allow(dead_code)]
     size: u16,
-    #[allow(dead_code)]
     width: u16,
-    #[allow(dead_code)]
     data: Vec<u8>,
     /// Register name carried by a `0x74/0x25` read (decoded from the `NM` tag
     /// at body offset 8); empty for other requests.
     register_name: String,
     /// The raw RCL request body, for payload-level assertions (trace reads,
     /// Lua, window content).
-    #[allow(dead_code)]
     body: Vec<u8>,
 }
 

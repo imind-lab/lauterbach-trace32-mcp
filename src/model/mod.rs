@@ -32,5 +32,5 @@ pub use register::{Register, RegisterWidth};
 pub use symbol::{
     Symbol, symbol_by_address_request, symbol_name_from_response, symbol_name_request,
 };
-pub use tracerecord::{TraceRecord, decode_trace_records, trace_record_bytes, trace_state_name};
+pub use tracerecord::trace_record_bytes;
 pub use variable::{macro_decode, macro_request, variable_decode, variable_request};

@@ -10,6 +10,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 ### Changed
+- 清理无用代码：删除未被调用的 `RclClient::evaluate_practice`，精简模块级未使用
+  重导出（`rcl::{RemoteMessage, chunk_len, next_id, TargetState, status_error}`、
+  `wire::{FRAME_HEADER, PacketError}`、`model::{TraceRecord, decode_trace_records,
+  trace_state_name}`），并移除 `tests/e2e_tools.rs` 中已失效的 `#[allow(dead_code)]`。
 - release 工作流：macOS runner 由已退役的 `macos-14` 更换为 `macos-15`；新增
   `workflow_dispatch` 仅构建入口（publish 只在 `v*` tag 上运行），手动运行用
   `Cargo.toml` 的版本打包，不创建 release。
