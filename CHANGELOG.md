@@ -10,6 +10,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 ### Changed
+- 内部模块化重构（不改变 62 个工具的外部契约与任何可观察行为）：新增 `src/catalog/`
+  作为工具元数据的单一有序来源（`ToolSpec` 同时声明名称、描述、参数属性、必填项、
+  策略类别与 handler），`schema::all()`、`tools::registry()` 与
+  `tools::policy::class_of()` 均由目录派生，旧的分类别 `schema` 声明文件与手工
+  分派列表删除；`rcl/op`、`tools/composite`、`tools/register`、`tools/practice`
+  按职责拆分为目录模块（公开路径经 `pub use` 保持）；普通工具 handler 统一经
+  `ToolContext::connected()`/`ConnectedClient` 获取已连接客户端（锁持有范围与
+  错误优先级不变）；新增 `tests/catalog_contract.rs` 固定目录/schema/registry/
+  策略一致性。62 个工具的名称、描述、JSON Schema、`tools/list` 顺序、注解、
+  结果形状、错误文本、资源与 instructions 均保持不变。
 - 清理无用代码：删除未被调用的 `RclClient::evaluate_practice`，精简模块级未使用
   重导出（`rcl::{RemoteMessage, chunk_len, next_id, TargetState, status_error}`、
   `wire::{FRAME_HEADER, PacketError}`、`model::{TraceRecord, decode_trace_records,

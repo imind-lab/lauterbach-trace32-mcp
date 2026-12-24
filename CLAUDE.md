@@ -97,7 +97,19 @@ src/
     udp.rs         #   NETASSIST 握手、分片编号、重组
   rcl/             # 类型化 RCL 客户端与传输层
     transport.rs   #   TCP/UDP 套接字、握手、单请求/响应与超时
-    op.rs          #   RclClient：内存/命令/函数/寄存器/断点/符号/变量等操作
+    op/            #   RclClient 按操作域拆分（mod.rs 保留核心事务、常量与公开重导出）
+      mod.rs       #   RclClient 字段、请求-响应事务、超时/取消保护、next_id/chunk_len 等
+      memory.rs    #   内存读写
+      practice.rs  #   PRACTICE 执行/求值/停止/状态
+      register.rs  #   寄存器读写
+      breakpoint.rs # 断点设置/列表/删除
+      symbol.rs    #   符号查询
+      variable.rs  #   变量读写
+      trace.rs     #   trace 状态与读取
+      window.rs    #   窗口内容
+      lua.rs       #   Lua 执行
+      translate.rs #   地址翻译
+      session.rs   #   ping / target_state / reset_cpu / message 等会话与消息操作
     status.rs      #   TargetState 与状态码→类型化错误映射
   model/           # 与目标状态无关的模型与编解码
     address.rs     #   地址语法 [access:][machine:::][space::]value 与 A32/A64 块
@@ -116,14 +128,54 @@ src/
     hex.rs         #   hex dump、hex 编解码、ASCII 渲染、parse_int
     typed.rs       #   类型化内存读写（宽度、字节序、范围检查）
     pdf.rs         #   pdftotext 提取 + MD5 校验 + 原子写缓存
-  schema/          # 62 个工具的 JSON Schema 声明，按类别分文件
-  tools/           # 工具 handler 与分派注册表，按类别分文件
+  catalog/         # 62 个工具的单一有序元数据源（ToolSpec 同时给出声明、策略类别与 handler）
+    mod.rs         #   ToolSpec / all() / class_of()
+    connection.rs  #   17 个类别文件，各导出 specs() -> Vec<ToolSpec>
+    execution.rs
+    memory.rs
+    register.rs
+    breakpoint.rs
+    variable.rs
+    symbol.rs
+    practice.rs
+    skills.rs
+    control.rs
+    manage.rs
+    composite.rs
+    trace.rs
+    window.rs
+    snoop.rs
+    lua.rs
+    translate.rs
+  schema/          # 由 catalog 派生的工具 JSON Schema 构建（instance 选择器、input schema、策略注解）
+    mod.rs         #   all() / input_schema / with_instance_selector / annotations
+  tools/           # 工具 handler、参数取值、从 catalog 派生的分派注册表与实例注册表
     args.rs        #   Args 类型化取值
-    mod.rs         #   ToolContext / ToolOutput / registry()
+    mod.rs         #   ToolContext / ConnectedClient / connected() / ToolOutput / registry()
     instance.rs    #   每端口 ClientSlot / InstanceRegistry（注册表、惰性连接）
     manage.rs      #   manage_instances（按端口 list/connect/disconnect）
-    policy.rs      #   执行策略分类与门控（unrestricted/readonly/strict）
-    practice.rs    #   run_practice_script 与共享脚本运行器（含 LF→CRLF、中止清理）
+    policy.rs      #   执行策略分类与门控（unrestricted/readonly/strict；class_of 委托 catalog）
+    composite/     #   复合工具按领域拆分（mod.rs 保留共享常量与重导出）
+      mod.rs
+      context.rs   #     get_context / get_source_location / evaluate_expression / get_system_info
+      stack.rs     #     backtrace / disassemble / run_until
+      memory.rs    #     read_string / dump_memory_formatted / search_memory
+      symbols.rs   #     list_functions / list_global_variables
+      snapshot.rs  #     snapshot
+    register/      #   寄存器工具按职责拆分（mod.rs 保留常量与重导出）
+      mod.rs
+      codec.rs     #     寄存器值与对象编解码
+      probe.rs     #     单元与 AArch64 探针（含瞬态错误判定与缓存）
+      focus.rs     #     核焦点读取/切换/恢复
+      read.rs      #     read_register / read_all_registers 与回退
+      write.rs     #     write_register
+    practice/      #   PRACTICE/脚本/宏工具按职责拆分（mod.rs 保留常量与重导出）
+      mod.rs
+      commands.rs  #     run_command / evaluate_function
+      script.rs    #     脚本读取/准备、CRLF 副本与超时
+      messages.rs  #     消息类型位与脚本中止扫描
+      runner.rs    #     run_practice_script 与共享脚本运行器（含 LF→CRLF、中止清理）
+      macros.rs    #     get_practice_macro / set_practice_macro
     skills.rs      #   run_skill_script（技能解析 + strict 头部门控）
     control.rs     #   reset_cpu / stop_practice_script / get_practice_state
     trace.rs       #   get_trace_state / read_trace
@@ -156,6 +208,7 @@ tests/
   util_pdf.rs               # PDF 缓存（注入假 pdftotext）
   error_contract.rs         # 错误 JSON 形状、类别名、状态映射、建议
   schema_contract.rs        # 62 个工具声明对照冻结契约
+  catalog_contract.rs       # 工具目录单一来源契约（62 唯一工具，顺序与 schema/registry/policy 一致）
   compat_contract.rs        # 外部契约回归网（工具名/参数/资源/固定文本）
   mcp_contract.rs           # MCP 初始化握手、tools/list、分派错误、instructions
   resources_contract.rs     # docs/skills/hints 资源（真实进程内 MCP 客户端）
@@ -286,7 +339,7 @@ claude mcp add --transport stdio lauterbach-trace32 \
 1. **类型化建模**：目标状态、断点类型/实现、内存类型、字节序等一律用 Rust `enum` + 显式 `FromStr`/`Display`，不做字符串散养
 2. **错误处理**：`thiserror` 定义层级化错误；`Error` 携带稳定的错误类别名，错误响应统一为 `{error, message, suggestion}` JSON，越界/缺参等用 `Error::InvalidArgument` 返回 `isError`
 3. **异步并发**：`tokio`；每个工具调用在独立 task 中执行；对阻塞型操作（`pdftotext`）用 `spawn_blocking`；共享连接按实例端口放在 `InstanceRegistry` 的连接槽（`Arc<Mutex<Option<RclClient>>>`）中做互斥（每个实例单连接天然串行），registry 锁只用于取/建槽且不跨 RCL 等待
-4. **工具定义与分派解耦**：`src/schema/`（声明）与 `src/tools/`（实现）分离，新增工具只动这两处
+4. **工具定义与分派解耦**：新工具在 `src/catalog/<category>.rs` 添加一个 `ToolSpec`（名称/描述/参数属性/必填项、策略类别与 handler），并在 `src/tools/` 实现 handler；`src/schema/` 的工具声明、`tools::registry()` 与 `tools::policy::class_of()` 均由 `src/catalog/` 派生，不再手工维护平行清单
 5. **优雅降级**：复合工具（`get_context`/`snapshot`/`backtrace` 等）子操作失败只置该字段为 null，不失败整个调用
 6. **测试**：协议编解码、hex/address 解析、dump 格式化等纯逻辑必须有单元测试；依赖真实硬件的路径（握手、轮询）不纳入自动化测试，需真实环境联调；项目未使用 trait/mock 抽象
 7. **无第三方魔法**：协议层仅用 `tokio` + `std`，不依赖未维护的 T32 crate

@@ -45,21 +45,29 @@ MCP Resources（`trace32://docs`、`trace32://skills[/<name>]`、`trace32://hint
 | 模块 | 职责 | 关键类型/入口 |
 |---|---|---|
 | `src/main.rs` | CLI 入口：配置解析、stderr 日志、按 `--bind` 启动 stdio 或 Streamable HTTP 服务 | `main`, `log_level` |
-| `src/lib.rs` | 库导出，供集成测试访问内部模块 | `config` `wire` `rcl` `model` `error` `util` `schema` `tools` `mcp` |
+| `src/lib.rs` | 库导出，供集成测试访问内部模块 | `config` `wire` `rcl` `model` `error` `util` `catalog` `schema` `tools` `mcp` |
 | `src/config.rs` | CLI/环境变量优先级、默认值、超时钳制 | `Cli`, `Config`, `Protocol` |
 | `src/skills.rs` | 技能发现、路径包含性校验、脚本解析与清单渲染 | `SkillCatalog`, `Skill`, `valid_name` |
 | `src/wire/` | 无状态线协议编解码 | `Reader`/`Writer`, `Frame`/`FrameDecoder`, `Request`/`Response`, `udp` |
-| `src/rcl/` | 类型化 RCL 客户端与传输 | `Transport`, `RclClient`, `TargetState`, `status_error` |
+| `src/rcl/` | 类型化 RCL 客户端与传输；`rcl/op/` 子模块按操作域拆分 `RclClient`（`mod` 保留核心事务/常量，操作分为 `breakpoint` `lua` `memory` `practice` `register` `session` `symbol` `trace` `translate` `variable` `window`，经 `mod.rs` 重导出保持公开路径） | `Transport`, `RclClient`, `TargetState`, `status_error` |
 | `src/model/` | 与目标状态无关的模型与对象编解码 | `Address`, `Register`, `Breakpoint`, `Symbol`, `decode_eval_result`, SPR 表 |
 | `src/error/` | 错误层级、类别名、状态码映射、建议生成 | `Error`, `ApiFamily`, `ToolErrorPayload` |
 | `src/util/` | 纯函数与本地文件辅助 | `hex_dump`/`parse_int`, `encode_typed`/`decode_typed`, `PdfCache`, `expand_tilde` |
-| `src/schema/` | 62 个工具的 JSON Schema 声明（按类别分文件；`instance` 选择器由 `schema::tool()` 统一注入） | `schema::all()` |
-| `src/tools/` | 工具 handler、参数取值、分派注册表（按类别分文件）与实例注册表 | `ToolContext`, `ToolOutput`, `ToolDef`, `registry()`, `InstanceRegistry`, `ClientSlot` |
+| `src/catalog/` | 62 个工具的单一有序元数据源（17 个类别文件各导出 `specs()`；`ToolSpec` 同时携带名称/描述/参数属性/必填项、策略类别与 handler） | `ToolSpec`, `catalog::all()`, `catalog::class_of()` |
+| `src/schema/` | 由 catalog 派生的工具 JSON Schema 构建：注入共享 `instance` 选择器、生成 input schema、按策略类别计算 `ToolAnnotations` | `schema::all()` |
+| `src/tools/` | 工具 handler、参数取值、从 catalog 派生的分派注册表、执行策略门控与实例注册表；`composite/`、`register/`、`practice/` 为按职责拆分的目录模块（见下） | `ToolContext`, `ConnectedClient`, `ToolOutput`, `ToolDef`, `registry()`, `InstanceRegistry`, `ClientSlot` |
+| `src/tools/composite/` | 复合工具 handler：`context`（上下文/源码/系统信息）、`stack`（栈/反汇编/`run_until`）、`memory`（字符串/格式化 dump/搜索）、`symbols`（函数/全局变量列表）、`snapshot`；`mod.rs` 保留共享常量与重导出 | `get_context`, `backtrace`, `search_memory`, `snapshot` |
+| `src/tools/register/` | 寄存器工具：`codec`（寄存器值/对象编解码）、`probe`（单元与 AArch64 探针）、`focus`（核焦点切换/恢复）、`read`、`write`；`mod.rs` 保留常量与重导出 | `read_register`, `read_all_registers`, `write_register`, `RegisterUnit` |
+| `src/tools/practice/` | PRACTICE/脚本/宏工具：`commands`、`script`（脚本准备与 CRLF 副本）、`messages`（消息扫描）、`runner`（脚本执行）、`macros`；`mod.rs` 保留常量与重导出 | `run_command`, `evaluate_function`, `run_practice_script`, `get_practice_macro`, `set_practice_macro` |
 | `src/mcp/` | `ServerHandler`、资源（docs/skills/hints）、server instructions、Streamable HTTP 传输 | `T32Server`, `serve`, `http::serve_http`, `resources::read`, `instructions` |
 
-依赖方向自下而上：`wire → model/rcl → error/util → schema/tools → mcp → main`。
-`wire` 与 `model` 不依赖活动调试会话；`schema` 只声明形状；`tools` 通过
-`ToolContext` 访问共享连接与配置。
+依赖方向自下而上：`wire → model/rcl → error/util → catalog/schema/tools → mcp → main`；
+其中 `catalog` 与 `tools` 相互引用（目录携带 `PolicyClass` 与各 handler，
+`tools::registry()`/`tools::policy::class_of()` 又从目录派生），`all()` 在首次
+访问时用 `OnceLock` 组装，不依赖静态初始化顺序。`wire` 与 `model` 不依赖活动
+调试会话；`catalog` 只描述工具元数据与分派目标；`schema` 只把目录投影为声明
+形状与注解；`tools` 的 handler 通过 `ToolContext`（普通路径经 `connected()`
+获取 `ConnectedClient`）访问共享连接与配置。
 
 ## 4. 运行架构契约
 
@@ -97,12 +105,28 @@ MCP Resources（`trace32://docs`、`trace32://skills[/<name>]`、`trace32://hint
 
 ## 5. 工具与资源的分层
 
-- **schema/声明层**：每个类别模块导出 `tools() -> Vec<Tool>`，`schema::all()`
-  按分派顺序拼接。工具名、参数名、类型、默认值、枚举与必填项由
+- **catalog/元数据层**：每个类别模块（`src/catalog/<category>.rs`）导出
+  `specs() -> Vec<ToolSpec>`，`catalog::all()` 按分派顺序（connection → execution →
+  … → translate）一次性拼接 62 项，`catalog::class_of(name)` 按名返回策略类别
+  （未知名称防御性回退 `Read`）。`ToolSpec` 是工具名称、描述、参数属性、必填项、
+  策略类别与 handler 的唯一声明处。
+- **schema/声明层**：`schema::all()` 遍历 `catalog::all()` 投影为 `rmcp` 工具：
+  除 `manage_instances` 外统一注入 `instance` 选择器、生成 input schema，并按
+  `spec.policy` 计算 `ToolAnnotations`（Read 只读/幂等，其余保守 destructive，
+  `openWorldHint=false`）。工具名、参数名、类型、默认值、枚举与必填项由
   `docs/baseline/contract.json` 冻结，并由契约测试对照。
 - **tools/实现层**：每个 handler 是 `fn(ToolContext, Value) -> ToolFuture`；
-  `registry()` 在首次查找时组装全部分派项。参数经 `Args` 做冻结的类型化取值，
+  `registry()` 从 `catalog::all()` 派生（同序，首次查找时组装），
+  `tools::policy::class_of()` 委托 `catalog::class_of()`，策略门控语义不变。
+  普通 handler 经 `ToolContext::connected()` 获取 `ConnectedClient` guard（内部
+  封装槽锁与 `NotConnected` 检查，持锁范围与错误优先级与显式写法一致）；需要
+  特殊锁顺序或提前释放锁的路径自行加锁。参数经 `Args` 做冻结的类型化取值，
   不依赖 JSON Schema 校验。
+- **模块拆分**：四个原单文件按职责拆为目录模块并通过 `mod.rs` 重导出保持公开
+  路径：`src/rcl/op/`（核心事务与各操作域）、`src/tools/composite/`
+  （`context`/`stack`/`memory`/`symbols`/`snapshot`）、`src/tools/register/`
+  （`codec`/`probe`/`focus`/`read`/`write`）、`src/tools/practice/`
+  （`commands`/`script`/`messages`/`runner`/`macros`）。
 - **mcp/服务层**：`T32Server` 只负责按名查找 handler、解析按调用的 `instance`
   选择器（非默认实例首次调用时惰性连接）、构造 `ToolContext`、把
   `ToolOutput::{Text,Json}` 转成 MCP 内容块，并把错误包装成统一 JSON。
