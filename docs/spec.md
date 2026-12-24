@@ -26,7 +26,7 @@ MCP Resources（`trace32://docs`、`trace32://skills[/<name>]`、`trace32://hint
 
 ## 2. 范围
 
-- **62 个 MCP 工具**，声明在 `src/schema/`，实现在 `src/tools/`；
+- **62 个 MCP 工具**，单一有序声明在 `src/catalog/`（`ToolSpec` 携带声明、策略类别与 handler），由 `src/schema/` 投影为声明形状，实现在 `src/tools/`；
 - **MCP Resources**：`trace32://docs/<filename>`、`trace32://skills`、
   `trace32://skills/<name>`、`trace32://hints`（`src/mcp/resources.rs`，
   技能发现与路径校验在 `src/skills.rs`）；
@@ -49,7 +49,7 @@ MCP Resources（`trace32://docs`、`trace32://skills[/<name>]`、`trace32://hint
 | `src/config.rs` | CLI/环境变量优先级、默认值、超时钳制 | `Cli`, `Config`, `Protocol` |
 | `src/skills.rs` | 技能发现、路径包含性校验、脚本解析与清单渲染 | `SkillCatalog`, `Skill`, `valid_name` |
 | `src/wire/` | 无状态线协议编解码 | `Reader`/`Writer`, `Frame`/`FrameDecoder`, `Request`/`Response`, `udp` |
-| `src/rcl/` | 类型化 RCL 客户端与传输；`rcl/op/` 子模块按操作域拆分 `RclClient`（`mod` 保留核心事务/常量，操作分为 `breakpoint` `lua` `memory` `practice` `register` `session` `symbol` `trace` `translate` `variable` `window`，经 `mod.rs` 重导出保持公开路径） | `Transport`, `RclClient`, `TargetState`, `status_error` |
+| `src/rcl/` | 类型化 RCL 客户端与传输；`rcl/op/` 子模块按操作域拆分 `RclClient`（`mod.rs` 保留客户端结构、核心事务与共享常量/辅助类型，并声明私有子模块 `breakpoint` `lua` `memory` `practice` `register` `session` `symbol` `trace` `translate` `variable` `window`；各操作域的实现是子模块中 `RclClient` 的固有方法，常量/辅助函数由 `mod.rs` 导出） | `Transport`, `RclClient`, `TargetState`, `status_error` |
 | `src/model/` | 与目标状态无关的模型与对象编解码 | `Address`, `Register`, `Breakpoint`, `Symbol`, `decode_eval_result`, SPR 表 |
 | `src/error/` | 错误层级、类别名、状态码映射、建议生成 | `Error`, `ApiFamily`, `ToolErrorPayload` |
 | `src/util/` | 纯函数与本地文件辅助 | `hex_dump`/`parse_int`, `encode_typed`/`decode_typed`, `PdfCache`, `expand_tilde` |
@@ -151,7 +151,7 @@ MCP Resources（`trace32://docs`、`trace32://skills[/<name>]`、`trace32://hint
 | 工具函数 | `tests/util_hex.rs`、`tests/util_typed.rs`、`tests/util_pdf.rs` |
 | 技能 | `tests/skills.rs`（发现/包含性/清单）、`tests/tools_skills.rs`（`run_skill_script` 回环与严格门控） |
 | 错误 | `tests/error_contract.rs` |
-| 冻结契约 | `tests/schema_contract.rs`、`tests/compat_contract.rs` |
+| 冻结契约 | `tests/catalog_contract.rs`、`tests/schema_contract.rs`、`tests/compat_contract.rs` |
 | MCP 表面 | `tests/mcp_contract.rs`、`tests/resources_contract.rs` |
 | HTTP 传输 | `tests/mcp_http.rs`（Bearer 解析与 rmcp Origin/Host 配置映射）、`tests/http_transport.rs`（真实 rmcp 客户端：token/Origin/进程级 `--bind`、多 MCP 会话共享实例注册表、进程级 `--instance`） |
 | 工具 handler | `tests/tools_*.rs`（纯辅助 + 回环/空连接路径） |

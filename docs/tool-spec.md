@@ -252,7 +252,7 @@ CLI `--execution-policy` / 环境变量 `T32_EXECUTION_POLICY`，**默认
 | `readonly` | 仅"读"类工具（见下） | 只读调查会话：禁止写目标/改执行/跑 PRACTICE |
 | `strict` | 仅被动白名单（见下） | 最高防护：只给状态与静态信息，不给目标内容读 |
 
-**工具分类**（实现集中在 `src/tools/policy.rs`，其余工具默认 Read 类）：
+**工具分类**（分类数据随工具声明位于 `src/catalog/`，由 `tools::policy::class_of` 委托查询；其余工具默认 Read 类）：
 
 | 类 | 判别标准 | 成员 |
 |---|---|---|

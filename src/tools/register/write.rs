@@ -62,7 +62,7 @@ pub fn write_register(context: ToolContext, arguments: Value) -> ToolFuture {
 
 /// The SPR access-class write expression for `address`, little-endian
 /// `value` bytes (`d.l` for four bytes, `d.q` for eight, mirroring the read
-/// fallback's [`spr_read_expression`]).
+/// fallback's [`spr_read_expression`](super::codec::spr_read_expression)).
 ///
 /// The DATA command form `<access>(spr:0x…):<value>` follows the official
 /// DATA write syntax; it carries a real-hardware integration-pending note

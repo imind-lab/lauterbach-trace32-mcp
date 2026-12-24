@@ -434,7 +434,7 @@ fn symbol_object_payload() -> Vec<u8> {
 
 /// A breakpoint-list payload from `(address, enabled, kind, aux)` records.
 ///
-/// Layout (src/rcl/op.rs `decode_breakpoint_list`): `[count u16]` followed by
+/// Layout (src/rcl/op/breakpoint.rs `decode_breakpoint_list`): `[count u16]` followed by
 /// 13-byte records `[addr u32][enabled u8][kind u32][aux u32]`.
 fn breakpoint_list_payload(records: &[(u32, bool, u32, u32)]) -> Vec<u8> {
     let mut payload = Vec::new();

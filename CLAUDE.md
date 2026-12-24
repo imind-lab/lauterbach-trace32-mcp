@@ -130,7 +130,8 @@ src/
     pdf.rs         #   pdftotext 提取 + MD5 校验 + 原子写缓存
   catalog/         # 62 个工具的单一有序元数据源（ToolSpec 同时给出声明、策略类别与 handler）
     mod.rs         #   ToolSpec / all() / class_of()
-    connection.rs  #   17 个类别文件，各导出 specs() -> Vec<ToolSpec>
+                   #   17 个类别文件，各导出 specs() -> Vec<ToolSpec>：
+    connection.rs
     execution.rs
     memory.rs
     register.rs

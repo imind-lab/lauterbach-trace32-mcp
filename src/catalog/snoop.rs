@@ -17,6 +17,10 @@ pub fn specs() -> Vec<ToolSpec> {
             "requested": {"type": "integer", "default": 4096, "description": "Bytes to read from the SNOOPer.List window (1-16000; truncated=true means page with get_window_content)"}
         }),
         &[],
+        // Practice: drives the SNOOPer through the PRACTICE command channel
+        // (`SNOOPer.Mode`/`Arm`/`OFF`) and opens `SNOOPer.List` through the
+        // window command, so the tool cannot be offered under a policy that
+        // promises no PRACTICE execution.
         PolicyClass::Practice,
         crate::tools::snoop::snoop_pc,
     )]

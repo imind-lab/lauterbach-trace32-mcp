@@ -6,7 +6,9 @@
 //! `strict`), classification into Control/Write/Practice/Read, and the
 //! frozen `strict` whitelist — is borrowed as a behavior basis from the
 //! official t32mcp execution policy (see `docs/official-t32mcp-review.md`
-//! P0-1); the tables here are frozen by `docs/tool-spec.md` §执行策略.
+//! P0-1). Per-tool classification now lives with each declaration in
+//! `src/catalog/` (queried through [`class_of`]); the frozen `strict`
+//! whitelist remains here. Both are frozen by `docs/tool-spec.md` §执行策略.
 //!
 //! The policy only affects tool availability: resources are unaffected, and
 //! the schema contract (`docs/baseline/contract.json`) stays frozen at the

@@ -488,7 +488,7 @@ RCL 响应没有长度字段；其边界由 TCP 帧的 payload length 给出：
 
 #### 3.2.1 gap-tools 落地的子命令布局
 
-以下布局由 gap-tools 设计落地（设计文档不纳入版本库；依据以本文件与官方 hremote.c 为准），顺序与 `src/rcl/op.rs` 实现一致。偏移均为 RCL 请求/响应 payload 坐标（即官方 `T32_OUTBUFFER`/`T32_INBUFFER` 减 4，见 §2.3）。
+以下布局由 gap-tools 设计落地（设计文档不纳入版本库；依据以本文件与官方 hremote.c 为准），顺序与 `src/rcl/op/` 实现一致。偏移均为 RCL 请求/响应 payload 坐标（即官方 `T32_OUTBUFFER`/`T32_INBUFFER` 减 4，见 §2.3）。
 
 **`0x11` RESET（`reset_cpu`）**
 
@@ -868,7 +868,7 @@ UDP 的 RCL 层与 TCP 相同：
 - `"CO"`（`43 4f`）：可选 u16 core。真机结论（R.2023.02，Cortex-A53 双核，2026-12-11）：
   - 窗口寄存器读写（0x25/0x26）**尊重** `CO`——不带 ID 标签、`NM`+`CO` 的请求即可按核读写（`CO=1` 读 PC 返回 core1 的值）；若按官方 `streamRegisterParams` 全量带 `ID` 标签（无效 ID 哨兵 0xFFFFFFFF），反而返回垃圾值 0，故按名读**不要**携带 `ID` 标签。
   - `CO` 超出目标核数（如双核传 2）时所有宽度一致回 **FN2/status 91**（`T32_ERR_READREGOBJ_MAXCORE`/`WRITEREGOBJ_MAXCORE`）。
-  - `CO` 对 **SPR 访问类表达式无效**：`d.l/d.q(spr:…)` 走 0x72/0x05 求值通道，始终跟随 PowerView 当前核焦点；跨核 SPR 访问须先 `CORE()` 查焦点、`CORE <n>.` 切换、事后恢复（`src/tools/register.rs` 的 `switch_core_focus`/`restore_core_focus`）。
+  - `CO` 对 **SPR 访问类表达式无效**：`d.l/d.q(spr:…)` 走 0x72/0x05 求值通道，始终跟随 PowerView 当前核焦点；跨核 SPR 访问须先 `CORE()` 查焦点、`CORE <n>.` 切换、事后恢复（`src/tools/register/focus.rs` 的 `switch_core_focus`/`restore_core_focus`）。
 - `"XX"`（`58 58`）结束。
 
 值块（仅写对象或读对象响应时）：

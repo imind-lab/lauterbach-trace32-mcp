@@ -48,6 +48,14 @@ fn catalog_is_the_single_ordered_source_for_schema_registry_and_policy() {
         "registry must derive from catalog in order"
     );
 
+    for (spec, definition) in specs.iter().zip(tools::registry()) {
+        assert!(
+            std::ptr::fn_addr_eq(spec.handler, definition.handler),
+            "registry handler mismatch for {}",
+            spec.name
+        );
+    }
+
     for name in STRICT_WHITELIST {
         assert!(
             catalog::all().iter().any(|spec| spec.name == *name),

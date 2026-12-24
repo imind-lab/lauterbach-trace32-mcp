@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Definitions of the 62 MCP tools.
+//! Projection of the 62 MCP tools from the catalog into `rmcp` declarations.
 //!
 //! Tool declarations live in the single ordered catalog ([`crate::catalog`]);
 //! [`all`] projects each entry into an `rmcp` [`Tool`] by adding the shared
@@ -62,7 +62,7 @@ const INSTANCE_PROPERTY: &str =
 
 /// Add the shared `instance` selector to a tool's argument property map.
 ///
-/// Category declaration files never spell it out, so the selector cannot drift
+/// Catalog declarations never spell it out, so the selector cannot drift
 /// between tools. `manage_instances` is exempt: it selects instances through
 /// its own `port` argument because it manages the registry itself.
 fn with_instance_selector(name: &str, properties: Value) -> Value {

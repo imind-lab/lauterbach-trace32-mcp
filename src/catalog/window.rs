@@ -19,6 +19,9 @@ pub fn specs() -> Vec<ToolSpec> {
             "print_code": {"type": "string", "enum": ["ascii", "asciie", "asciip", "csv", "xml"], "default": "ascii"}
         }),
         &["command"],
+        // Practice: `command` is an arbitrary PRACTICE command executed by
+        // T32_GetWindowContent to open the window, so the tool cannot be
+        // offered under a policy that promises no PRACTICE execution.
         PolicyClass::Practice,
         crate::tools::window::get_window_content,
     )]

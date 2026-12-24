@@ -17,6 +17,9 @@ use super::{option_string, plain_address};
 /// larger ranges are rejected instead of stalling the shared client mutex.
 const MAX_SEARCH_SPAN: u64 = 16 * 1024 * 1024;
 
+/// Upper bound on the decoded `search_memory` pattern.
+const MAX_SEARCH_PATTERN_BYTES: usize = 1024 * 1024;
+
 /// Find the first occurrence of `needle` in `haystack`.
 ///
 /// An empty needle never matches (the memory search treats an empty pattern
@@ -131,9 +134,6 @@ pub fn dump_memory_formatted(context: ToolContext, arguments: Value) -> ToolFutu
         Ok(ToolOutput::Json(dump_result(&address_text, base, &data)))
     })
 }
-
-/// Upper bound on the decoded `search_memory` pattern.
-const MAX_SEARCH_PATTERN_BYTES: usize = 1024 * 1024;
 
 /// Scan `start..end` in [`MAX_PACKET_SIZE`] chunks for the first pattern hit.
 ///

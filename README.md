@@ -1178,12 +1178,13 @@ later `run_skill_script` probe has not been executed yet).
 | `src/config.rs` | CLI/environment configuration and defaults |
 | `src/skills.rs` | Skill discovery, containment checks, and manifest rendering |
 | `src/wire/` | Remote API codecs: byte cursor, TCP frames, request/response packets, UDP fragments |
-| `src/rcl/` | Typed RCL client: TCP/UDP transports, request operations, target-state mapping |
+| `src/rcl/` | Typed RCL client: TCP/UDP transports, target-state mapping; `op/` holds the `RclClient` operations split by domain (`breakpoint`, `lua`, `memory`, `practice`, `register`, `session`, `symbol`, `trace`, `translate`, `variable`, `window`) |
 | `src/model/` | Address, register, breakpoint, symbol, variable, PRACTICE result, and AArch64 SPR models |
 | `src/error/` | Typed `Error` hierarchy, status mapping, and actionable suggestions |
 | `src/util/` | Hex/ASCII helpers, typed memory conversion, cached PDF extraction |
-| `src/schema/` | JSON declarations for all 62 tools, grouped by category |
-| `src/tools/` | Tool handlers and the dispatch registry, grouped by category |
+| `src/catalog/` | Single ordered source of metadata for all 62 tools: 17 category modules declaring each tool's name, description, arguments, policy class, and handler |
+| `src/schema/` | Projects the catalog into `rmcp` tool declarations: shared `instance` selector, JSON input schemas, and policy-derived annotations |
+| `src/tools/` | Tool handlers, argument parsing, dispatch registry derived from the catalog, policy gating, and instance registry; split handler directories: `composite/` (context/stack/memory/symbols/snapshot), `register/` (codec/probe/focus/read/write), `practice/` (commands/script/messages/runner/macros) |
 | `src/mcp/` | `ServerHandler`, resources (docs, skills, hints), hints loading, server instructions, and the Streamable HTTP transport |
 | `tests/` | Wire/RCL/model/util contract tests, skill discovery and tool tests, tool and MCP contract tests, CLI and stdio smoke tests; opt-in live tests (`integration_t32` connectivity, `live_t32` full 61-tool harness, `live_probe` hardware-behavior probes) |
 | `scripts/` | `check_licenses.py` (license gate), `generate_third_party_notices.py`, `release_verify.py` (release-binary end-to-end verification) |
