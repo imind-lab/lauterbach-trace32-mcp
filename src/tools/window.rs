@@ -52,8 +52,8 @@ pub fn print_code_name(code: u32) -> &'static str {
 /// Read the text content of a TRACE32 window.
 pub fn get_window_content(context: ToolContext, arguments: Value) -> ToolFuture {
     Box::pin(async move {
-        let mut slot = context.client.lock().await;
-        let client = slot.as_mut().ok_or(Error::NotConnected)?;
+        let mut connected = context.connected().await?;
+        let client = connected.client();
 
         let args = Args::new(arguments);
         let command = args.required_s("get_window_content", "command")?;

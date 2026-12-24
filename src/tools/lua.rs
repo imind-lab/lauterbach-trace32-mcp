@@ -25,8 +25,8 @@ const BASE64: base64::engine::GeneralPurpose = base64::engine::general_purpose::
 /// Execute a Lua script inside TRACE32.
 pub fn run_lua_script(context: ToolContext, arguments: Value) -> ToolFuture {
     Box::pin(async move {
-        let mut slot = context.client.lock().await;
-        let client = slot.as_mut().ok_or(Error::NotConnected)?;
+        let mut connected = context.connected().await?;
+        let client = connected.client();
 
         let args = Args::new(arguments);
         let script_path = args.required_s("run_lua_script", "script_path")?;

@@ -191,8 +191,8 @@ fn option_string(value: &Option<String>) -> Value {
 /// Resume or start program execution.
 pub fn go(context: ToolContext, _arguments: Value) -> ToolFuture {
     Box::pin(async move {
-        let mut slot = context.client.lock().await;
-        let client = slot.as_mut().ok_or(Error::NotConnected)?;
+        let mut connected = context.connected().await?;
+        let client = connected.client();
         client.execute("Go").await?;
         Ok(ToolOutput::Json(
             serde_json::json!({"action": "go", "status": "running"}),
@@ -214,8 +214,8 @@ pub fn go(context: ToolContext, _arguments: Value) -> ToolFuture {
 /// until a power cycle) needs recovery guidance instead.
 pub fn break_(context: ToolContext, _arguments: Value) -> ToolFuture {
     Box::pin(async move {
-        let mut slot = context.client.lock().await;
-        let client = slot.as_mut().ok_or(Error::NotConnected)?;
+        let mut connected = context.connected().await?;
+        let client = connected.client();
 
         let mut halted = false;
         let mut last_error: Option<Error> = None;
@@ -256,8 +256,8 @@ pub fn break_(context: ToolContext, _arguments: Value) -> ToolFuture {
 /// Step in the current HLL/assembly mode.
 pub fn step(context: ToolContext, _arguments: Value) -> ToolFuture {
     Box::pin(async move {
-        let mut slot = context.client.lock().await;
-        let client = slot.as_mut().ok_or(Error::NotConnected)?;
+        let mut connected = context.connected().await?;
+        let client = connected.client();
         let location = run_and_locate(client, "Step").await?;
         Ok(location_output("step", "completed", location))
     })
@@ -266,8 +266,8 @@ pub fn step(context: ToolContext, _arguments: Value) -> ToolFuture {
 /// Step one assembly instruction.
 pub fn step_asm(context: ToolContext, _arguments: Value) -> ToolFuture {
     Box::pin(async move {
-        let mut slot = context.client.lock().await;
-        let client = slot.as_mut().ok_or(Error::NotConnected)?;
+        let mut connected = context.connected().await?;
+        let client = connected.client();
         let location = run_and_locate(client, "Step.Asm").await?;
         Ok(location_output("step_asm", "completed", location))
     })
@@ -276,8 +276,8 @@ pub fn step_asm(context: ToolContext, _arguments: Value) -> ToolFuture {
 /// Step one high-level source line.
 pub fn step_hll(context: ToolContext, _arguments: Value) -> ToolFuture {
     Box::pin(async move {
-        let mut slot = context.client.lock().await;
-        let client = slot.as_mut().ok_or(Error::NotConnected)?;
+        let mut connected = context.connected().await?;
+        let client = connected.client();
         let location = run_and_locate(client, "Step.Hll").await?;
         Ok(location_output("step_hll", "completed", location))
     })
@@ -286,8 +286,8 @@ pub fn step_hll(context: ToolContext, _arguments: Value) -> ToolFuture {
 /// Step over the current function call.
 pub fn step_over(context: ToolContext, _arguments: Value) -> ToolFuture {
     Box::pin(async move {
-        let mut slot = context.client.lock().await;
-        let client = slot.as_mut().ok_or(Error::NotConnected)?;
+        let mut connected = context.connected().await?;
+        let client = connected.client();
         let location = run_and_locate(client, "Step.Over").await?;
         Ok(location_output("step_over", "completed", location))
     })
@@ -296,8 +296,8 @@ pub fn step_over(context: ToolContext, _arguments: Value) -> ToolFuture {
 /// Run until the current function returns to its caller.
 pub fn go_up(context: ToolContext, _arguments: Value) -> ToolFuture {
     Box::pin(async move {
-        let mut slot = context.client.lock().await;
-        let client = slot.as_mut().ok_or(Error::NotConnected)?;
+        let mut connected = context.connected().await?;
+        let client = connected.client();
         let location = run_and_locate(client, "Go.Up").await?;
         Ok(location_output("go_up", "completed", location))
     })
@@ -306,8 +306,8 @@ pub fn go_up(context: ToolContext, _arguments: Value) -> ToolFuture {
 /// Return immediately from the current function, falling back to `Go.Up`.
 pub fn go_return(context: ToolContext, _arguments: Value) -> ToolFuture {
     Box::pin(async move {
-        let mut slot = context.client.lock().await;
-        let client = slot.as_mut().ok_or(Error::NotConnected)?;
+        let mut connected = context.connected().await?;
+        let client = connected.client();
 
         let mut fell_back = false;
         match client.execute("Go.Return").await {

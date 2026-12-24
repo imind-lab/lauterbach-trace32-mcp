@@ -84,8 +84,8 @@ pub fn string_result(address: &str, text: &str, max_length: usize) -> Value {
 /// Read a NUL-terminated C string from target memory.
 pub fn read_string(context: ToolContext, arguments: Value) -> ToolFuture {
     Box::pin(async move {
-        let mut slot = context.client.lock().await;
-        let client = slot.as_mut().ok_or(Error::NotConnected)?;
+        let mut connected = context.connected().await?;
+        let client = connected.client();
 
         let args = Args::new(arguments);
         let address_text = args.required_s("read_string", "address")?;
@@ -113,8 +113,8 @@ pub fn read_string(context: ToolContext, arguments: Value) -> ToolFuture {
 /// Read target memory and render it as a canonical hexdump.
 pub fn dump_memory_formatted(context: ToolContext, arguments: Value) -> ToolFuture {
     Box::pin(async move {
-        let mut slot = context.client.lock().await;
-        let client = slot.as_mut().ok_or(Error::NotConnected)?;
+        let mut connected = context.connected().await?;
+        let client = connected.client();
 
         let args = Args::new(arguments);
         let address_text = args.required_s("dump_memory_formatted", "address")?;
@@ -228,8 +228,8 @@ fn search_read_error(
 /// Search a memory range for a hexadecimal byte pattern.
 pub fn search_memory(context: ToolContext, arguments: Value) -> ToolFuture {
     Box::pin(async move {
-        let mut slot = context.client.lock().await;
-        let client = slot.as_mut().ok_or(Error::NotConnected)?;
+        let mut connected = context.connected().await?;
+        let client = connected.client();
 
         let args = Args::new(arguments);
         let start_text = args.required_s("search_memory", "start_address")?;

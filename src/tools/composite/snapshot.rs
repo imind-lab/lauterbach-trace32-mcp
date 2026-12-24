@@ -2,7 +2,6 @@
 
 use serde_json::{Map, Value};
 
-use crate::error::Error;
 use crate::tools::args::Args;
 use crate::tools::breakpoint::list_breakpoints_value;
 use crate::tools::register::all_registers_value;
@@ -14,8 +13,8 @@ use super::stack::{BACKTRACE_DEPTH, backtrace_value};
 /// Capture context, backtrace, breakpoints, and system info in one call.
 pub fn snapshot(context: ToolContext, arguments: Value) -> ToolFuture {
     Box::pin(async move {
-        let mut slot = context.client.lock().await;
-        let client = slot.as_mut().ok_or(Error::NotConnected)?;
+        let mut connected = context.connected().await?;
+        let client = connected.client();
 
         let args = Args::new(arguments);
         let include_registers = args.b("include_registers").unwrap_or(false);

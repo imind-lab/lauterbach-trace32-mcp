@@ -202,8 +202,8 @@ async fn wait_until_halted(client: &mut RclClient, timeout: Duration) -> bool {
 /// Walk the call stack and return each frame's address and symbol position.
 pub fn backtrace(context: ToolContext, arguments: Value) -> ToolFuture {
     Box::pin(async move {
-        let mut slot = context.client.lock().await;
-        let client = slot.as_mut().ok_or(Error::NotConnected)?;
+        let mut connected = context.connected().await?;
+        let client = connected.client();
 
         let args = Args::new(arguments);
         let depth = resolve_backtrace_depth(args.i64("depth"))?;
@@ -372,8 +372,8 @@ async fn stopped_at_target(client: &mut RclClient, target: &str, location: &Loca
 /// transiently rejected halt does not leave the target running.
 pub fn run_until(context: ToolContext, arguments: Value) -> ToolFuture {
     Box::pin(async move {
-        let mut slot = context.client.lock().await;
-        let client = slot.as_mut().ok_or(Error::NotConnected)?;
+        let mut connected = context.connected().await?;
+        let client = connected.client();
 
         let args = Args::new(arguments);
         let target = args.required_s("run_until", "target")?;

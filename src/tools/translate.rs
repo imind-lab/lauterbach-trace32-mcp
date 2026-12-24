@@ -31,8 +31,8 @@ pub fn translation_code(name: &str) -> Option<u16> {
 /// Translate an address between physical, logical and linear space.
 pub fn address_translate(context: ToolContext, arguments: Value) -> ToolFuture {
     Box::pin(async move {
-        let mut slot = context.client.lock().await;
-        let client = slot.as_mut().ok_or(Error::NotConnected)?;
+        let mut connected = context.connected().await?;
+        let client = connected.client();
 
         let args = Args::new(arguments);
         let address_text = args.required_s("address_translate", "address")?;

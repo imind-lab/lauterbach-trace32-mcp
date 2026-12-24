@@ -184,8 +184,8 @@ pub(super) async fn system_status_value(
 /// Collect a compact context: state, pc/sp/lr, symbol position, and CPU.
 pub fn get_context(context: ToolContext, _arguments: Value) -> ToolFuture {
     Box::pin(async move {
-        let mut slot = context.client.lock().await;
-        let client = slot.as_mut().ok_or(Error::NotConnected)?;
+        let mut connected = context.connected().await?;
+        let client = connected.client();
         Ok(ToolOutput::Json(context_value(client).await?))
     })
 }
@@ -193,8 +193,8 @@ pub fn get_context(context: ToolContext, _arguments: Value) -> ToolFuture {
 /// Resolve the source position for an address, defaulting to the current PC.
 pub fn get_source_location(context: ToolContext, arguments: Value) -> ToolFuture {
     Box::pin(async move {
-        let mut slot = context.client.lock().await;
-        let client = slot.as_mut().ok_or(Error::NotConnected)?;
+        let mut connected = context.connected().await?;
+        let client = connected.client();
 
         let args = Args::new(arguments);
         let (address_text, expression) = match args.s("address") {
@@ -229,8 +229,8 @@ pub fn get_source_location(context: ToolContext, arguments: Value) -> ToolFuture
 /// Evaluate a C/C++ expression; a value failure is reported inside the result.
 pub fn evaluate_expression(context: ToolContext, arguments: Value) -> ToolFuture {
     Box::pin(async move {
-        let mut slot = context.client.lock().await;
-        let client = slot.as_mut().ok_or(Error::NotConnected)?;
+        let mut connected = context.connected().await?;
+        let client = connected.client();
 
         let args = Args::new(arguments);
         let expression = args.required_s("evaluate_expression", "expression")?;
@@ -269,8 +269,8 @@ pub fn evaluate_expression(context: ToolContext, arguments: Value) -> ToolFuture
 /// optional registers.
 pub fn get_system_info(context: ToolContext, arguments: Value) -> ToolFuture {
     Box::pin(async move {
-        let mut slot = context.client.lock().await;
-        let client = slot.as_mut().ok_or(Error::NotConnected)?;
+        let mut connected = context.connected().await?;
+        let client = connected.client();
 
         let args = Args::new(arguments);
         let include_registers = args.b("include_registers").unwrap_or(false);

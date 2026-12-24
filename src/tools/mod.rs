@@ -56,6 +56,36 @@ pub struct ToolContext {
     pub pdf_program: Option<PathBuf>,
 }
 
+/// A locked connection slot with a verified session.
+///
+/// Holds the per-instance mutex guard for as long as the handler needs the
+/// client, exactly like a direct lock plus `Option::as_mut`; dropping the
+/// value releases the instance slot.
+pub struct ConnectedClient<'a> {
+    slot: tokio::sync::MutexGuard<'a, Option<crate::rcl::RclClient>>,
+}
+
+impl ConnectedClient<'_> {
+    /// Return the connected client behind the held slot lock.
+    pub fn client(&mut self) -> &mut crate::rcl::RclClient {
+        self.slot
+            .as_mut()
+            .expect("connected_client verified a session")
+    }
+}
+
+impl ToolContext {
+    /// Lock this call's instance slot and fail with [`Error::NotConnected`]
+    /// when no session is present.
+    pub async fn connected(&self) -> crate::error::Result<ConnectedClient<'_>> {
+        let slot = self.client.lock().await;
+        if slot.is_none() {
+            return Err(crate::error::Error::NotConnected);
+        }
+        Ok(ConnectedClient { slot })
+    }
+}
+
 /// What a successful handler produced.
 ///
 /// `Text` is emitted verbatim; `Json` is serialized compactly (no spaces or

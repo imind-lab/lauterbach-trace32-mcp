@@ -78,8 +78,8 @@ fn set_breakpoint_result(
 /// Create a typed breakpoint at an address.
 pub fn set_breakpoint(context: ToolContext, arguments: Value) -> ToolFuture {
     Box::pin(async move {
-        let mut slot = context.client.lock().await;
-        let client = slot.as_mut().ok_or(Error::NotConnected)?;
+        let mut connected = context.connected().await?;
+        let client = connected.client();
 
         let args = Args::new(arguments);
         let address_text = args.required_s("set_breakpoint", "address")?;
@@ -155,8 +155,8 @@ pub(crate) async fn list_breakpoints_value(
 /// List every breakpoint with its resolved symbol/source location.
 pub fn list_breakpoints(context: ToolContext, _arguments: Value) -> ToolFuture {
     Box::pin(async move {
-        let mut slot = context.client.lock().await;
-        let client = slot.as_mut().ok_or(Error::NotConnected)?;
+        let mut connected = context.connected().await?;
+        let client = connected.client();
 
         Ok(ToolOutput::Json(list_breakpoints_value(client).await?))
     })
@@ -165,8 +165,8 @@ pub fn list_breakpoints(context: ToolContext, _arguments: Value) -> ToolFuture {
 /// Delete the breakpoint at an address and verify that it disappeared.
 pub fn delete_breakpoint(context: ToolContext, arguments: Value) -> ToolFuture {
     Box::pin(async move {
-        let mut slot = context.client.lock().await;
-        let client = slot.as_mut().ok_or(Error::NotConnected)?;
+        let mut connected = context.connected().await?;
+        let client = connected.client();
 
         let args = Args::new(arguments);
         let address_text = args.required_s("delete_breakpoint", "address")?;
@@ -232,8 +232,8 @@ pub fn delete_breakpoint(context: ToolContext, arguments: Value) -> ToolFuture {
 /// Set a breakpoint at a symbol name or address literal.
 pub fn set_breakpoint_at_symbol(context: ToolContext, arguments: Value) -> ToolFuture {
     Box::pin(async move {
-        let mut slot = context.client.lock().await;
-        let client = slot.as_mut().ok_or(Error::NotConnected)?;
+        let mut connected = context.connected().await?;
+        let client = connected.client();
 
         let args = Args::new(arguments);
         let symbol = args.required_s("set_breakpoint_at_symbol", "symbol")?;

@@ -94,8 +94,8 @@ pub fn assignment_text(value: &Value) -> String {
 /// Read one scalar program variable.
 pub fn read_variable(context: ToolContext, arguments: Value) -> ToolFuture {
     Box::pin(async move {
-        let mut slot = context.client.lock().await;
-        let client = slot.as_mut().ok_or(Error::NotConnected)?;
+        let mut connected = context.connected().await?;
+        let client = connected.client();
 
         let args = Args::new(arguments);
         let name = args.required_s("read_variable", "name")?;
@@ -110,8 +110,8 @@ pub fn read_variable(context: ToolContext, arguments: Value) -> ToolFuture {
 /// Write one scalar program variable.
 pub fn write_variable(context: ToolContext, arguments: Value) -> ToolFuture {
     Box::pin(async move {
-        let mut slot = context.client.lock().await;
-        let client = slot.as_mut().ok_or(Error::NotConnected)?;
+        let mut connected = context.connected().await?;
+        let client = connected.client();
 
         let args = Args::new(arguments);
         let name = args.required_s("write_variable", "name")?;

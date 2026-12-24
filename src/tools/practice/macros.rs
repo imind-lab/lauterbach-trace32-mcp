@@ -81,8 +81,8 @@ pub fn is_unsubstituted_macro_line(line: &str, name: &str) -> bool {
 /// Read a global PRACTICE macro's decoded value.
 pub fn get_practice_macro(context: ToolContext, arguments: Value) -> ToolFuture {
     Box::pin(async move {
-        let mut slot = context.client.lock().await;
-        let client = slot.as_mut().ok_or(Error::NotConnected)?;
+        let mut connected = context.connected().await?;
+        let client = connected.client();
 
         let args = Args::new(arguments);
         let name = args.required_s("get_practice_macro", "name")?;
@@ -148,8 +148,8 @@ pub fn get_practice_macro(context: ToolContext, arguments: Value) -> ToolFuture 
 /// Assign a string value to a global PRACTICE macro.
 pub fn set_practice_macro(context: ToolContext, arguments: Value) -> ToolFuture {
     Box::pin(async move {
-        let mut slot = context.client.lock().await;
-        let client = slot.as_mut().ok_or(Error::NotConnected)?;
+        let mut connected = context.connected().await?;
+        let client = connected.client();
 
         let args = Args::new(arguments);
         let name = args.required_s("set_practice_macro", "name")?;

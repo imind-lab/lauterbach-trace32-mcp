@@ -82,8 +82,8 @@ pub fn cycle_type_to_json(cycle_type: CycleType) -> Value {
 /// Read the buffer state of a trace type.
 pub fn get_trace_state(context: ToolContext, arguments: Value) -> ToolFuture {
     Box::pin(async move {
-        let mut slot = context.client.lock().await;
-        let client = slot.as_mut().ok_or(Error::NotConnected)?;
+        let mut connected = context.connected().await?;
+        let client = connected.client();
 
         let args = Args::new(arguments);
         let tracetype = args.i64("tracetype").unwrap_or(0).try_into().map_err(|_| {
@@ -105,8 +105,8 @@ pub fn get_trace_state(context: ToolContext, arguments: Value) -> ToolFuture {
 /// Read and decode trace records of a trace type.
 pub fn read_trace(context: ToolContext, arguments: Value) -> ToolFuture {
     Box::pin(async move {
-        let mut slot = context.client.lock().await;
-        let client = slot.as_mut().ok_or(Error::NotConnected)?;
+        let mut connected = context.connected().await?;
+        let client = connected.client();
 
         let args = Args::new(arguments);
         let tracetype = args.i64("tracetype").unwrap_or(0).try_into().map_err(|_| {

@@ -84,8 +84,8 @@ pub fn symbol_by_address_result(address_text: &str, name: &str) -> Value {
 /// Query a debug symbol by name.
 pub fn query_symbol_by_name(context: ToolContext, arguments: Value) -> ToolFuture {
     Box::pin(async move {
-        let mut slot = context.client.lock().await;
-        let client = slot.as_mut().ok_or(Error::NotConnected)?;
+        let mut connected = context.connected().await?;
+        let client = connected.client();
 
         let args = Args::new(arguments);
         let name = args.required_s("query_symbol_by_name", "name")?;
@@ -100,8 +100,8 @@ pub fn query_symbol_by_name(context: ToolContext, arguments: Value) -> ToolFutur
 /// Query the debug symbol at an address.
 pub fn query_symbol_by_address(context: ToolContext, arguments: Value) -> ToolFuture {
     Box::pin(async move {
-        let mut slot = context.client.lock().await;
-        let client = slot.as_mut().ok_or(Error::NotConnected)?;
+        let mut connected = context.connected().await?;
+        let client = connected.client();
 
         let args = Args::new(arguments);
         let address_text = args.required_s("query_symbol_by_address", "address")?;

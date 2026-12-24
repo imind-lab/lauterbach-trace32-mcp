@@ -130,8 +130,8 @@ async fn fallback_object(
 /// Read one CPU/FPU/VPU register, with AArch64 alias/SPR fallbacks.
 pub fn read_register(context: ToolContext, arguments: Value) -> ToolFuture {
     Box::pin(async move {
-        let mut slot = context.client.lock().await;
-        let client = slot.as_mut().ok_or(Error::NotConnected)?;
+        let mut connected = context.connected().await?;
+        let client = connected.client();
 
         let args = Args::new(arguments);
         let name = args.required_s("read_register", "name")?;
@@ -199,8 +199,8 @@ pub(crate) async fn all_registers_value(
 /// Enumerate and read registers, optionally filtered by core and unit.
 pub fn read_all_registers(context: ToolContext, arguments: Value) -> ToolFuture {
     Box::pin(async move {
-        let mut slot = context.client.lock().await;
-        let client = slot.as_mut().ok_or(Error::NotConnected)?;
+        let mut connected = context.connected().await?;
+        let client = connected.client();
 
         let args = Args::new(arguments);
         let raw_core = args.i64("core");

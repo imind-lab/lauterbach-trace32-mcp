@@ -16,8 +16,8 @@ use super::probe::{is_register_not_found, probe_unit, target_is_aarch64};
 /// Write one CPU/FPU/VPU register and return the resulting register object.
 pub fn write_register(context: ToolContext, arguments: Value) -> ToolFuture {
     Box::pin(async move {
-        let mut slot = context.client.lock().await;
-        let client = slot.as_mut().ok_or(Error::NotConnected)?;
+        let mut connected = context.connected().await?;
+        let client = connected.client();
 
         let args = Args::new(arguments);
         let name = args.required_s("write_register", "name")?;

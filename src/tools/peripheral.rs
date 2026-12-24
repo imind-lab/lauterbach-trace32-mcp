@@ -196,8 +196,8 @@ pub fn load_per_file(context: ToolContext, arguments: Value) -> ToolFuture {
 /// Read a peripheral register and combine the bytes little-endian.
 pub fn per_read_register(context: ToolContext, arguments: Value) -> ToolFuture {
     Box::pin(async move {
-        let mut slot = context.client.lock().await;
-        let client = slot.as_mut().ok_or(Error::NotConnected)?;
+        let mut connected = context.connected().await?;
+        let client = connected.client();
 
         let args = Args::new(arguments);
         let address_text = args.required_s("per_read_register", "address")?;

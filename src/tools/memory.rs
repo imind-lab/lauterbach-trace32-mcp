@@ -71,8 +71,8 @@ fn validate_byteorder(order: &str) -> Result<()> {
 /// Read raw memory and return hex, ASCII, and the actual byte count.
 pub fn read_memory(context: ToolContext, arguments: Value) -> ToolFuture {
     Box::pin(async move {
-        let mut slot = context.client.lock().await;
-        let client = slot.as_mut().ok_or(Error::NotConnected)?;
+        let mut connected = context.connected().await?;
+        let client = connected.client();
 
         let args = Args::new(arguments);
         let address_text = args.required_s("read_memory", "address")?;
@@ -91,8 +91,8 @@ pub fn read_memory(context: ToolContext, arguments: Value) -> ToolFuture {
 /// Read one scalar of the requested dtype and byte order.
 pub fn read_memory_typed(context: ToolContext, arguments: Value) -> ToolFuture {
     Box::pin(async move {
-        let mut slot = context.client.lock().await;
-        let client = slot.as_mut().ok_or(Error::NotConnected)?;
+        let mut connected = context.connected().await?;
+        let client = connected.client();
 
         let args = Args::new(arguments);
         let address_text = args.required_s("read_memory_typed", "address")?;
@@ -115,8 +115,8 @@ pub fn read_memory_typed(context: ToolContext, arguments: Value) -> ToolFuture {
 /// Encode one scalar and write it at the requested address.
 pub fn write_memory_typed(context: ToolContext, arguments: Value) -> ToolFuture {
     Box::pin(async move {
-        let mut slot = context.client.lock().await;
-        let client = slot.as_mut().ok_or(Error::NotConnected)?;
+        let mut connected = context.connected().await?;
+        let client = connected.client();
 
         let args = Args::new(arguments);
         let address_text = args.required_s("write_memory_typed", "address")?;
@@ -141,8 +141,8 @@ pub fn write_memory_typed(context: ToolContext, arguments: Value) -> ToolFuture 
 /// Write a hexadecimal byte string to target memory.
 pub fn write_memory(context: ToolContext, arguments: Value) -> ToolFuture {
     Box::pin(async move {
-        let mut slot = context.client.lock().await;
-        let client = slot.as_mut().ok_or(Error::NotConnected)?;
+        let mut connected = context.connected().await?;
+        let client = connected.client();
 
         let args = Args::new(arguments);
         let address_text = args.required_s("write_memory", "address")?;

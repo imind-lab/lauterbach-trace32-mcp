@@ -10,14 +10,13 @@
 
 use serde_json::{Value, json};
 
-use crate::error::Error;
 use crate::tools::{ToolContext, ToolFuture, ToolOutput};
 
 /// Reset the target CPU and bring the emulation up.
 pub fn reset_cpu(context: ToolContext, _arguments: Value) -> ToolFuture {
     Box::pin(async move {
-        let mut slot = context.client.lock().await;
-        let client = slot.as_mut().ok_or(Error::NotConnected)?;
+        let mut connected = context.connected().await?;
+        let client = connected.client();
         client.reset_cpu().await?;
         Ok(ToolOutput::Json(json!({"ok": true})))
     })
@@ -26,8 +25,8 @@ pub fn reset_cpu(context: ToolContext, _arguments: Value) -> ToolFuture {
 /// Stop the running PRACTICE state machine.
 pub fn stop_practice_script(context: ToolContext, _arguments: Value) -> ToolFuture {
     Box::pin(async move {
-        let mut slot = context.client.lock().await;
-        let client = slot.as_mut().ok_or(Error::NotConnected)?;
+        let mut connected = context.connected().await?;
+        let client = connected.client();
         client.stop_practice().await?;
         Ok(ToolOutput::Json(json!({"ok": true})))
     })
@@ -36,8 +35,8 @@ pub fn stop_practice_script(context: ToolContext, _arguments: Value) -> ToolFutu
 /// Report whether the PRACTICE state machine is running.
 pub fn get_practice_state(context: ToolContext, _arguments: Value) -> ToolFuture {
     Box::pin(async move {
-        let mut slot = context.client.lock().await;
-        let client = slot.as_mut().ok_or(Error::NotConnected)?;
+        let mut connected = context.connected().await?;
+        let client = connected.client();
         let running = client.practice_state().await?;
         Ok(ToolOutput::Json(json!({"running": running})))
     })

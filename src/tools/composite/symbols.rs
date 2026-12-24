@@ -86,8 +86,8 @@ async fn count_symbols(client: &mut RclClient, filter: &str) -> u64 {
 /// Count the symbols matching a wildcard filter.
 pub fn list_functions(context: ToolContext, arguments: Value) -> ToolFuture {
     Box::pin(async move {
-        let mut slot = context.client.lock().await;
-        let client = slot.as_mut().ok_or(Error::NotConnected)?;
+        let mut connected = context.connected().await?;
+        let client = connected.client();
 
         let args = Args::new(arguments);
         let filter = args
@@ -108,8 +108,8 @@ pub fn list_functions(context: ToolContext, arguments: Value) -> ToolFuture {
 /// Count the global-variable symbols matching a wildcard filter.
 pub fn list_global_variables(context: ToolContext, arguments: Value) -> ToolFuture {
     Box::pin(async move {
-        let mut slot = context.client.lock().await;
-        let client = slot.as_mut().ok_or(Error::NotConnected)?;
+        let mut connected = context.connected().await?;
+        let client = connected.client();
 
         let args = Args::new(arguments);
         let filter = args

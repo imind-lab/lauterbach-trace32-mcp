@@ -127,8 +127,8 @@ pub fn valid_device_prompt(prompt: &str) -> bool {
 /// Execute an arbitrary PRACTICE command and echo it.
 pub fn run_command(context: ToolContext, arguments: Value) -> ToolFuture {
     Box::pin(async move {
-        let mut slot = context.client.lock().await;
-        let client = slot.as_mut().ok_or(Error::NotConnected)?;
+        let mut connected = context.connected().await?;
+        let client = connected.client();
 
         let args = Args::new(arguments);
         let command = args.required_s("run_command", "command")?;
@@ -153,8 +153,8 @@ pub fn run_command(context: ToolContext, arguments: Value) -> ToolFuture {
 /// Evaluate a PRACTICE function expression with AArch64 register fallbacks.
 pub fn evaluate_function(context: ToolContext, arguments: Value) -> ToolFuture {
     Box::pin(async move {
-        let mut slot = context.client.lock().await;
-        let client = slot.as_mut().ok_or(Error::NotConnected)?;
+        let mut connected = context.connected().await?;
+        let client = connected.client();
 
         let args = Args::new(arguments);
         let function = args.required_s("evaluate_function", "function")?;
