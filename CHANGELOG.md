@@ -37,6 +37,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Cargo.toml` 的版本打包，不创建 release。
 
 ### Fixed
+- `trace32://docs` 资源清单现在跟随 `pdf/` 目录内的符号链接，并应用与读取端
+  （`read`）相同的包含性检查（canonicalize 后必须仍是 `pdf/` 内的文件），因此
+  清单通告的正是 `read` 可服务的文档集合：目录内符号链接会被列出，逃出
+  `pdf/` 的符号链接不会被列出；普通文件、`pdf/` 目录缺失、非 `.pdf` 扩展名与
+  非法名称的行为不变。
 - `snoop_pc` 的 `SNOOPer.List` 窗口读取现在无论 `requested` 为何都被钳制到观测安全
   的 4096 字节（接受范围 `1..=16000` 与冻结错误消息不变），因此大 `requested`
   不可能再复现真机观测到的 T32 R.2023.02 大窗口读取崩溃；`truncated` 按钳制后的

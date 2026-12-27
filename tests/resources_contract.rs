@@ -669,3 +669,52 @@ async fn document_reads_reject_symlinks_that_escape_the_pdf_directory() {
 
     client.cancel().await.expect("cancel client");
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn list_resources_follows_in_directory_symlinks_and_excludes_escaping_ones() {
+    use std::os::unix::fs::symlink;
+
+    let dir = TempDir::new("docs-list-symlink");
+    let pdf_dir = dir.path().join("pdf");
+    fs::create_dir_all(&pdf_dir).expect("create pdf dir");
+
+    // A real document inside pdf/.
+    fs::write(pdf_dir.join("real.pdf"), b"%PDF-1.4 fake").expect("write real");
+    // An in-directory symlink: resolves inside pdf/, so read serves it and
+    // list must advertise it.
+    if symlink(pdf_dir.join("real.pdf"), pdf_dir.join("linked.pdf")).is_err() {
+        // Symlinks are unavailable in this environment; nothing to test.
+        return;
+    }
+    // An escaping symlink: resolves outside pdf/, so read rejects it and list
+    // must NOT advertise it.
+    let secret = dir.path().join("secret.pdf");
+    fs::write(&secret, b"secret outside pdf/").expect("write secret");
+    if symlink(&secret, pdf_dir.join("escape.pdf")).is_err() {
+        return;
+    }
+
+    let client = connect(test_config(dir.path().to_path_buf(), None)).await;
+    let result = client.list_resources(None).await.expect("list resources");
+
+    let uris: Vec<&str> = result
+        .resources
+        .iter()
+        .map(|resource| resource.uri.as_str())
+        .collect();
+    assert!(
+        uris.contains(&"trace32://docs/real.pdf"),
+        "the real document must be listed: {uris:?}"
+    );
+    assert!(
+        uris.contains(&"trace32://docs/linked.pdf"),
+        "an in-directory symlink that read serves must be listed: {uris:?}"
+    );
+    assert!(
+        !uris.contains(&"trace32://docs/escape.pdf"),
+        "a symlink escaping pdf/ must not be listed: {uris:?}"
+    );
+
+    client.cancel().await.expect("cancel client");
+}
