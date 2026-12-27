@@ -230,18 +230,48 @@ pub fn encode_typed(dtype: &str, value: &Value, order: &str) -> Result<Vec<u8>> 
         }
         Dtype::Float => {
             let number = float_number(value)?;
-            check_finite(number, dtype)?;
-            check_f32_range(number)?;
-            order.put_u32((number as f32).to_bits()).to_vec()
+            encode_f64(number, dtype, order)?
         }
         Dtype::Double => {
             let number = float_number(value)?;
-            check_finite(number, dtype)?;
-            order.put_u64(number.to_bits()).to_vec()
+            encode_f64(number, dtype, order)?
         }
     };
 
     Ok(bytes)
+}
+
+/// The shared float-encoding path used by [`encode_typed`] and the test-only
+/// [`encode_f64_typed`]: reject a non-finite value, range-check the `float`
+/// width, then write IEEE bits in the requested byte order.
+fn encode_f64(value: f64, dtype: Dtype, order: Order) -> Result<Vec<u8>> {
+    check_finite(value, dtype)?;
+    match dtype {
+        Dtype::Float => {
+            check_f32_range(value)?;
+            Ok(order.put_u32((value as f32).to_bits()).to_vec())
+        }
+        Dtype::Double => Ok(order.put_u64(value.to_bits()).to_vec()),
+        _ => unreachable!("the float encoder is only called with the float dtypes"),
+    }
+}
+
+/// Test-only entry point: run the exact float-encoding path of
+/// [`encode_typed`] (`check_finite`, then the `float` range check, then the
+/// bit conversion) on an `f64` supplied directly, without going through a
+/// JSON `Value`.
+///
+/// This exists because serde_json without `arbitrary_precision` cannot build
+/// a `Value::Number` carrying infinity or NaN: it rejects overflowing numbers
+/// at parse and maps every non-finite `f64` to `Value::Null`, so no public
+/// caller can currently hand a non-finite value to [`encode_typed`]. The
+/// guard is still the defense against callers that construct values outside
+/// the JSON text layer (a future `arbitrary_precision` build, or any
+/// non-JSON-text producer), and this helper keeps that defense exercised by
+/// a test that genuinely fails when the guard is removed.
+#[cfg(test)]
+fn encode_f64_typed(value: f64, dtype: &str, order: &str) -> Result<Vec<u8>> {
+    encode_f64(value, Dtype::parse(dtype)?, Order::parse(order)?)
 }
 
 fn integer(value: &Value, dtype: Dtype, minimum: i128, maximum: i128) -> Result<i128> {
@@ -318,4 +348,82 @@ fn check_f32_range(value: f64) -> Result<()> {
 
 fn float_json(value: f64) -> Value {
     Number::from_f64(value).map_or(Value::Null, Value::Number)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Dtype, Error, Order, encode_f64, encode_f64_typed};
+
+    /// The guard under test: the shared float-encoding path must reject every
+    /// non-finite `f64` before any bit conversion. Removing the `check_finite`
+    /// guard makes these tests fail (the value would be written as IEEE bit
+    /// patterns `0x7f800000` / `0xff800000` / `0x7ff8000000000000`). They are
+    /// the only tests that can fail that way, because serde_json without
+    /// `arbitrary_precision` cannot build a `Value::Number` carrying NaN or
+    /// an infinity, so the public `encode_typed` path is unreachable with a
+    /// non-finite value in this dependency configuration.
+    #[test]
+    fn encode_f64_typed_rejects_non_finite_values() {
+        for (dtype, name) in [(Dtype::Float, "float"), (Dtype::Double, "double")] {
+            for order in [Order::Little, Order::Big] {
+                for value in [f64::INFINITY, f64::NEG_INFINITY, f64::NAN] {
+                    let result = encode_f64(value, dtype, order);
+                    match result {
+                        Err(Error::InvalidArgument(message)) => {
+                            assert_eq!(
+                                message,
+                                format!(
+                                    "value {value} is not a finite number and cannot be encoded as '{name}'"
+                                )
+                            );
+                        }
+                        Ok(bytes) => {
+                            panic!(
+                                "encoded non-finite {value} as {bytes:x?} ({dtype:?}, {order:?})"
+                            )
+                        }
+                        Err(other) => panic!("expected InvalidArgument, got {other:?}"),
+                    }
+                }
+            }
+        }
+    }
+
+    /// The `#[cfg(test)]` helper must run the same path as `encode_typed`:
+    /// both float dtypes in both byte orders reject every non-finite `f64`
+    /// with the frozen message, and finite values still encode unchanged
+    /// (including the frozen finite-`float` range message).
+    #[test]
+    fn encode_f64_typed_helper_matches_the_public_path() {
+        for dtype in ["float", "double"] {
+            for order in ["little", "big"] {
+                for value in [f64::INFINITY, f64::NEG_INFINITY, f64::NAN] {
+                    let result = encode_f64_typed(value, dtype, order);
+                    match result {
+                        Err(Error::InvalidArgument(message)) => {
+                            assert!(message.contains("not a finite number"), "message={message}")
+                        }
+                        Ok(bytes) => {
+                            panic!("encoded non-finite {value} as {bytes:x?} ({dtype}, {order})")
+                        }
+                        Err(other) => panic!("expected InvalidArgument, got {other:?}"),
+                    }
+                }
+            }
+        }
+
+        assert_eq!(
+            encode_f64_typed(1.5, "float", "little").unwrap(),
+            1.5f32.to_le_bytes().to_vec()
+        );
+        assert_eq!(
+            encode_f64_typed(-2.25, "double", "big").unwrap(),
+            (-2.25f64).to_be_bytes().to_vec()
+        );
+        let message = match encode_f64_typed(1e40, "float", "little") {
+            Err(Error::InvalidArgument(message)) => message,
+            other => panic!("expected InvalidArgument, got {other:?}"),
+        };
+        assert_eq!(message, "value out of range for 'float' (±3.4028235e38)");
+    }
 }

@@ -318,7 +318,13 @@ fn encodes_reject_non_finite_floats() {
     // `to_value`, and `Number::from_f64` all refuse it), so the reachable
     // fixture is that conversion result; the assertion covers both halves of
     // the contract: a non-finite f64 never arrives as an encodable Number, and
-    // whatever the conversion yields is rejected by the float dtypes.
+    // whatever the conversion yields is rejected by the float dtypes. The
+    // guard that rejects an actual non-finite f64 is pinned by the unit tests
+    // in `src/util/typed.rs` (`encode_f64_typed_rejects_non_finite_values`
+    // and `encode_f64_typed_helper_matches_the_public_path`), which drive the
+    // same float-encoding path with `f64::INFINITY`/`f64::NEG_INFINITY`/
+    // `f64::NAN` directly — no JSON fixture can do that in this dependency
+    // configuration.
     for value in [f64::INFINITY, f64::NEG_INFINITY, f64::NAN] {
         let value = Value::from(value);
         assert!(

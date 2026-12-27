@@ -78,6 +78,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `encode_typed`（`write_memory_typed` 的浮点入口）拒绝非有限浮点
     （`ValueError`），不再把 IEEE infinity/NaN 位模式写入目标内存；与读取路径
     （非有限值解码为 `null`）一致。有限 `float` 的 ±3.4028235e38 范围检查不变。
+    浮点编码路径（`check_finite` + 范围检查 + 位转换）提取为共享函数
+    `encode_f64`；因 serde_json（无 `arbitrary_precision`）无法构造携带
+    NaN/无穷大的 `Value::Number`，新增 `#[cfg(test)]` 专用入口
+    `encode_f64_typed` 与单元测试，直接以 `f64::INFINITY`/`f64::NEG_INFINITY`/
+    `f64::NAN` 驱动同一路径并断言 `ValueError`（仅测试覆盖，公共行为与冻结
+    消息不变；移除守卫即失败）。
   - `search_memory` 在 `check_search_span` 之后新增 32 位边界检查
     （`check_search_bounds`）：`start_address`/`end_address` 超过 `u32::MAX` 时
     在任何内存读请求发出前返回 `ValueError`（消息点名 32 位 Remote API 地址
