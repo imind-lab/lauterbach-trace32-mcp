@@ -72,6 +72,20 @@ fn target_state_uses_the_official_labels_and_stop_test() {
 }
 
 #[test]
+fn target_state_as_str_matches_state_name_for_every_value() {
+    // `TargetState::as_str` and `tools::connection::state_name` must stay in
+    // lockstep: one is the single label table, the other delegates to it.
+    let values = [0u64, 1, 2, 3, 4, 5, 255, u64::MAX];
+    for value in values {
+        assert_eq!(
+            TargetState(value).as_str(),
+            lauterbach_trace32_mcp::tools::connection::state_name(value),
+            "state {value}"
+        );
+    }
+}
+
+#[test]
 fn status_error_decodes_a_nul_terminated_trimmed_detail() {
     let error = status_error(ApiFamily::Command, &response(90, b"  boom  \0trailing"));
     match error {

@@ -29,15 +29,11 @@ impl TargetState {
     ///
     /// Codes 0-3 follow the official `T32_GetState` semantics; every other
     /// value is `state_<n>`, matching the labels the tools emit
-    /// (docs/tool-spec.md).
+    /// (docs/tool-spec.md). The label table lives in
+    /// [`crate::tools::connection::state_name`], which this method delegates
+    /// to so the table has a single source.
     pub fn as_str(&self) -> String {
-        match self.0 {
-            0 => "down".to_owned(),
-            1 => "bootstall".to_owned(),
-            2 => "stopped".to_owned(),
-            3 => "running".to_owned(),
-            other => format!("state_{other}"),
-        }
+        crate::tools::connection::state_name(self.0)
     }
 
     /// Whether execution is stopped (official state `2`), the state in which
