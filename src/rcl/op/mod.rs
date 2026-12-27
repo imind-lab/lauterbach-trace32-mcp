@@ -129,6 +129,11 @@ const TRACE_STATE_LENGTH: u8 = 4;
 /// trace-type/start/mask bytes; the trailing count field is not counted.
 const TRACE_READ_LENGTH: u8 = 14;
 
+/// Official `T32_ReadTrace` record-data chunk bound (`LINE_SBLOCK`): the
+/// largest number of record bytes returned per request. Distinct from
+/// [`MAX_PACKET_SIZE`] (the 2048-byte memory-transfer bound).
+pub const TRACE_READ_BLOCK: u32 = 4096;
+
 /// Length byte of a symbol-object query; the real size is in the `msgsize`
 /// field at payload offset 0.
 const SYMBOL_QUERY_LENGTH: u8 = 2;

@@ -5,7 +5,7 @@ use crate::model::trace_record_bytes;
 use crate::wire::RequestFormat;
 
 use super::{
-    COMMAND_DEVICE, MAX_PACKET_SIZE, OPTION_TRACE_READ, OPTION_TRACE_STATE, RclClient,
+    COMMAND_DEVICE, OPTION_TRACE_READ, OPTION_TRACE_STATE, RclClient, TRACE_READ_BLOCK,
     TRACE_READ_LENGTH, TRACE_STATE_LENGTH, ensure_success,
 };
 
@@ -43,15 +43,15 @@ impl RclClient {
     /// Reads trace records of a trace type.
     ///
     /// Sends `0x74/0x83` (`T32_ReadTrace`) requests, each bounded to
-    /// [`MAX_PACKET_SIZE`] bytes of record data (`2048 / mask byte count`
-    /// records per request), until `count` records are collected. The payload
-    /// is `[tracetype, 0, start:u32, mask:u32, count:u16]` with the fixed
-    /// length byte 14; the response is the raw record stream, decoded by the
-    /// tool layer. A response shorter than the requested chunk means the
-    /// trace buffer ran out: the whole records that arrived are kept and the
-    /// read stops instead of skipping the missing ones; payload bytes beyond
-    /// the requested chunk are dropped, like [`Self::read_memory`] ignores
-    /// extra response bytes.
+    /// [`TRACE_READ_BLOCK`] bytes of record data (the official `LINE_SBLOCK`;
+    /// `4096 / mask byte count` records per request), until `count` records
+    /// are collected. The payload is `[tracetype, 0, start:u32, mask:u32,
+    /// count:u16]` with the fixed length byte 14; the response is the raw
+    /// record stream, decoded by the tool layer. A response shorter than the
+    /// requested chunk means the trace buffer ran out: the whole records that
+    /// arrived are kept and the read stops instead of skipping the missing
+    /// ones; payload bytes beyond the requested chunk are dropped, like
+    /// [`Self::read_memory`] ignores extra response bytes.
     pub async fn trace_read(
         &mut self,
         tracetype: u8,
@@ -62,7 +62,7 @@ impl RclClient {
         let record_bytes = trace_record_bytes(mask);
         let per_chunk: u32 = match record_bytes {
             0 => u32::from(count), // nothing to decode; a single request suffices
-            bytes => (MAX_PACKET_SIZE / bytes).max(1).min(u32::from(count)),
+            bytes => (TRACE_READ_BLOCK / bytes).max(1).min(u32::from(count)),
         };
 
         let mut remaining = u32::from(count);

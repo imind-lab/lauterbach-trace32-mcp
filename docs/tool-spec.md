@@ -3033,7 +3033,7 @@ PowerView 核焦点、目标状态与状态行，以及可选的寄存器快照�
 ```
 
 - `records`：每条含 `status`（恒在）；选中位组对应的字段有值才带，无则省略：`external_data`、`timestamp`（u64）、`phys_addr` / `logical_addr`（渲染为 `0x` + 16 位小写 hex）、`phys_access` / `logical_access`、`data`（字节数组）、`bus_mask`、`cycle_type`（`data`/`program`/`first_cycle`/`breakpoint`/`write` 布尔）、`bus_width`、`port_data`。
-- 请求按 `2048 / 记录字节数` 分块发送；截断的尾部记录被丢弃。分块响应短于请求数（trace 缓冲耗尽）时保留已到的完整记录并提前停止；超长于请求数的响应字节被丢弃。
+- 请求按 `4096 / 记录字节数` 分块发送；截断的尾部记录被丢弃。分块响应短于请求数（trace 缓冲耗尽）时保留已到的完整记录并提前停止；超长于请求数的响应字节被丢弃。
 
 **错误**
 

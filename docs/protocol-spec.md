@@ -518,7 +518,7 @@ RCL 响应没有长度字段；其边界由 TCP 帧的 payload length 给出：
 **`0x83` TRACE_READ（`read_trace`）**
 
 - 请求：`RequestFormat::CompactLen(14)`；payload `[tracetype:u8][0][start:u32][mask:u32][count:u16]`（共 12 字节；官方 `T32_ReadTrace` 布局，`start` 为 `int32_t` 以 `uint32_t` 补码传输）。
-- 响应：payload 为裸记录字节流；每条记录字节数 = `popcount(mask) × 4`。大读取按 `2048 / 记录字节数` 条/请求分块（`MAX_PACKET_SIZE`）。响应短于请求块数（trace 缓冲耗尽）时客户端保留已到的完整记录并停止后续分块；超出于请求块数的尾部字节被丢弃。记录内位组布局由 `src/model/tracerecord.rs` 解码（status、external_data、timestamp、phys/logical addr、data、bus/cycle 等）。
+- 响应：payload 为裸记录字节流；每条记录字节数 = `popcount(mask) × 4`。大读取按 `4096 / 记录字节数` 条/请求分块（`TRACE_READ_BLOCK`，官方 `LINE_SBLOCK`）。响应短于请求块数（trace 缓冲耗尽）时客户端保留已到的完整记录并停止后续分块；超出于请求块数的尾部字节被丢弃。记录内位组布局由 `src/model/tracerecord.rs` 解码（status、external_data、timestamp、phys/logical addr、data、bus/cycle 等）。
 
 **`0xB0` LUA_EXECUTE（`run_lua_script`）**
 

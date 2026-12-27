@@ -10,6 +10,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 ### Changed
+- `read_trace` 现按官方 `LINE_SBLOCK` 的 4096 字节记录数据（`TRACE_READ_BLOCK`）
+  分块发送 `T32_ReadTrace`，取代原先借用的 2048 字节 `MAX_PACKET_SIZE`，大块读取
+  的往返次数减半；截断语义（短响应保留已到的完整记录并停止；超长响应被截断）
+  不变，`MAX_PACKET_SIZE` 仍为 2048（内存传输）。
 - 内部模块化重构（不改变 62 个工具的外部契约与任何可观察行为）：新增 `src/catalog/`
   作为工具元数据的单一有序来源（`ToolSpec` 同时声明名称、描述、参数属性、必填项、
   策略类别与 handler），`schema::all()`、`tools::registry()` 与

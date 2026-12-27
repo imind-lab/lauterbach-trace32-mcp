@@ -7,7 +7,7 @@
 //! pure functions.
 
 use lauterbach_trace32_mcp::error::{ApiFamily, Error};
-use lauterbach_trace32_mcp::rcl::op::{MAX_PACKET_SIZE, chunk_len, next_id};
+use lauterbach_trace32_mcp::rcl::op::{MAX_PACKET_SIZE, TRACE_READ_BLOCK, chunk_len, next_id};
 use lauterbach_trace32_mcp::rcl::status::{TargetState, status_error};
 use lauterbach_trace32_mcp::wire::Response;
 
@@ -40,6 +40,13 @@ fn chunk_length_is_bounded_by_the_official_maxpacketsize() {
     assert_eq!(chunk_len(MAX_PACKET_SIZE), 2048);
     assert_eq!(chunk_len(MAX_PACKET_SIZE + 1), 2048);
     assert_eq!(chunk_len(u32::MAX), 2048);
+}
+
+#[test]
+fn trace_read_block_is_the_official_line_sblock() {
+    // Official T32_ReadTrace chunks record data at LINE_SBLOCK = 4096 bytes,
+    // distinct from the 2048-byte MAX_PACKET_SIZE memory bound.
+    assert_eq!(TRACE_READ_BLOCK, 4096);
 }
 
 #[test]

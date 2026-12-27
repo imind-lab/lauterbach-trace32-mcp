@@ -4327,13 +4327,13 @@ async fn read_trace_chunks_large_counts_across_requests() {
         match index {
             0 => {
                 assert_eq!(start, (-10i32) as u32, "start_record must pass through");
-                assert_eq!(count, 32, "first chunk fits the 2048-byte budget");
-                (0, trace_chunk_payload(32, 0x11))
+                assert_eq!(count, 64, "first chunk fits the 4096-byte budget");
+                (0, trace_chunk_payload(64, 0x11))
             }
             1 => {
-                assert_eq!(start, 22, "next chunk resumes after wrapped start + 32");
-                assert_eq!(count, 8, "last chunk carries the remainder");
-                (0, trace_chunk_payload(8, 0x22))
+                assert_eq!(start, 54, "next chunk resumes after wrapped start + 64");
+                assert_eq!(count, 36, "last chunk carries the remainder");
+                (0, trace_chunk_payload(36, 0x22))
             }
             other => panic!("unexpected third request {other}"),
         }
@@ -4343,17 +4343,17 @@ async fn read_trace_chunks_large_counts_across_requests() {
     let value = call(
         &client,
         "read_trace",
-        json!({"count": 40, "start_record": -10}),
+        json!({"count": 100, "start_record": -10}),
     )
     .await;
     assert_eq!(value["start_record"], json!(-10));
-    assert_eq!(value["count"], json!(40));
+    assert_eq!(value["count"], json!(100));
     let list = value["records"].as_array().expect("records array");
-    assert_eq!(list.len(), 40, "records from both chunks are assembled");
+    assert_eq!(list.len(), 100, "records from both chunks are assembled");
     assert_eq!(list[0]["status"], json!(0x11));
-    assert_eq!(list[31]["status"], json!(0x11));
-    assert_eq!(list[32]["status"], json!(0x22));
-    assert_eq!(list[39]["status"], json!(0x22));
+    assert_eq!(list[63]["status"], json!(0x11));
+    assert_eq!(list[64]["status"], json!(0x22));
+    assert_eq!(list[99]["status"], json!(0x22));
     assert_eq!(requests.load(Ordering::SeqCst), 2);
 
     client.cancel().await.expect("cancel client");
