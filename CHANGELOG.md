@@ -116,6 +116,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - 寄存器探针的瞬态判定不再把每个 `Error::Api` 都当瞬态：FN 族状态 91/92/93
     （核范围/未找到等目标明确回答）视为可缓存的确定结果，仅未映射状态码保持
     瞬态，避免确定分类在会话内反复重新探针。
+  - `is_register_not_found` 仅在寄存器族错误（`Register`/`RegisterParameter`）上
+    扫描拼写 `"register not found"`，无关错误携带同样文本不再误触发 AArch64 寄存器
+    回退；`RegisterNotFound` 仍无条件触发。
   - `write_variable` 拒绝规范化后为字符串且含控制字符的值；`load_per_file`
     在存在性探测前拒绝解析路径中的控制字符（均返回 `ValueError` 且不发请求）。
   - `snoop_pc` 修复无前导 `-` 的无符号记录列错位（按首个 `*` 偏移差对齐），并在
