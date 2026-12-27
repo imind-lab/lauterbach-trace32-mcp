@@ -3154,6 +3154,11 @@ docs/live-verification-report.md §22/§23。
 `requested=4096` 的运行态采样正常。调查期间建议保持默认值，需要更多记录时用
 `offset` 分页而不是加大单次读取。
 
+**发送侧钳制（2026-12-28）**：`requested` 的接受范围保持 `1..=16000` 不变（冻结
+错误消息不变），但窗口读取实际发送的值被钳制到观测安全的 `4096`（内部常量
+`SNOOP_SEND_CAP`），因此大 `requested` 不可能再复现上述 T32 崩溃；需要更多记录时
+由调用方用 `get_window_content` 分页。`truncated` 按钳制后的发送值计算。
+
 **错误**
 
 - 未连接 → `RuntimeError`

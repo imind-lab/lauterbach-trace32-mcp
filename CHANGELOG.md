@@ -32,6 +32,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Cargo.toml` 的版本打包，不创建 release。
 
 ### Fixed
+- `snoop_pc` 的 `SNOOPer.List` 窗口读取现在无论 `requested` 为何都被钳制到观测安全
+  的 4096 字节（接受范围 `1..=16000` 与冻结错误消息不变），因此大 `requested`
+  不可能再复现真机观测到的 T32 R.2023.02 大窗口读取崩溃；`truncated` 按钳制后的
+  发送值计算，`requested=16000` 时窗口实际只发送 4096（更多记录由调用方用
+  `get_window_content` 分页）。
 - `snoop_pc` 取消清理的会话身份校验：`DisarmOnDrop` 的分离清理任务现在在
   槽锁下核对 arm 时捕获的会话身份（`RclClient::session_id`，`connect` 时由
   进程内单调计数器赋值），槽内会话已被替换（死会话重拨或显式 connect/

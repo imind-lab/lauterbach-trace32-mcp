@@ -33,6 +33,11 @@ const SNOOP_DEFAULT_REQUESTED: i64 = 4096;
 /// Same bound as `get_window_content`: one Remote API frame carries at
 /// most ~16.6 KB of window text.
 const SNOOP_REQUESTED_MAX: i64 = 16000;
+/// Largest value actually sent on the `SNOOPer.List` window read. Live
+/// verification (docs/live-verification-report.md §22.4) crashed T32
+/// R.2023.02 on a 16000-byte window read; the default 4096 read is the
+/// observed-safe size, so larger `requested` values are clamped for the wire.
+const SNOOP_SEND_CAP: i64 = 4096;
 const SNOOP_LIST_COMMAND: &str = "SNOOPer.List";
 
 /// Parse the text of a `SNOOPer.List` window into header columns and
@@ -312,10 +317,11 @@ pub fn snoop_pc(context: ToolContext, arguments: Value) -> ToolFuture {
         disarm.disarm();
 
         let print_code = print_code_value("ascii").expect("ascii is a valid print code");
+        let send_requested = requested.min(SNOOP_SEND_CAP);
         let (text, bytes_read) = client
-            .window_content(SNOOP_LIST_COMMAND, requested as u32, 0, print_code)
+            .window_content(SNOOP_LIST_COMMAND, send_requested as u32, 0, print_code)
             .await?;
-        let truncated = bytes_read > 0 && bytes_read >= (requested as u32).saturating_sub(1);
+        let truncated = bytes_read > 0 && bytes_read >= (send_requested as u32).saturating_sub(1);
 
         let (columns, records) = parse_snoop_list(&text);
         let mut result = json!({
