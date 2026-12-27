@@ -32,6 +32,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Cargo.toml` 的版本打包，不创建 release。
 
 ### Fixed
+- `get_practice_macro` 的 3 秒轮询窗口现在真正生效：每次 `T32_GetMessage`
+  （`0x76`）等待都以 `tokio::time::timeout` 按剩余窗口限时，单个消息响应被
+  延迟（模拟/硬件停顿）时不再阻塞到客户端级超时（默认 60 秒）才报错；超时
+  仍返回既有的 `macro read timed out: no 'mcp-macro=...' message line for
+  <name>` `PracticeError`（错误文本不变）。成功与
+  `macro <name> is not defined` 路径逐字节不变。
 - `manage_instances` `list` 对忙槽的保守报告：连接槽锁被其他调用持有（正在
   执行 RCL 交换或正在惰性拨号）时，`connected` 现在报告 `false` 而非 `true`
   ——`list` 不等待槽锁，无法证明该槽内存在活动会话；获得锁的路径不变（槽内

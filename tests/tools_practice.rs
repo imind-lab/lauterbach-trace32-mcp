@@ -316,6 +316,15 @@ async fn connect_client(port: u16) -> RclClient {
         .unwrap()
 }
 
+/// A client whose per-request timeout outlasts the macro poll window: a
+/// stalled `0x76` must surface as the tool's `macro read timed out` before
+/// the transport's own deadline could fire.
+async fn connect_client_with_timeout(port: u16, timeout: Duration) -> RclClient {
+    RclClient::connect("127.0.0.1", port, Protocol::Tcp, timeout)
+        .await
+        .unwrap()
+}
+
 fn test_config() -> Config {
     Config {
         host: "localhost".to_owned(),
@@ -1251,6 +1260,85 @@ async fn get_practice_macro_reports_undefined_macros_from_the_literal_line() {
     let mut client = disconnect(&context).await;
     client.disconnect().await.unwrap();
     server.await.unwrap();
+}
+
+#[tokio::test]
+async fn get_practice_macro_enforces_the_poll_window_when_a_message_stalls() {
+    // The documented 3-second polling window must hold even when a single
+    // `T32_GetMessage` response is delayed: the mock answers everything
+    // except the `0x76` request, and the client's per-request timeout is far
+    // longer than the window (10 s), so only the poll window can produce the
+    // frozen `macro read timed out` error here.
+    let (listener, port) = bind_tcp().await;
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        tcp_handshake(&mut stream).await;
+
+        let (_, body) = read_tcp_frame(&mut stream).await;
+        assert_eq!(body, text_request_body(1, 0x04, "PRINT"));
+        stream
+            .write_all(&response_frame(1, 0, &function_payload(0, "")))
+            .await
+            .unwrap();
+
+        let (_, body) = read_tcp_frame(&mut stream).await;
+        let text = request_text(&body);
+        assert!(
+            text.starts_with("DO ") && text.contains("t32-mcp-macro-"),
+            "expected a generated reader-script DO, got {text:?}"
+        );
+        stream.write_all(&response_frame(2, 0, &[])).await.unwrap();
+
+        // Read the stalled `0x76` request but never answer it; the stream
+        // then stays open until the hold expires.
+        let (_, body) = read_tcp_frame(&mut stream).await;
+        assert_eq!(body, [2, 0x76, 0x00, 3]);
+        stream.flush().await.ok();
+
+        // Hold the stream open only as long as the client must not wait: the
+        // call has to fail within the poll window, well before this hold
+        // expires, otherwise the client's own timeout error would surface.
+        tokio::time::sleep(Duration::from_secs(8)).await;
+        stream.shutdown().await.ok();
+    });
+
+    let context = ToolContext {
+        client: ClientSlot::with_client(
+            port,
+            Some(connect_client_with_timeout(port, Duration::from_secs(10)).await),
+        ),
+        config: Arc::new(test_config()),
+        pdf_program: None,
+    };
+    let started = std::time::Instant::now();
+    // An outer 9 s bound keeps a regression (the window never firing) a test
+    // failure instead of a hang; the inner assertion below pins the failure
+    // to the ~3 s poll window rather than the 10 s client timeout.
+    let result = tokio::time::timeout(
+        Duration::from_secs(9),
+        call("get_practice_macro", &context, json!({"name": "myMacro"})),
+    )
+    .await
+    .expect("get_practice_macro must fail within the poll window, not the client timeout");
+    match result {
+        Err(Error::Practice(message)) => {
+            assert!(
+                message.contains("macro read timed out"),
+                "unexpected message: {message}"
+            );
+        }
+        Ok(_) => panic!("a stalled message must time out"),
+        Err(other) => panic!("expected PracticeError, got {other:?}"),
+    }
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < Duration::from_secs(6),
+        "the poll window must fire before the client timeout: elapsed {elapsed:?}"
+    );
+
+    let mut client = disconnect(&context).await;
+    client.disconnect().await.unwrap();
+    let _ = tokio::time::timeout(Duration::from_secs(10), server).await;
 }
 
 #[tokio::test]

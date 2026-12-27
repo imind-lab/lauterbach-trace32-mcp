@@ -122,7 +122,19 @@ pub fn get_practice_macro(context: ToolContext, arguments: Value) -> ToolFuture 
         // shows up.
         let deadline = std::time::Instant::now() + MACRO_POLL_WINDOW;
         loop {
-            let message = client.message().await?;
+            // The documented window must hold even when one `T32_GetMessage`
+            // response is delayed: bound every wait with the *remaining*
+            // window instead of letting the client's (much longer) per-request
+            // timeout run to its deadline.
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            let message = match tokio::time::timeout(remaining, client.message()).await {
+                Ok(result) => result?,
+                Err(_) => {
+                    break Err(Error::Practice(format!(
+                        "macro read timed out: no '{MACRO_LINE_PREFIX}...' message line for {name}"
+                    )));
+                }
+            };
             if is_error_typed(message.kind) {
                 break Err(Error::Practice(format!(
                     "macro read failed: {}",
