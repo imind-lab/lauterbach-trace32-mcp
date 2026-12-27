@@ -54,13 +54,18 @@
   `Invalid arguments: invalid instance: <值> (expected a port number 1-65535)`。
   非法值包括 `0`、负值、大于 `65535`、非整数数字（如 `1.5`）、字符串
   （如 `"20001"`）、bool 与显式 `null`。省略该键才使用默认端口。
-- 非默认实例在首次调用时惰性连接；连接失败返回与 `connect` 同款结构化错误。
-  默认实例仍由启动后台任务自动连接，未连接时**不**触发惰性连接，返回
+- 非默认实例在首次调用时惰性连接（空槽即拨号）；连接失败返回与 `connect`
+  同款结构化错误。默认实例仍由启动后台任务自动连接，**空槽**未连接时
+  **不**触发惰性连接，返回
   `RuntimeError`（行为与单实例版本一致）。`connect`/`disconnect`/
-  `manage_instances` 自行管理连接，不经过惰性连接路径。惰性路径把已死亡的
-  会话（连接级错误后传输已关闭）视同空槽：下一次调用自动重拨，重拨成功
-  替换槽内会话，重拨失败返回与连接失败同款的结构化错误且原死会话保留在
-  槽内（与 `manage_instances` 的 `connect` 动作语义一致）。
+  `manage_instances` 自行管理连接，不经过惰性连接路径。默认实例与非默认
+  实例的已死亡会话（连接级错误后传输已关闭）都视同空槽：下一次普通调用
+  自动重拨，重拨成功替换槽内会话，重拨失败返回与连接失败同款的结构化错误
+  且原死会话保留在槽内（与 `manage_instances` 的 `connect` 动作语义一致）。
+  默认端口的重拨前先重复执行 `strict` 策略的“确定拒绝”参数/头部门（见
+  §`get_system_info` 与 §`run_skill_script`）：被策略拒绝的调用不拨号、不
+  发送任何 RCL 请求；空槽默认实例的 `RuntimeError(not connected)` 优先级
+  不变。
 - `connect` 的 `port` 在未提供 `instance` 时同时作为实例选择器（会话存入该端口
   的连接槽）；两者同时给出且不一致 → `ValueError`
   `Invalid arguments: connect instance and port must match when both are given`。
@@ -227,7 +232,7 @@
   `myspace::0x100`。
 - 失败：`D:0x1000:0x0`（剥掉访问类后数值仍含 `:`）、空串、非数字串。
 - 失败消息固定：`cannot parse address '<输入>': expected e.g. '0x20000000' or 'D:0x1000'`（`ValueError`）。
-- 地址只做语法解析，不做目标地址范围/可访问性检查。
+- 地址只做语法解析，不做目标地址范围/可访问性检查（语法解析不验证目标能否访问该地址）；但内存读写与按地址符号查询的**线上地址字段为 32 位**：起始地址或“起始 + 长度 - 1”越过 `u32::MAX` 时在任何 RCL 请求发出前返回 `ValueError`（`address 0x… does not fit in the 32-bit Remote API address field`；覆盖 `read_memory`/`read_memory_typed`/`write_memory_typed`/`write_memory`/`per_read_register` 与 `query_symbol_by_address`；`search_memory` 的区间边界另见其条目）。
 - 地址回显（`address` 字段）通常是**入参原样字符串**；由地址模型规范化输出的字段（符号地址、断点 Display）使用“访问类前缀 + `0x` + 至少 8 位小写十六进制”，machine/space 不参与 Display。
 - 注意：`read_memory`、`read_memory_typed`、`write_memory_typed`、`write_memory`、`per_read_register`、`search_memory`（经 `parse_int`）对访问类的处理各不相同，见各条目。
 
@@ -1092,7 +1097,7 @@ op0<<16 | op1<<12 | CRn<<8 | CRm<<4 | op2
 {"text":"Breakpoint configuration invalid","type":1}
 ```
 
-- `text`（string）：消息行文本。
+- `text`（string）：消息行文本。文本受 Remote API 消息行容量限制（官方 `T32_GetMessage` 把消息文本截断到 **255 字符**，见 `docs/message-channel-audit.md` §2）；本服务器不做本地截断，也**不返回截断标志**——超长消息只返回已截断的文本。
 - `type`（integer）：T32 消息类型码（原始 u16）：官方取值 `0` OK、`1` General Information、`2` Error、`8` Status Information、`16` Error Information、`32` Temporary Display、`64` Temporary Information，位可组合；未知位原样返回（见 `docs/message-channel-audit.md`）。
 - `note`（string，可选）：当 `text` 小写包含 `breakpoint configuration invalid` 时出现，原文见 §稳定文本。
 
@@ -1472,15 +1477,15 @@ AArch64 SPR 回退：
 
 到达条件（`timeout` > 0 的等待模式）：`DO` 命令的 RCL 响应成功 **且** 消息区中本脚本执行窗口内没有错误类型的消息行。
 
-**脚本中止检测（等待模式）**：T32 对 `DO` 的 RCL 响应在脚本中止时**仍为成功**——执行期错误只写入消息区（`api_remote_c.pdf` `T32_Cmd`："Errors caused while executing the command are not reported … use the call `T32_GetMessage()` and check the message type"）。因此等待模式在 `DO` 前先 `PRINT` 一条本次调用唯一的哨兵行（`mcp-script-sentinel-<n>`，进程内递增计数器），`DO` 返回后有界地读取 `T32_GetMessage`（`0x76`，上限 `SCRIPT_MESSAGE_DRAIN_CAP = 512` 次读，读到空行即止）：
+**脚本中止检测（等待模式）**：T32 对 `DO` 的 RCL 响应在脚本中止时**仍为成功**——执行期错误只写入消息区（`api_remote_c.pdf` `T32_Cmd`："Errors caused while executing the command are not reported … use the call `T32_GetMessage()` and check the message type"）。因此等待模式在 `DO` 前先 `PRINT` 一条本次调用唯一的哨兵行（`mcp-script-sentinel-<n>`，进程内递增计数器），`DO` 返回后有界地读取 `T32_GetMessage`（`0x76`，上限 `SCRIPT_MESSAGE_DRAIN_CAP = 512` 次读，读到空行即止；单条消息读取失败（瞬态传输错误）只终止排干、按已读到的行判定，不把已成功的 `DO` 误报为失败）：
 
 - 哨兵行之前读到的行属于更早的活动，全部忽略（防止陈旧错误行误报）；
 - 哨兵行之后、消息类型位掩码含错误位（`2` = Error、`16` = Error Information，二者按位检测；来源 `api_remote_c.pdf` `T32_GetMessage`——官方七项类型位可组合，故组合位 `18`（`2|16`）、`26`（`2|8|16`）等同样命中，`8`/`32`/`64` 与不含错误位的未知位不算中止；见 `docs/message-channel-audit.md`）的非空行视为脚本错误，按首次出现顺序去重合并；
 - 检测到错误行 → `PracticeError`，消息为 `script aborted: <错误行；错误行…>`（行文本去除首尾空白）；报告错误前发送一条顶层 `ENDDO`（见下方"中止清栈"）；
 - 读数达到上限仍未见到哨兵行 → 无法归因，按成功返回（文档化限制）；
-- 消息区同一行会被 T32 重复返回多次（每个打开的 AREA 窗口一份），去重依赖文本比较而非读数。
+- 消息区同一行会被 T32 重复返回多次（每个打开的 AREA 窗口一份），去重依赖文本比较而非读数。最坏情况：一条稳定的非空消息行使排干读满 `SCRIPT_MESSAGE_DRAIN_CAP = 512` 次 `T32_GetMessage` 才结束，期间本调用一直持有该实例的连接槽（排干在 `DO` 响应之后、结果返回之前执行）。
 
-**LF 行尾兼容**：T32（R.2023.02 真机验证）对 **LF-only** 脚本文件解析错乱（例如 `GLOBAL &g1=4711` 报 "illegal macro name"，宏赋值失效、脚本文本错位执行——实测一块来自 Linux 环境的 LF 板级脚本因此从未加载 ELF）。工具在 `DO` 前读取脚本文件字节：检测到裸 `\n`（前一字节非 `\r`）时，把全部行尾归一为 CRLF 写入唯一的临时副本（`%TEMP%/t32-mcp-script-<pid>-<n>-<nonce>-<attempt>.cmm`，以 `create_new`/O_EXCL 创建——绝不跟随或覆盖已存在的文件/符号链接）并 `DO` 该副本（副本路径以双引号包裹：Windows `%TEMP%` 可能含空格，未加引号会被 T32 截断；调用方原始路径仍按原样发送）；否则直接 `DO` 原路径。等待与 fire-and-forget 两种模式均**保留**副本（唯一命名，`create_new` 不覆盖既有文件；T32 的 `DO` 响应可能早于脚本读完副本，保留可避免竞态删除）；不做自动清理。文件不可打开（缺失/权限）或副本写入失败 → 回退 `DO` 原路径（由 T32 报告其自身错误，保持既有行为）。真实存在的**非常规文件**（FIFO、目录、设备）与超过 `MAX_SCRIPT_BYTES = 16 MiB` 的文件在读取前即拒绝（`ValueError`，不会阻塞 worker）。成功文本仍报**原始** `script_path`。等待与 fire-and-forget 两种模式同样处理。
+**LF 行尾兼容**：T32（R.2023.02 真机验证）对 **LF-only** 脚本文件解析错乱（例如 `GLOBAL &g1=4711` 报 "illegal macro name"，宏赋值失效、脚本文本错位执行——实测一块来自 Linux 环境的 LF 板级脚本因此从未加载 ELF）。工具在 `DO` 前读取脚本文件字节：检测到裸 `\n`（前一字节非 `\r`）时，把全部行尾归一为 CRLF 写入唯一的临时副本（`%TEMP%/t32-mcp-script-<pid>-<n>-<nonce>-<attempt>.cmm`，以 `create_new`/O_EXCL 创建——绝不跟随或覆盖已存在的文件/符号链接）并 `DO` 该副本（副本路径以双引号包裹：Windows `%TEMP%` 可能含空格，未加引号会被 T32 截断；调用方原始路径仍按原样发送）；否则直接 `DO` 原路径。副本的清理分模式：**等待模式**成功完成（`DO` 响应与消息排干均已消费）后**尽力删除**副本（删除失败不改变脚本结果；删除只发生在 `DO` 响应与排干消费之后——T32 的 `DO` 响应可能早于脚本读完副本，提前删除会与调试器竞态）；`DO`/排干返回错误的等待调用与 **fire-and-forget** 模式（零超时，不等完成）均**保留**副本（调试器可能仍在读取，且无完成点可归因）。副本唯一命名，`create_new` 不覆盖既有文件。文件不可打开（缺失/权限）或副本写入失败 → 回退 `DO` 原路径（由 T32 报告其自身错误，保持既有行为）。真实存在的**非常规文件**（FIFO、目录、设备）与超过 `MAX_SCRIPT_BYTES = 16 MiB` 的文件在读取前即拒绝（`ValueError`，不会阻塞 worker）。成功文本仍报**原始** `script_path`。哨兵/排干与成功文本在两种模式下按上述规则同样处理；CRLF 副本清理仅等待模式成功时发生（见上）。
 
 文件读取在 `spawn_blocking` 中、且在持有实例连接锁之前完成；头部校验与 CRLF 副本同样不占用连接锁。
 
@@ -1525,7 +1530,7 @@ AArch64 SPR 回退：
 - T32 侧：`DO` 命令本身的 RCL 错误（状态码 90..=93 等）按操作族映射（通常 `PracticeError` 或 `CommandError`，超时为 `TimeoutError`；见 §待确认项）；**脚本中止（RCL 成功但消息区出现错误类型行）→ `PracticeError`（`script aborted: …`）**
 - 传输失败 → `ApiConnectionError`
 
-**副作用**：在 T32 侧执行脚本，可能产生任意目标/文件/环境副作用；LF-only 脚本的 CRLF 副本在等待与 fire-and-forget 两种模式下均保留（唯一命名，不覆盖既有文件，不做自动清理）。
+**副作用**：在 T32 侧执行脚本，可能产生任意目标/文件/环境副作用；LF-only 脚本的 CRLF 副本在等待模式成功完成（`DO` 响应与消息排干均已消费）后尽力删除（删除失败不改变结果），`DO`/排干出错的等待调用与 fire-and-forget 模式保留（唯一命名，不覆盖既有文件；见上文"LF 行尾兼容"）。
 
 **依赖**：活动连接；脚本路径对 T32 宿主机可见。
 
@@ -1577,8 +1582,9 @@ skill 脚本（见下方"strict 门控"）。
   parse 消息），同样不发送任何请求；
 - `"strict": true` → 继续执行。
 
-门控在分派层、非默认实例的**惰性连接之前**预检：被拒绝的调用不会建立
-会话（连接握手与 `T32_Attach` 也不会发送）。
+门控在分派层预检（默认实例的死会话重拨前也重复该门）：被拒绝的调用不会
+建立会话（连接握手与 `T32_Attach` 也不会发送）；空槽默认实例不拨号，仍按
+未连接优先级处理。
 
 非 `strict` 策略（`unrestricted`）不做该门控；`readonly` 策略在分派层
 即拒绝本工具（Practice 类）。
@@ -1598,7 +1604,7 @@ skill 脚本（见下方"strict 门控"）。
 - strict 拒绝 → `PolicyError`：`script '<skill>/<script>' is disabled by the 'strict' execution policy: declare "strict": true in its header`
 - 执行期：与 `run_practice_script` 相同（`PracticeError`（含 `script aborted: …`）/`TimeoutError`/`ApiConnectionError` 等）
 
-**副作用**：在 T32 侧执行脚本，可能产生任意目标/文件/环境副作用；LF-only 脚本的 CRLF 副本在等待与 fire-and-forget 两种模式下均保留（唯一命名，不覆盖既有文件，不做自动清理）。
+**副作用**：在 T32 侧执行脚本，可能产生任意目标/文件/环境副作用；LF-only 脚本的 CRLF 副本在等待模式成功完成（`DO` 响应与消息排干均已消费）后尽力删除（删除失败不改变结果），`DO`/排干出错的等待调用与 fire-and-forget 模式保留（唯一命名，不覆盖既有文件；见上文"LF 行尾兼容"）。
 
 **依赖**：活动连接；`--skills`/`T32_SKILLS` 配置了至少一个 skills 根；
 脚本路径对 T32 宿主机可见。
@@ -1805,7 +1811,7 @@ SPR 回退：
 
 - 回退触发条件（R.2023.02 真机验证修订）：寄存器对象读取失败且错误为 `RegisterNotFound`（错误类别或消息小写含 `register not found`；真机上 T32 对未知寄存器名回 **状态 92 "function-specific error FN3"**，映射为该类别），随后经 **AArch64 探针**（寄存器对象 API 读 `X29` 成功——`X` 命名寄存器仅存在于 AArch64，且与回退重试同一条 API）确认目标为 AArch64；非 AArch64 目标直接返回原始错误，不发送 `Register(X29)`/`d.l(spr:…)` 等 AArch64-only 表达式。早先用 `Register(CurrentEL)` 求值或 `CPU()` 名单做探针：`CPU()` 名单漏主流核，而 `Register(CurrentEL)` 在真机 R.2023.02 Cortex-A53 上被求值通道拒绝（"unknown register name: CURRENTEL"），导致回退在真机上不可达——已废弃。
 - `CurrentEL` 走不可读分支，返回 `RegisterError`。
-- 探针缓存：`unit` 探针与 AArch64 探针（读 `X29`）只在明确结果（成功，或明确不支持/未找到等非瞬态错误）时缓存；瞬态失败（目标 running/down、超时、连接/协议错误）不缓存，下次调用重新探测。
+- 探针缓存：`unit` 探针与 AArch64 探针（读 `X29`）只在明确结果（成功，或明确不支持/未找到等非瞬态错误）时缓存；瞬态失败不缓存，下次调用重新探测。瞬态判定覆盖：目标 running/down 类拒绝、超时、连接错误，以及**未映射**的 `Api` 状态码；FN 族状态 91/92/93（核号超范围/未找到等目标对本寄存器表达式的明确回答）视为可缓存的确定结果，**不**归入瞬态。
 
 **错误**
 
@@ -2141,7 +2147,7 @@ JSON 数组；每项：
   ENDDO
   ```
 
-  先读一次消息行丢弃当前行，`DO` 该脚本，然后轮询 `T32_GetMessage`（`0x76`，**当前行语义**：返回消息区最新一行，不清空）直到出现 `mcp-macro=` 前缀行（上限约 3 秒）。`value` 为前缀后的文本（trimmed）。字符串宏原样替换；数值宏会带 PRACTICE 格式装饰（如 `0x` 前缀）。
+  先读一次消息行丢弃当前行，`DO` 该脚本，然后轮询 `T32_GetMessage`（`0x76`，**当前行语义**：返回消息区最新一行，不清空）直到出现 `mcp-macro=` 前缀行（上限约 3 秒；该窗口对**每次消息等待**单独限时——单个 `T32_GetMessage` 响应被延迟时按剩余窗口计时，不落到客户端级超时）。`value` 为前缀后的文本（trimmed）。字符串宏原样替换；数值宏会带 PRACTICE 格式装饰（如 `0x` 前缀）。
 
 **参数**
 
@@ -2356,7 +2362,8 @@ PowerView 核焦点、目标状态与状态行，以及可选的寄存器快照�
 - `strict` + `include_registers=true` → `PolicyError`，message
   `tool 'get_system_info.include_registers' is disabled by the 'strict' execution policy`，
   且不发送任何 RCL 请求。非默认实例在分派层、惰性连接之前预检该门控（被拒绝
-  的调用不建立会话）；默认实例不惰性连接，仍先回 `RuntimeError`。
+  的调用不建立会话）；默认实例的空槽不拨号，仍先回 `RuntimeError`，死会话
+  重拨前同样先重复该门控（被拒绝的调用不拨号、不发送任何 RCL 请求）。
 
 **副作用**：无（`include_registers=true` 时读取全部寄存器）。
 

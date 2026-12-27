@@ -398,9 +398,13 @@ async fn strict_parameter_gates_run_before_the_lazy_connection() {
 
 #[tokio::test]
 async fn strict_default_instance_keeps_not_connected_precedence() {
-    // The default instance never dials during dispatch, so the dispatch
-    // preflight stays out of its way: `RuntimeError(not connected)` still
-    // precedes every argument and policy check.
+    // The default instance's *empty* slot never dials during dispatch, so
+    // the dispatch preflight stays out of its way:
+    // `RuntimeError(not connected)` still precedes every argument and policy
+    // check. (A *dead* default session is redialed by ordinary calls, and a
+    // strict refusal repeats its preflight before that redial -- see
+    // `strict_policy_refusal_does_not_dial_a_dead_default_session` -- but
+    // that path is untouched here.)
     let default_port = unused_port().await;
     let mut config = test_config(default_port, Vec::new());
     config.execution_policy = ExecutionPolicy::Strict;

@@ -378,7 +378,7 @@ RCL 响应没有长度字段；其边界由 TCP 帧的 payload length 给出：
 | `0x77` | `RAPI_CMD_SELECTPRECMD` | 选择客户端序号的前置命令；官方注明仅 PowerView 内部使用 | 不使用 |
 | `0x78` | `RAPI_CMD_EDITNOTIFY` | 编辑通知 | 不需要 |
 | `0x79` | `RAPI_CMD_TERMINATE` | 终止 TRACE32 实例 | `disconnect`/退出路径 |
-| `0x7A` | `RAPI_CMD_GETMSGSTRING` | 取消息字符串 | `get_message`（长消息） |
+| `0x7A` | `RAPI_CMD_GETMSGSTRING` | 取消息字符串 | 不使用（本服务器仅发送 `0x76`） |
 | `0x7E` | `RAPI_CMD_INTERCOMV2` | Intercom V2 | 不需要 |
 | `0x7F` | `RAPI_CMD_INTERCOM` | Intercom | 不需要 |
 
@@ -597,7 +597,7 @@ TRACE32 在出错时也可能返回 `0x0000`；该值不在 `EVAL.TYPE()` 表中
 | 断点 | `0x74/0x40..0x46`、`0x74/0x64` |
 | 变量 | `0x74/0x65/0x66/0x69` |
 | 符号/源码 | `0x74/0x60/0x61/0x62/0x67/0x68` |
-| 消息 | `0x76`、`0x7A`、`0x74/0x19` |
+| 消息 | `0x76`、`0x74/0x19` |
 | PRACTICE 宏的读写 | 官方 C API 没有专用宏命令；可用 `0x72/0x02` 发送 PRACTICE 文本，但宏语义属于 PRACTICE 命令层，未在 RCL 文档中定义（见第 7 节） |
 | `EXP`（`0xFE`） | 官方 C API 只定义常量，没有构造/解析代码；**没有可用的官方 TLV 规范**，本服务器不应使用 |
 
