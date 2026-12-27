@@ -217,10 +217,19 @@ fn parse_fixed_width_row(
 ///
 /// The cleanup runs as a detached task that re-acquires the instance slot;
 /// the cancelled handler's slot guard is released as its locals drop, so the
-/// task can send `SNOOPer.OFF` on the same connection. Failures are ignored:
+/// task can send `SNOOPer.OFF` on the same connection. The session identity
+/// captured at arm time is re-checked under the slot lock: if the slot was
+/// replaced in the meantime (a dead-session redial or an explicit reconnect),
+/// the cleanup sends nothing rather than disarming an unrelated session. The
+/// identity is advisory only — a mismatch is silent. Failures are ignored:
 /// the cleanup is best-effort and must never panic in `Drop`.
 struct DisarmOnDrop {
     slot: crate::tools::instance::ClientSlot,
+    /// Session identity of the client that armed SNOOPer (see
+    /// [`crate::rcl::RclClient::session_id`]); `0` is never a valid id.
+    session_id: u64,
+    /// Cleared once the successful `SNOOPer.OFF` completes, so a later
+    /// cancellation (during the list read) does not disarm again.
     armed: bool,
 }
 
@@ -235,14 +244,30 @@ impl Drop for DisarmOnDrop {
         if !self.armed {
             return;
         }
-        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
-            return;
+        // Drop must stay panic-free and never block: without a current
+        // runtime, or if the cleanup task cannot be spawned, there is no
+        // best-effort disarm left; warn and give up.
+        let runtime = match tokio::runtime::Handle::try_current() {
+            Ok(runtime) => runtime,
+            Err(error) => {
+                tracing::warn!(
+                    "snoop_pc cleanup could not schedule SNOOPer.OFF (no runtime handle): {error}"
+                );
+                return;
+            }
         };
         let slot = self.slot.clone();
+        let session_id = self.session_id;
+        // `Handle::spawn` returns an infallible `JoinHandle`; a spawn on a
+        // live handle cannot fail, so there is no spawn error to report.
         runtime.spawn(async move {
             let mut guard = slot.lock().await;
             if let Some(client) = guard.as_mut() {
-                let _ = client.execute("SNOOPer.OFF").await;
+                // Only disarm the session that armed; a replacement session
+                // in the slot is left alone.
+                if client.session_id() == session_id {
+                    let _ = client.execute("SNOOPer.OFF").await;
+                }
             }
         });
     }
@@ -272,9 +297,13 @@ pub fn snoop_pc(context: ToolContext, arguments: Value) -> ToolFuture {
         client.execute("SNOOPer.Mode PC").await?;
         // Armed from the moment the Arm request is sent: a cancellation
         // during the Arm exchange or the sampling window, or a failing OFF,
-        // must still turn SNOOPer off once the slot lock is released.
+        // must still turn SNOOPer off once the slot lock is released. The
+        // session identity is captured before arming so the cleanup only
+        // disarms this session (see `DisarmOnDrop`).
+        let session_id = client.session_id();
         let mut disarm = DisarmOnDrop {
             slot: context.client.clone(),
+            session_id,
             armed: true,
         };
         client.execute("SNOOPer.Arm").await?;

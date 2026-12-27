@@ -62,6 +62,33 @@ async fn read_tcp_frame(stream: &mut TcpStream) -> (u32, Vec<u8>) {
     (message_type, data)
 }
 
+/// `read_tcp_frame` for connection-lifecycle-sensitive scripts: a frame cut
+/// short by the peer closing the socket (the teardown this suite performs)
+/// is reported as `None` instead of panicking, so mocks can tell "the other
+/// side hung up" from "an unexpected request arrived".
+async fn try_read_tcp_frame(stream: &mut TcpStream) -> Option<(u32, Vec<u8>)> {
+    let mut header = [0u8; 8];
+    if stream.read_exact(&mut header).await.is_err() {
+        return None;
+    }
+    let length = u32::from_le_bytes(header[0..4].try_into().unwrap()) as usize;
+    let message_type = u32::from_le_bytes(header[4..8].try_into().unwrap());
+
+    let mut data = vec![0u8; length];
+    if stream.read_exact(&mut data).await.is_err() {
+        return None;
+    }
+    let padded = (8 + length + 7) & !7;
+    let padding = padded - 8 - length;
+    if padding > 0 {
+        let mut pad = vec![0u8; padding];
+        if stream.read_exact(&mut pad).await.is_err() {
+            return None;
+        }
+    }
+    Some((message_type, data))
+}
+
 async fn tcp_handshake(stream: &mut TcpStream) {
     let (message_type, body) = read_tcp_frame(stream).await;
     assert_eq!(message_type, 0x0001, "client-info frame type");
@@ -385,6 +412,115 @@ async fn snoop_pc_disarms_when_cancelled_during_the_sampling_window() {
     server.await.expect("cleanup OFF must be observed");
     let mut client = disconnect(&context).await;
     client.disconnect().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn snoop_pc_cancellation_cleanup_skips_a_replaced_session() {
+    // A cancellation cleanup must disarm only the session that armed. When
+    // the slot is replaced around the cancellation (a dead-session redial or
+    // an explicit reconnect), the detached cleanup task must NOT send
+    // `SNOOPer.OFF` to the unrelated new session.
+    //
+    // Determinism comes from the slot lock itself: the test holds it across
+    // the cancellation, the armed client's removal and the replacement
+    // install, so the cleanup task (spawned by the handler's Drop) parks on
+    // the lock and cannot run before the slot actually holds the replacement.
+    // The single worker thread guarantees the spawn happens while the test
+    // owns the lock; releasing the lock lets the cleanup run against the
+    // replaced slot. The identity fix sees a different session and sends
+    // nothing; the identity-blind cleanup delivers the stray OFF to the
+    // replacement, which the mock records and the assertion catches.
+    let (armed_listener, armed_port) = bind_tcp().await;
+    let (replacement_listener, replacement_port) = bind_tcp().await;
+
+    let (armed_tx, armed_rx) = tokio::sync::oneshot::channel();
+    let armed = tokio::spawn(async move {
+        let (mut stream, _) = armed_listener.accept().await.unwrap();
+        tcp_handshake(&mut stream).await;
+
+        let (_, body) = read_tcp_frame(&mut stream).await;
+        assert_eq!(body, text_request_body(1, "SNOOPer.Mode PC"));
+        stream.write_all(&response_frame(1, 0, &[])).await.unwrap();
+
+        let (_, body) = read_tcp_frame(&mut stream).await;
+        assert_eq!(body, text_request_body(2, "SNOOPer.Arm"));
+        stream.write_all(&response_frame(2, 0, &[])).await.unwrap();
+        armed_tx.send(()).unwrap();
+
+        // The handler is cancelled mid-window. The armed session must never
+        // see another frame: the test tears the socket down after the
+        // cleanup settles, and the read ending on EOF (rather than a stray
+        // request) proves nothing else was sent on this connection.
+        let _ = try_read_tcp_frame(&mut stream).await;
+        stream.shutdown().await.ok();
+    });
+
+    let (stray_tx, stray_rx) = tokio::sync::oneshot::channel();
+    let replacement = tokio::spawn(async move {
+        let (mut stream, _) = replacement_listener.accept().await.unwrap();
+        tcp_handshake(&mut stream).await;
+        // Record the first request this session ever sees: an identity-blind
+        // cleanup's stray `SNOOPer.OFF` lands here (the misapplication), the
+        // identity fix leaves the session untouched. Answer it with an error
+        // status so a misapplied OFF completes instead of hanging.
+        let frame = try_read_tcp_frame(&mut stream).await;
+        let stray = match frame {
+            Some((0x0010, body)) => {
+                let _ = stream.write_all(&response_frame(body[3], 0xFF, &[])).await;
+                Some(String::from_utf8_lossy(&body).into_owned())
+            }
+            Some((_message_type, _body)) => Some(String::new()),
+            // The peer hung up: nothing arrived.
+            None => None,
+        };
+        let _ = stray_tx.send(stray);
+        stream.shutdown().await.ok();
+    });
+
+    let context = connected_context(armed_port).await;
+    let task_context = ToolContext {
+        client: context.client.clone(),
+        config: Arc::clone(&context.config),
+        pdf_program: None,
+    };
+    let task = tokio::spawn(async move {
+        let _ = tools::snoop::snoop_pc(task_context, json!({"duration": 5.0})).await;
+    });
+    armed_rx.await.expect("Arm was sent");
+
+    // Take the slot lock BEFORE cancelling: the handler is parked in its
+    // 5-second sampling sleep, so the abort cannot complete while the test
+    // owns the lock, and the cleanup spawned by its Drop parks on the lock.
+    let mut lock = context.client.lock().await;
+    task.abort();
+    let _ = task.await;
+
+    // Replace the session the way a dead-session redial or an explicit
+    // reconnect would: take the armed client out and install a brand-new
+    // session on another port. The cleanup task cannot run past this point;
+    // its first chance observes the replacement.
+    let old_client = lock.take().expect("armed client must still be connected");
+    let replacement_client = connect_client(replacement_port).await;
+    *lock = Some(replacement_client);
+
+    // Release the lock: the parked cleanup now runs against the replaced
+    // slot. Then tear both sessions down — dropping the clients closes the
+    // sockets, so the replacement mock's pending read ends and it reports
+    // what (if anything) it saw.
+    drop(lock);
+    drop(old_client);
+    drop(context.client.lock().await.take());
+    let stray: Option<String> = tokio::time::timeout(Duration::from_secs(10), stray_rx)
+        .await
+        .expect("replacement mock must settle")
+        .expect("replacement mock must report");
+    assert!(
+        stray.is_none(),
+        "SNOOPer.OFF must not reach the replacement session, saw {}",
+        stray.unwrap_or_default()
+    );
+    armed.await.expect("armed mock server");
+    replacement.await.expect("replacement mock server");
 }
 
 #[tokio::test]

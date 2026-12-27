@@ -35,6 +35,7 @@ mod variable;
 mod window;
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use tokio::time::{Instant, timeout_at};
@@ -158,6 +159,19 @@ pub fn next_id(current: u8) -> u8 {
     }
 }
 
+/// Per-process session identity for [`RclClient`] sessions.
+///
+/// Every [`RclClient::connect`] stamps a monotonically increasing id from
+/// this counter, so two clients are never the same session even when one
+/// replaces the other in an instance slot. The id is advisory only:
+/// cancellation cleanup compares it against the client still in the slot and
+/// does nothing on a mismatch (it never errors or logs on a mismatch).
+static SESSION_ID_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+fn next_session_id() -> u64 {
+    SESSION_ID_COUNTER.fetch_add(1, Ordering::Relaxed) + 1
+}
+
 /// Number of bytes to transfer in the next memory request.
 pub fn chunk_len(remaining: u32) -> u32 {
     remaining.min(MAX_PACKET_SIZE)
@@ -179,6 +193,10 @@ pub struct RemoteMessage {
 pub struct RclClient {
     transport: Transport,
     timeout: Duration,
+    /// Per-process session identity stamped by [`Self::connect`] (see
+    /// [`next_session_id`]); lets slot-holding callers detect that the slot
+    /// was replaced by a different session.
+    session_id: u64,
     /// Request id of the most recent operation; `0` before the first one.
     id: u8,
     /// Session-stable `FPU(name)`/`VPU(name)` probe outcomes (see
@@ -212,6 +230,7 @@ impl RclClient {
         let mut client = Self {
             transport,
             timeout,
+            session_id: next_session_id(),
             id: 0,
             unit_probes: HashMap::new(),
             aarch64: None,
@@ -241,6 +260,14 @@ impl RclClient {
     /// must treat it as disconnected.
     pub fn is_closed(&self) -> bool {
         self.transport.is_closed()
+    }
+
+    /// The per-process session identity of this connection.
+    ///
+    /// Unique per [`Self::connect`]; comparison lets callers verify that the
+    /// client they captured is still the one in a slot (advisory only).
+    pub fn session_id(&self) -> u64 {
+        self.session_id
     }
 
     /// Cached `FPU(name)`/`VPU(name)` probe outcome for this session.

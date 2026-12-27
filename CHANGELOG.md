@@ -32,6 +32,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Cargo.toml` 的版本打包，不创建 release。
 
 ### Fixed
+- `snoop_pc` 取消清理的会话身份校验：`DisarmOnDrop` 的分离清理任务现在在
+  槽锁下核对 arm 时捕获的会话身份（`RclClient::session_id`，`connect` 时由
+  进程内单调计数器赋值），槽内会话已被替换（死会话重拨或显式 connect/
+  disconnect）时不再向无关的新会话发送 `SNOOPer.OFF`；身份不匹配静默跳过
+  （不报错、不改变成功路径与同会话取消清理的既有行为），`Drop` 保持
+  panic-free（无 runtime handle 或 spawn 失败时 `tracing::warn!` 后返回）。
 - `get_practice_macro` 的 3 秒轮询窗口现在真正生效：每次 `T32_GetMessage`
   （`0x76`）等待都以 `tokio::time::timeout` 按剩余窗口限时，单个消息响应被
   延迟（模拟/硬件停顿）时不再阻塞到客户端级超时（默认 60 秒）才报错；超时
