@@ -344,6 +344,99 @@ async fn run_skill_script_sends_a_quoted_do_and_reports_the_skill_script_name() 
 }
 
 #[tokio::test]
+async fn run_skill_script_removes_the_crlf_copy_after_a_successful_run() {
+    // An LF-only skill script runs through the shared runner, which DOs a
+    // CRLF copy under %TEMP%. The copy must survive until the DO response
+    // and the message drain are consumed (T32's DO response can arrive
+    // before the script finishes reading the copy), then be removed
+    // best-effort: a completed call must not leak temp files.
+    let root = TempDir::new("lf-cleanup");
+    let skill = make_skill(root.path(), "demo");
+    let script = write_script(&skill, "echo", "PRINT \"lf ok\"\nENDDO\n");
+
+    let do_path = Arc::new(std::sync::Mutex::new(None));
+    let server_do_path = Arc::clone(&do_path);
+    let (listener, port) = bind_tcp().await;
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        tcp_handshake(&mut stream).await;
+
+        let (_, body) = read_tcp_frame(&mut stream).await;
+        let sentinel = printed_sentinel(&body);
+        assert!(
+            sentinel.starts_with("mcp-script-sentinel-"),
+            "expected the sentinel PRINT, got {sentinel:?}"
+        );
+        stream
+            .write_all(&response_frame(1, 0, &function_payload(0, "")))
+            .await
+            .unwrap();
+
+        let (_, body) = read_tcp_frame(&mut stream).await;
+        let text = request_text(&body);
+        assert!(
+            text.starts_with("DO \"") && text.contains("t32-mcp-script-"),
+            "expected the DO to target the quoted CRLF copy, got {text:?}"
+        );
+        *server_do_path.lock().unwrap() = Some(text);
+        stream.write_all(&response_frame(2, 0, &[])).await.unwrap();
+
+        for (id, kind, text) in [(3u8, 64u32, sentinel.as_str()), (4, 0, "")] {
+            let (_, body) = read_tcp_frame(&mut stream).await;
+            assert_eq!(body, [2, 0x76, 0x00, id]);
+            stream
+                .write_all(&response_frame(id, 0, &message_payload(kind, text)))
+                .await
+                .unwrap();
+        }
+        stream.shutdown().await.ok();
+    });
+
+    let context = ToolContext {
+        client: ClientSlot::with_client(port, Some(connect_client(port).await)),
+        config: Arc::new(test_config(
+            vec![root.path().to_path_buf()],
+            ExecutionPolicy::Unrestricted,
+        )),
+        pdf_program: None,
+    };
+
+    let output = call(
+        "run_skill_script",
+        &context,
+        json!({"skill_name": "demo", "script_name": "echo"}),
+    )
+    .await
+    .expect("run_skill_script must succeed");
+    assert_eq!(text_output(output), "Script completed: demo/echo");
+
+    let text = do_path
+        .lock()
+        .unwrap()
+        .clone()
+        .expect("the DO must name the CRLF copy");
+    let copied = text
+        .strip_prefix("DO \"")
+        .and_then(|rest| rest.strip_suffix('"'))
+        .expect("the CRLF copy DO argument is quoted");
+    let copied_path = PathBuf::from(copied);
+    assert_ne!(
+        copied_path,
+        PathBuf::from(do_path_text(&script)),
+        "the copy must not be the original"
+    );
+    assert!(
+        !copied_path.exists(),
+        "a successful call removes the CRLF copy it consumed: {copied}"
+    );
+    assert!(script.exists(), "the original skill script must be kept");
+
+    let mut client = disconnect(&context).await;
+    client.disconnect().await.unwrap();
+    server.await.unwrap();
+}
+
+#[tokio::test]
 async fn run_skill_script_keeps_a_root_with_spaces_as_one_quoted_argument() {
     let root = TempDir::new("spaces");
     let skills_root = root.path().join("skills root");

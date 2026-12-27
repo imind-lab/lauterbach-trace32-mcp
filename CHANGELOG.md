@@ -119,6 +119,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     在任何内存读请求发出前返回 `ValueError`（消息点名 32 位 Remote API 地址
     字段），不再在扫描中途以不透明错误失败；`search_address` 的 u64 回绕解析
     （`-1` → `u64::MAX`）为冻结契约，保持不变。
+- `run_practice_script`/`run_skill_script` 的脚本消息排干与临时副本清理：
+  `DO` 成功后的 `T32_GetMessage` 排干循环对读取错误改为尽力而为——排干读取
+  失败（瞬态传输错误）只终止排干、不再把已完成的脚本误报为失败；已收集到
+  错误行时仍按既有语义报 `script aborted: …` 并发送 `ENDDO` 清理，排干上限
+  （512）与空行终止不变。成功完成（`DO` 响应与排干均已消费）的等待模式调用
+  现在尽力删除其生成的 CRLF 临时副本，不再每次 LF-only 调用都泄漏一个
+  `%TEMP%` 文件；删除失败不改变脚本结果，失败/中止的脚本与 fire-and-forget
+  （零超时，`DO` 响应未消费）保留副本（调试器可能仍在读取）。冻结文本
+  `Script completed: …`/`script aborted: …` 与 62 工具外部契约不变。
 
 ## [0.1.1] - 2026-12-16
 

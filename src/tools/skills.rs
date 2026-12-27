@@ -22,6 +22,7 @@
 
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
 use serde_json::Value;
 
@@ -160,20 +161,36 @@ pub fn run_skill_script(context: ToolContext, arguments: Value) -> ToolFuture {
         .await
         .map_err(|error| Error::Command(format!("skill preparation task failed: {error}")))??;
 
-        // The uniquely named CRLF copy is kept on disk in both modes: T32's
-        // DO response can arrive before the script finishes reading it.
+        // The uniquely named CRLF copy lives on disk at least until the DO
+        // response is consumed (T32's DO response can arrive before the
+        // script finishes reading it); after `run_script_file` returned
+        // successfully it is removed best-effort so a successful call does
+        // not leak temp files. A failed script keeps the copy.
 
         let mut slot = context.client.lock().await;
         let client = slot.as_mut().ok_or(Error::NotConnected)?;
         let report_name = format!("{skill_name}/{script_name}");
-        run_script_file(
+        let result = run_script_file(
             client,
             &prepared.do_path,
             &prepared.args_suffix,
             &report_name,
             timeout,
         )
-        .await
+        .await;
+        // Success: the response and the drain are consumed, so the CRLF copy
+        // can go. Deletion failure must never change the script result. On
+        // any error the copy stays: the debugger may still read it.
+        // Fire-and-forget (zero timeout) returns before the DO response is
+        // consumed, so its copy is intentionally kept (no completion to
+        // attribute); only waiting-mode successes clean up.
+        if result.is_ok()
+            && timeout != Some(Duration::ZERO)
+            && let Some(path) = prepared.temp_copy
+        {
+            let _ = std::fs::remove_file(path);
+        }
+        result
     })
 }
 

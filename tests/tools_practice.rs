@@ -940,6 +940,147 @@ async fn run_practice_script_ignores_error_lines_older_than_the_sentinel() {
     server.await.unwrap();
 }
 
+#[tokio::test]
+async fn run_practice_script_survives_a_message_read_failure_after_a_successful_do() {
+    // The DO already succeeded: a later failure of the post-script message
+    // drain (a transient transport error) must not turn the completed script
+    // into a failed call. With nothing collected yet, breaking the drain
+    // returns the frozen success text.
+    let (listener, port) = bind_tcp().await;
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        tcp_handshake(&mut stream).await;
+
+        let (_, body) = read_tcp_frame(&mut stream).await;
+        let sentinel = printed_sentinel(&body);
+        assert!(sentinel.starts_with("mcp-script-sentinel-"));
+        stream
+            .write_all(&response_frame(1, 0, &function_payload(0, "")))
+            .await
+            .unwrap();
+
+        let (_, body) = read_tcp_frame(&mut stream).await;
+        assert_eq!(body, text_request_body(2, 0x04, "DO demo.cmm"));
+        stream.write_all(&response_frame(2, 0, &[])).await.unwrap();
+
+        // The first drain read (id 3) is never answered: the mock shuts down
+        // its write half, so the client's read fails (connection error) and
+        // the drain breaks.
+        let (_, body) = read_tcp_frame(&mut stream).await;
+        assert_eq!(body, [2, 0x76, 0x00, 3]);
+        stream.shutdown().await.ok();
+
+        // The client may still send after the mock's half-close (a
+        // half-closed connection accepts writes), so keep reading until the
+        // client disconnects; a read that returns 0 bytes is that disconnect.
+        let mut probe = [0u8; 256];
+        while tokio::time::timeout(Duration::from_secs(10), stream.read(&mut probe))
+            .await
+            .map(|read| read.map_or(true, |n| n != 0))
+            .unwrap_or(false)
+        {}
+    });
+
+    let context = ToolContext {
+        client: ClientSlot::with_client(port, Some(connect_client(port).await)),
+        config: Arc::new(test_config()),
+        pdf_program: None,
+    };
+    let output = call(
+        "run_practice_script",
+        &context,
+        json!({"script_path": "demo.cmm", "timeout": 5}),
+    )
+    .await
+    .expect("a message-drain read failure must not fail a completed script");
+    assert_eq!(text_output(output), "Script completed: demo.cmm");
+
+    let mut client = disconnect(&context).await;
+    client.disconnect().await.unwrap();
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn run_practice_script_keeps_the_abort_when_a_later_message_read_fails() {
+    // The scan already collected an error line before the transport broke:
+    // the abort error still wins over the drained-away read failure, and the
+    // top-level ENDDO cleanup must still be sent.
+    let (listener, port) = bind_tcp().await;
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        tcp_handshake(&mut stream).await;
+
+        let (_, body) = read_tcp_frame(&mut stream).await;
+        let sentinel = printed_sentinel(&body);
+        stream
+            .write_all(&response_frame(1, 0, &function_payload(0, "")))
+            .await
+            .unwrap();
+
+        let (_, body) = read_tcp_frame(&mut stream).await;
+        assert_eq!(body, text_request_body(2, 0x04, "DO demo.cmm"));
+        stream.write_all(&response_frame(2, 0, &[])).await.unwrap();
+
+        // Sentinel, then one error line...
+        let (_, body) = read_tcp_frame(&mut stream).await;
+        assert_eq!(body, [2, 0x76, 0x00, 3]);
+        stream
+            .write_all(&response_frame(3, 0, &message_payload(64, &sentinel)))
+            .await
+            .unwrap();
+        let (_, body) = read_tcp_frame(&mut stream).await;
+        assert_eq!(body, [2, 0x76, 0x00, 4]);
+        stream
+            .write_all(&response_frame(4, 0, &message_payload(2, "^ script died")))
+            .await
+            .unwrap();
+
+        // ...then the next drain read fails: an RCL status error on the
+        // `0x76` response fails the message read without closing the
+        // transport, so the abort path can still send its ENDDO cleanup.
+        let (_, body) = read_tcp_frame(&mut stream).await;
+        assert_eq!(body, [2, 0x76, 0x00, 5]);
+        stream.write_all(&response_frame(5, 90, &[])).await.unwrap();
+
+        // The abort still wins: the ENDDO cleanup is sent before the error
+        // is returned. Read it and answer it so the cleanup send completes,
+        // then keep reading until the client disconnects.
+        let (message_type, body) = read_tcp_frame(&mut stream).await;
+        assert_eq!(message_type, 0x0010, "ENDDO request frame");
+        assert_eq!(body, text_request_body(6, 0x04, "ENDDO"));
+        stream.write_all(&response_frame(6, 0, &[])).await.ok();
+        let mut probe = [0u8; 256];
+        while tokio::time::timeout(Duration::from_secs(10), stream.read(&mut probe))
+            .await
+            .map(|read| read.map_or(true, |n| n != 0))
+            .unwrap_or(false)
+        {}
+    });
+
+    let context = ToolContext {
+        client: ClientSlot::with_client(port, Some(connect_client(port).await)),
+        config: Arc::new(test_config()),
+        pdf_program: None,
+    };
+    match call(
+        "run_practice_script",
+        &context,
+        json!({"script_path": "demo.cmm", "timeout": 5}),
+    )
+    .await
+    {
+        Err(Error::Practice(message)) => {
+            assert_eq!(message, "script aborted: ^ script died")
+        }
+        Err(other) => panic!("expected PracticeError, got {other:?}"),
+        Ok(_) => panic!("an already collected abort must not be lost"),
+    }
+
+    let mut client = disconnect(&context).await;
+    client.disconnect().await.unwrap();
+    server.await.unwrap();
+}
+
 // ---------------------------------------------------------------------------
 // run_practice_script: post-script message scan (pure)
 // ---------------------------------------------------------------------------
@@ -1463,9 +1604,11 @@ async fn run_practice_script_converts_lf_scripts_to_a_crlf_copy() {
     };
     assert_eq!(text, format!("Script completed: {}", original.display()));
 
-    // The CRLF copy is kept on disk even in waiting mode: T32's DO response
-    // can arrive before the script finishes reading the copy. The caller's
-    // original file is never modified.
+    // The CRLF copy survives until the DO response and the message drain are
+    // consumed (T32's DO response can arrive before the script finishes
+    // reading the copy), and is then removed best-effort: a waiting call that
+    // consumed everything must not leak temp files. The caller's original file
+    // is never modified.
     let copied = do_path
         .lock()
         .unwrap()
@@ -1480,10 +1623,9 @@ async fn run_practice_script_converts_lf_scripts_to_a_crlf_copy() {
     let copied_path = std::path::PathBuf::from(copied.trim_matches('"'));
     assert_ne!(copied_path, original, "the copy must not be the original");
     assert!(
-        copied_path.exists(),
-        "waiting mode keeps the CRLF copy: {copied}"
+        !copied_path.exists(),
+        "a successful waiting call removes the CRLF copy it consumed: {copied}"
     );
-    let _ = std::fs::remove_file(&copied_path);
     assert!(original.exists(), "the original script must be kept");
 
     let mut client = disconnect(&context).await;

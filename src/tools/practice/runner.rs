@@ -61,10 +61,15 @@ pub fn run_practice_script(context: ToolContext, arguments: Value) -> ToolFuture
         .await
         .map_err(|error| Error::Command(format!("script preparation task failed: {error}")))??;
 
-        // The CRLF copy is kept on disk in both waiting and fire-and-forget
-        // modes: T32's DO response can arrive before the script finishes, so
-        // removing the file right after DO could race the debugger still
-        // reading it. The unique name prevents overwriting anything.
+        // The CRLF copy lives on disk at least until the `DO` response is
+        // consumed: T32's `DO` response can arrive before the script
+        // finishes reading the file, so removing it right after `DO` could
+        // race the debugger. Once `run_script_file` returned successfully
+        // (response consumed, message drain finished) the copy is removed
+        // best-effort so a waiting call does not leak temp files; a failed
+        // script keeps the copy (the debugger may still read it, and the
+        // abort path sends `ENDDO` after the failure). The unique name
+        // prevents overwriting anything.
 
         // The caller's path is sent exactly as given (frozen behavior), but
         // the server-generated CRLF copy is quoted: a Windows %TEMP% path can
@@ -88,14 +93,27 @@ pub fn run_practice_script(context: ToolContext, arguments: Value) -> ToolFuture
 
         let mut slot = context.client.lock().await;
         let client = slot.as_mut().ok_or(Error::NotConnected)?;
-        run_script_file(
+        let result = run_script_file(
             client,
             &do_path,
             &prepared.args_suffix,
             &script_path,
             timeout,
         )
-        .await
+        .await;
+        // Success: the response and the drain are consumed, so the CRLF copy
+        // can go. Deletion failure must never change the script result. On
+        // any error the copy stays: the debugger may still read it.
+        // Fire-and-forget (zero timeout) returns before the DO response is
+        // consumed, so its copy is intentionally kept (no completion to
+        // attribute); only waiting-mode successes clean up.
+        if result.is_ok()
+            && timeout != Some(Duration::ZERO)
+            && let Some(path) = prepared.temp_copy
+        {
+            let _ = std::fs::remove_file(path);
+        }
+        result
     })
 }
 
@@ -137,7 +155,14 @@ pub(crate) async fn run_script_file(
 
     let mut scan = ScriptMessageScan::default();
     for _ in 0..SCRIPT_MESSAGE_DRAIN_CAP {
-        let message = client.message().await?;
+        // The DO already succeeded; a failing message read (a transient
+        // transport error) must not turn the completed script into a failed
+        // call. Stop draining on the first error and keep the verdict from
+        // the lines already read (none -> success, error lines -> abort).
+        let message = match client.message().await {
+            Ok(message) => message,
+            Err(_) => break,
+        };
         if message.text.is_empty() {
             break;
         }
