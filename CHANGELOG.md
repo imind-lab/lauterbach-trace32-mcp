@@ -41,6 +41,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   会话后清除 autoconnect 取消标志（新增
   `InstanceRegistry::rearm_autoconnect`），其后启动的后台自动连接不再因
   一次显式 `disconnect` 的取消而永久失效；`disconnect` 的取消行为不变。
+  默认端口重拨前先重复执行“确定拒绝”的策略参数门（`strict` 下的
+  `get_system_info.include_registers`、非 `"strict": true` 技能脚本头部）：
+  被策略拒绝的调用不再拨号或发送任何 RCL 请求（与
+  `docs/tool-spec.md` “策略拒绝不发送任何 RCL 请求”一致）；空槽默认实例的
+  `RuntimeError(not connected)` 优先级不变。
 - `run_until` 仅在 halted PC 等于请求的 `target` 时返回 `reached=true`；因其他
   断点提前停住时返回 `reached=false`、`status="stopped_elsewhere"` 与断点清理
   指引，不再把历史遗留断点的命中误报为到达目标（数字地址按值比较，符号先查

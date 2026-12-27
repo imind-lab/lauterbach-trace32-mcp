@@ -637,6 +637,120 @@ async fn default_instance_redials_a_dead_session() {
 }
 
 #[tokio::test]
+async fn strict_policy_refusal_does_not_dial_a_dead_default_session() {
+    // A dead default slot is redialed by ordinary calls, but a call the
+    // `strict` policy will certainly refuse must not pay for that: no dial,
+    // no `T32_Attach`, and the refusal is a `PolicyError` (docs/tool-spec.md:
+    // a policy denial sends no RCL request; `get_system_info` side effect:
+    // none). The empty-slot `RuntimeError`-first precedence stays untouched
+    // (see `strict_default_instance_keeps_not_connected_precedence`).
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let default_port = listener.local_addr().unwrap().port();
+    let accepts = Arc::new(AtomicUsize::new(0));
+    let seen_accepts = Arc::clone(&accepts);
+    let requests = Arc::new(AtomicUsize::new(0));
+    let seen_requests = Arc::clone(&requests);
+    let drop_first = Arc::new(tokio::sync::Notify::new());
+    let dropper = Arc::clone(&drop_first);
+    let mock = tokio::spawn(async move {
+        // Session #1: complete the handshake/attach, answer nothing else
+        // (the response timeout kills the session), then drop the stream so
+        // the dead client stays in the default slot.
+        let (mut stream, _) = listener.accept().await.unwrap();
+        seen_accepts.fetch_add(1, Ordering::SeqCst);
+        tcp_handshake(&mut stream).await;
+        while let Some((_, body)) = try_read_tcp_frame(&mut stream).await {
+            let request = parse_request(&body);
+            // Every decoded request counts, including the post-handshake
+            // `T32_Attach` (`0x71/0x01`): a refused call must add none.
+            seen_requests.fetch_add(1, Ordering::SeqCst);
+            if request.command == 0x71 {
+                stream
+                    .write_all(&response_frame(request.id, 0, &[]))
+                    .await
+                    .ok();
+                continue;
+            }
+            // Any other request stays unanswered: the response timeout
+            // kills the session.
+        }
+        dropper.notified().await;
+        drop(stream);
+
+        // Session #2 would be the refused call's dial: it must never happen.
+        let (mut stream, _) = listener.accept().await.unwrap();
+        seen_accepts.fetch_add(1, Ordering::SeqCst);
+        tcp_handshake(&mut stream).await;
+        while let Some((_, body)) = try_read_tcp_frame(&mut stream).await {
+            let request = parse_request(&body);
+            seen_requests.fetch_add(1, Ordering::SeqCst);
+            let (status, payload) = state_responder(&request);
+            stream
+                .write_all(&response_frame(request.id, status, &payload))
+                .await
+                .ok();
+        }
+    });
+
+    let mut config = test_config(default_port, Vec::new());
+    config.execution_policy = ExecutionPolicy::Strict;
+    // A short response timeout kills session #1 quickly; the connect and
+    // dial timeouts stay generous so the handshake never races them.
+    config.timeout = Duration::from_millis(300);
+    let client = connect_server(config).await;
+
+    // Install the default session explicitly (session #1).
+    let connected = text_of(&call_raw(&client, "connect", json!({})).await);
+    assert_eq!(connected, "Connected to TRACE32 debugger.");
+    assert_eq!(accepts.load(Ordering::SeqCst), 1);
+
+    // Kill the session: the next ordinary call would redial, but the
+    // strict-refused call must not.
+    drop_first.notify_one();
+    let payload = call_err(&client, "get_state", json!({})).await;
+    assert!(
+        payload["error"] == json!("TimeoutError")
+            || payload["error"] == json!("ApiConnectionError"),
+        "{payload}"
+    );
+    assert_eq!(accepts.load(Ordering::SeqCst), 1, "no redial yet");
+
+    // Every RCL request so far belongs to session #1 (its attach and the
+    // timed-out `get_state`); the refused call must add none.
+    let requests_before = requests.load(Ordering::SeqCst);
+    assert!(requests_before >= 1, "session #1 must have been served");
+
+    // The strict-refused call reports PolicyError without dialling: no
+    // second accept and no RCL request (not even `T32_Attach`).
+    let error = call_err(
+        &client,
+        "get_system_info",
+        json!({"include_registers": true}),
+    )
+    .await;
+    assert_eq!(error["error"], json!("PolicyError"), "{error}");
+    assert_eq!(
+        error["message"],
+        json!(
+            "tool 'get_system_info.include_registers' is disabled by the 'strict' execution policy"
+        )
+    );
+    assert_eq!(
+        accepts.load(Ordering::SeqCst),
+        1,
+        "a policy-denied call must not dial the default instance"
+    );
+    assert_eq!(
+        requests.load(Ordering::SeqCst),
+        requests_before,
+        "a policy-denied call must send no RCL request"
+    );
+
+    client.cancel().await.expect("cancel client");
+    mock.abort();
+}
+
+#[tokio::test]
 async fn connect_rearms_autoconnect_after_an_explicit_disconnect() {
     // An explicit default-port `disconnect` cancels the background
     // autoconnect, and the flag is one-way: without a re-arm, an autoconnect

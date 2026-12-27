@@ -264,16 +264,23 @@ fn resolve_connect_instance(arguments: &serde_json::Value, config: &Config) -> R
 /// resolution errors stay in the handlers, preserving their frozen error
 /// precedence.
 ///
-/// The default instance never dials during dispatch, so its calls skip the
-/// preflight and keep the handlers' ordering (`RuntimeError(not connected)`
-/// precedes every argument and policy check).
+/// The default instance's *empty* slot never dials during dispatch, so such
+/// a call skips the preflight and keeps the handlers' ordering
+/// (`RuntimeError(not connected)` precedes every argument and policy check).
+/// A default-slot *redial* (a dead session) repeats this preflight before
+/// dialling, so a refused call opens no session there either.
+///
+/// `before_dial` marks a call that is about to open a session: only those
+/// are gated on the default port (the empty-slot path passes `false` to
+/// preserve its frozen precedence).
 async fn preflight_policy(
     name: &str,
     arguments: &Value,
     config: Arc<Config>,
     port: u16,
+    before_dial: bool,
 ) -> Result<Result<(), Error>, McpError> {
-    if config.execution_policy != ExecutionPolicy::Strict || port == config.port {
+    if config.execution_policy != ExecutionPolicy::Strict || (port == config.port && !before_dial) {
         return Ok(Ok(()));
     }
     match name {
@@ -384,8 +391,10 @@ impl ServerHandler for T32Server {
 
         // Parameter/header policy gates run before any lazy dial: a call the
         // policy will refuse must not open a session on a non-default
-        // instance.
-        match preflight_policy(name, &arguments, Arc::clone(&self.config), port).await {
+        // instance. The default port's preflight runs inside the redial
+        // branch below instead (its empty slot keeps the frozen
+        // `RuntimeError`-first precedence).
+        match preflight_policy(name, &arguments, Arc::clone(&self.config), port, false).await {
             Ok(Ok(())) => {}
             Ok(Err(error)) => return Ok(error_result(&error).into()),
             Err(error) => return Err(error),
@@ -422,6 +431,20 @@ impl ServerHandler for T32Server {
                 guard.as_ref().is_none_or(|existing| existing.is_closed())
             };
             if needs_dial {
+                // The dispatch preflight above only gates non-default ports
+                // (the empty default slot must keep the frozen
+                // `RuntimeError(not connected)`-first precedence), so a
+                // redial on the default port repeats the certain-deny
+                // parameter/header gates first: a call the policy will
+                // refuse must not open a session (docs/tool-spec.md: a
+                // policy denial sends no RCL request; a refused call has no
+                // side effect).
+                match preflight_policy(name, &arguments, Arc::clone(&self.config), port, true).await
+                {
+                    Ok(Ok(())) => {}
+                    Ok(Err(error)) => return Ok(error_result(&error).into()),
+                    Err(error) => return Err(error),
+                }
                 match RclClient::connect(&host, port, protocol, timeout).await {
                     Ok(connected) => *guard = Some(connected),
                     Err(error) => return Ok(error_result(&error).into()),
