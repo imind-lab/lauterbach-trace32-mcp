@@ -114,6 +114,18 @@ async fn connect_instance(context: &ToolContext, args: &Args) -> Result<Value, E
         let connected = RclClient::connect(&host, port, protocol, timeout).await?;
         *slot = Some(connected);
     }
+
+    // An explicit default-port `manage_instances` connect re-arms the
+    // background autoconnect, exactly like the `connect` tool: the earlier
+    // `disconnect` cancellation must not keep the autoconnect dead once a
+    // session exists again.
+    let registry = context.client.registry();
+    {
+        let mut registry = registry.lock().await;
+        if port == registry.default_port() {
+            registry.rearm_autoconnect();
+        }
+    }
     Ok(json!({"port": port, "connected": true}))
 }
 

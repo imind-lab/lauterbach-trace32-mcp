@@ -70,6 +70,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   被策略拒绝的调用不再拨号或发送任何 RCL 请求（与
   `docs/tool-spec.md` “策略拒绝不发送任何 RCL 请求”一致）；空槽默认实例的
   `RuntimeError(not connected)` 优先级不变。
+- 默认端口 `manage_instances` connect 现在同样重新武装后台 autoconnect 取消
+  标志（与 `connect` 工具一致）：此前的 `manage_instances` disconnect 取消
+  不再让后来新 spawn 的 autoconnect 任务保持死亡状态。非默认端口与
+  `disconnect` 的取消行为不变。
 - `run_until` 仅在 halted PC 等于请求的 `target` 时返回 `reached=true`；因其他
   断点提前停住时返回 `reached=false`、`status="stopped_elsewhere"` 与断点清理
   指引，不再把历史遗留断点的命中误报为到达目标（数字地址按值比较，符号先查
