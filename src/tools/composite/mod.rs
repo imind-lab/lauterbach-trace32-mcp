@@ -33,8 +33,8 @@ pub use context::{
     valid_source_address,
 };
 pub use memory::{
-    check_search_span, dump_memory_formatted, dump_result, find_subslice, read_string,
-    search_address, search_memory, string_result,
+    check_search_bounds, check_search_span, dump_memory_formatted, dump_result, find_subslice,
+    read_string, search_address, search_memory, string_result,
 };
 pub use snapshot::snapshot;
 pub use stack::{

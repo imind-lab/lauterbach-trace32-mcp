@@ -302,6 +302,46 @@ fn encodes_finite_floats() {
 }
 
 #[test]
+fn encodes_reject_non_finite_floats() {
+    // The brief's `json!(1e999)` / `json!(-1e999)` spellings cannot be written
+    // in this workspace: Rust rejects an out-of-range f64 literal
+    // (`deny overflowing_literals`), and this serde_json build answers
+    // "number out of range" while parsing an overflowing JSON number instead
+    // of yielding +inf (verified: `1e999`, `1e400`, `1e309`, and a 400-digit
+    // integer all fail to parse). The non-finite class they target is pinned
+    // directly below: an infinite or NaN f64 must be rejected by the float
+    // dtypes rather than written as IEEE bit patterns (0x7f800000 /
+    // 0xff800000 for `float`, 0x7ff8000000000000 for `double`) in target
+    // memory.
+    //
+    // serde_json maps every non-finite f64 to `Value::Null` (`Value::from`,
+    // `to_value`, and `Number::from_f64` all refuse it), so the reachable
+    // fixture is that conversion result; the assertion covers both halves of
+    // the contract: a non-finite f64 never arrives as an encodable Number, and
+    // whatever the conversion yields is rejected by the float dtypes.
+    for value in [f64::INFINITY, f64::NEG_INFINITY, f64::NAN] {
+        let value = Value::from(value);
+        assert!(
+            !value.is_number() || value.as_f64().is_none_or(f64::is_finite),
+            "a non-finite f64 must never reach the dtype check as a finite number"
+        );
+        for dtype in ["float", "double"] {
+            for order in ["little", "big"] {
+                assert!(
+                    is_invalid_argument(encode_typed(dtype, &value, order)),
+                    "accepted non-finite {value} for {dtype} ({order})"
+                );
+            }
+        }
+    }
+
+    // Overflowing JSON text is rejected at the parse layer, so it can never
+    // reach the float dtypes as an encodable infinity either.
+    assert!(serde_json::from_str::<Value>("1e999").is_err());
+    assert!(serde_json::from_str::<Value>("-1e999").is_err());
+}
+
+#[test]
 fn float_encoding_rejects_non_numbers_and_out_of_range_values() {
     for value in [
         json!("1.5"),

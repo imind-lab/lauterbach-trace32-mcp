@@ -188,8 +188,9 @@ pub fn decode_typed(dtype: &str, data: &[u8], order: &str) -> Result<Value> {
 ///
 /// Integer dtypes accept only JSON numbers; integral values written as floats
 /// (`5.0`) are accepted, while fractional values, strings, booleans, and null
-/// are rejected. Float dtypes accept only JSON numbers. Every value is
-/// range-checked before conversion.
+/// are rejected. Float dtypes accept only JSON numbers, and a non-finite
+/// number (NaN or an infinity) is rejected instead of being written as IEEE
+/// bit patterns. Every value is range-checked before conversion.
 pub fn encode_typed(dtype: &str, value: &Value, order: &str) -> Result<Vec<u8>> {
     let dtype = Dtype::parse(dtype)?;
     let order = Order::parse(order)?;
@@ -229,10 +230,15 @@ pub fn encode_typed(dtype: &str, value: &Value, order: &str) -> Result<Vec<u8>> 
         }
         Dtype::Float => {
             let number = float_number(value)?;
+            check_finite(number, dtype)?;
             check_f32_range(number)?;
             order.put_u32((number as f32).to_bits()).to_vec()
         }
-        Dtype::Double => order.put_u64(float_number(value)?.to_bits()).to_vec(),
+        Dtype::Double => {
+            let number = float_number(value)?;
+            check_finite(number, dtype)?;
+            order.put_u64(number.to_bits()).to_vec()
+        }
     };
 
     Ok(bytes)
@@ -282,6 +288,23 @@ fn float_number(value: &Value) -> Result<f64> {
             .ok_or_else(|| Error::InvalidArgument("expected a float".to_owned())),
         _ => Err(Error::InvalidArgument("expected a float".to_owned())),
     }
+}
+
+/// Reject a non-finite float before it is written to target memory.
+///
+/// JSON has no representation for NaN or the infinities, so a non-finite
+/// `f64` can only reach this path through a caller that built the value
+/// outside the JSON text layer. Encoding it would store IEEE bit patterns
+/// (0x7f800000 / 0xff800000 for `float`, 0x7ff8000000000000 for `double`) that
+/// no reader can interpret back, so it is an argument error instead.
+fn check_finite(value: f64, dtype: Dtype) -> Result<()> {
+    if value.is_finite() {
+        return Ok(());
+    }
+    Err(Error::InvalidArgument(format!(
+        "value {value} is not a finite number and cannot be encoded as '{}'",
+        dtype.name()
+    )))
 }
 
 fn check_f32_range(value: f64) -> Result<()> {

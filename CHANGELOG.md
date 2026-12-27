@@ -74,6 +74,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     先锚定当前目录再归一化。
   - 自动连接与 `disconnect` 竞争：显式断开默认端口会取消正在进行的自动连接；
     自动连接完成时若已取消则丢弃新连接；死连接槽自动重连时替换并断开旧客户端。
+- 深度 review 修复（第一批，规范/实现/测试对齐）：
+  - `encode_typed`（`write_memory_typed` 的浮点入口）拒绝非有限浮点
+    （`ValueError`），不再把 IEEE infinity/NaN 位模式写入目标内存；与读取路径
+    （非有限值解码为 `null`）一致。有限 `float` 的 ±3.4028235e38 范围检查不变。
+  - `search_memory` 在 `check_search_span` 之后新增 32 位边界检查
+    （`check_search_bounds`）：`start_address`/`end_address` 超过 `u32::MAX` 时
+    在任何内存读请求发出前返回 `ValueError`（消息点名 32 位 Remote API 地址
+    字段），不再在扫描中途以不透明错误失败；`search_address` 的 u64 回绕解析
+    （`-1` → `u64::MAX`）为冻结契约，保持不变。
 
 ## [0.1.1] - 2026-12-16
 

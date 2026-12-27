@@ -22,9 +22,9 @@ use lauterbach_trace32_mcp::error::Error;
 use lauterbach_trace32_mcp::rcl::RclClient;
 use lauterbach_trace32_mcp::tools::composite::{
     DISASSEMBLE_NOTE, PC_FALLBACK_WARNING, RUN_UNTIL_BREAK_FAILED_NOTE, RUN_UNTIL_TIMEOUT_NOTE,
-    check_search_span, dump_result, find_subslice, instruction_blocks, invalid_source_address,
-    invalid_symbol_filter, resolve_backtrace_depth, run_until_timeout, search_address,
-    string_result, symbol_count_expression, symbol_count_note, symbol_count_result,
+    check_search_bounds, check_search_span, dump_result, find_subslice, instruction_blocks,
+    invalid_source_address, invalid_symbol_filter, resolve_backtrace_depth, run_until_timeout,
+    search_address, string_result, symbol_count_expression, symbol_count_note, symbol_count_result,
     valid_source_address, valid_symbol_filter,
 };
 use lauterbach_trace32_mcp::tools::instance::ClientSlot;
@@ -132,6 +132,19 @@ fn search_span_checks_bound_the_scan_range() {
     match check_search_span(0, u64::MAX) {
         Err(Error::InvalidArgument(message)) => {
             assert!(message.contains("range"), "message={message}");
+        }
+        other => panic!("expected InvalidArgument, got {other:?}"),
+    }
+}
+
+#[test]
+fn search_bounds_reject_addresses_above_the_remote_api_word() {
+    use lauterbach_trace32_mcp::error::Error;
+
+    assert!(check_search_bounds(0, u32::MAX as u64).is_ok());
+    match check_search_bounds(u32::MAX as u64 + 1, u32::MAX as u64 + 1) {
+        Err(Error::InvalidArgument(message)) => {
+            assert!(message.contains("32-bit"), "message={message}");
         }
         other => panic!("expected InvalidArgument, got {other:?}"),
     }
@@ -2242,6 +2255,49 @@ async fn search_memory_rejects_a_pattern_decoding_above_one_megabyte() {
         ),
         Err(other) => panic!("expected InvalidArgument, got {other:?}"),
         Ok(_) => panic!("expected the oversized pattern to be rejected"),
+    }
+
+    let mut client = disconnect(&context).await;
+    client.disconnect().await.unwrap();
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn search_memory_rejects_bounds_above_the_remote_api_word_before_reading() {
+    // The Remote API memory-read request carries a 32-bit address field, so a
+    // boundary above `u32::MAX` can never be served; without an explicit check
+    // the first chunk read fails with an opaque error after the scan started.
+    // The rejection must happen before any memory read reaches the target.
+    let (listener, port) = bind_tcp().await;
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        tcp_handshake(&mut stream).await;
+        // No request may arrive: the bound check returns first.
+        let mut buffer = [0u8; 8];
+        assert_eq!(stream.read(&mut buffer).await.unwrap(), 0);
+    });
+
+    let context = ToolContext {
+        client: ClientSlot::with_client(port, Some(connect_client(port).await)),
+        config: Arc::new(test_config()),
+        pdf_program: None,
+    };
+    match call(
+        "search_memory",
+        &context,
+        json!({
+            "start_address": format!("0x{:x}", u32::MAX as u64 + 1),
+            "end_address": format!("0x{:x}", u32::MAX as u64 + 0x100),
+            "pattern": "aabb",
+        }),
+    )
+    .await
+    {
+        Err(Error::InvalidArgument(message)) => {
+            assert!(message.contains("32-bit"), "message={message}");
+        }
+        Err(other) => panic!("expected InvalidArgument, got {other:?}"),
+        Ok(_) => panic!("a bound above the 32-bit address field must be rejected"),
     }
 
     let mut client = disconnect(&context).await;

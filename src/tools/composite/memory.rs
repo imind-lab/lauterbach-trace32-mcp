@@ -62,6 +62,25 @@ pub fn check_search_span(start: u64, end: u64) -> Result<()> {
     Ok(())
 }
 
+/// Reject `search_memory` bounds the Remote API cannot address.
+///
+/// The memory-read request carries a 32-bit address field, so a start or end
+/// above `u32::MAX` can never be served: without this check the first chunk
+/// read fails with an opaque error after the scan already started. `search_address`
+/// keeps its frozen u64-wrapping parse (`-1` becomes `u64::MAX`); the tool call
+/// is what gets rejected, before any read is issued.
+pub fn check_search_bounds(start: u64, end: u64) -> Result<()> {
+    const MAX_SEARCH_ADDRESS: u64 = u32::MAX as u64;
+    if start > MAX_SEARCH_ADDRESS || end > MAX_SEARCH_ADDRESS {
+        return Err(Error::InvalidArgument(format!(
+            "search_memory bounds must fit the 32-bit Remote API address field \
+             (start {start:#x}, end {end:#x}, limit {MAX_SEARCH_ADDRESS:#x}); \
+             narrow the range to addresses the debugger can read"
+        )));
+    }
+    Ok(())
+}
+
 /// Build the `dump_memory_formatted` result.
 pub fn dump_result(address: &str, base: u64, data: &[u8]) -> Value {
     json!({
@@ -249,6 +268,10 @@ pub fn search_memory(context: ToolContext, arguments: Value) -> ToolFuture {
         let start = search_address(&start_text);
         let end = search_address(&end_text);
         check_search_span(start, end)?;
+        // The Remote API memory-read request carries a 32-bit address field, so
+        // a bound above it can never be served; reject before the first chunk
+        // read instead of failing mid-scan with an opaque error.
+        check_search_bounds(start, end)?;
         // A needle longer than the whole range cannot fit; skipping the
         // scan saves every chunk read of the range.
         let found = if needle.is_empty() || end <= start || needle.len() as u64 > end - start {

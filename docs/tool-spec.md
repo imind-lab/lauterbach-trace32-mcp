@@ -1756,7 +1756,7 @@ skill 脚本（见下方"strict 门控"）。
 
 - 未连接 → `RuntimeError`
 - `value` 缺失 → `ValueError`（`write_memory_typed requires 'value'`）
-- 类型/字节序非法、整数越界或非整数、`float` 超范围 → `ValueError`
+- 类型/字节序非法、整数越界或非整数、`float` 超范围、`float`/`double` 为非有限值（NaN/无穷）→ `ValueError`
 - 内存写失败（族 MemoryWrite）→ `MemoryWriteAccessError`；其他状态按映射
 
 **副作用**：按类型宽度修改目标内存；只写指定字节数，不做读改写。
@@ -2739,7 +2739,7 @@ PowerView 核焦点、目标状态与状态行，以及可选的寄存器快照�
 | `pattern` | string | 是 | — | 十六进制字节串（规则同 §参数校验）；解码后上限 1 MiB |
 | `start_address` | string | 是 | — | 区间起始地址；先按地址语法解析（访问类 `D:`/`P:` 取其数值），否则 `parse_int` 解析，失败按 0，负值按 `u64` 回绕 |
 
-**限制**：区间跨度（`end - start`）超过 16 MiB 时返回 `ValueError`，防止一次调用独占共享连接。
+**限制**：区间跨度（`end - start`）超过 16 MiB 时返回 `ValueError`，防止一次调用独占共享连接。`start_address`/`end_address` 任一超过 `u32::MAX`（Remote API 内存读请求的地址字段为 32 位）时同样返回 `ValueError`，且在任何内存读请求发出前拒绝（消息点名 32 位地址字段上限）；`search_address` 的 u64 回绕解析（`-1` → `u64::MAX`）保持不变，被拒绝的是工具调用本身。
 
 **成功结果**
 
@@ -2754,6 +2754,7 @@ PowerView 核焦点、目标状态与状态行，以及可选的寄存器快照�
 
 - 未连接 → `RuntimeError`
 - `pattern` hex 非法或解码后超过 1 MiB → `ValueError`（上限消息冻结：`search_memory 'pattern' must decode to at most 1048576 bytes`）
+- `start_address`/`end_address` 超过 `u32::MAX` → `ValueError`（消息点名 32 位 Remote API 地址字段与上限，并在任何内存读请求发出前返回）
 - 扫描期间内存读失败 → 保留原错误类别（整个调用仍返回错误而不是假的 `found=false`）；`ApiError` 的 `detail`（以及 `MemoryReadAccessError` / `TimeoutError` / `ApiConnectionError` 的 `message`）会追加进度文本：失败块地址、从 `start` 起已经扫描多少字节/总共多少字节、原区间、明确 "The search is incomplete; do not treat it as a confirmed not-found."，并给出保持跨块边界的 `start_address` 续扫地址（`failed_at - (pattern_bytes - 1)`，不小于原 start）与相同 `end_address`。例如 `search_memory could not read the chunk starting at 0x1800: scanned 2048 of 3072 bytes from 0x1000 to 0x1c00 before the error. ... retry with start_address 0x17ff ...`。
 - 该进度文本不改变 `ApiError` 的 code：例如 code 16 仍用上一节的 bus-error 建议，避免把地址不可读误判成连接过期。此前日志中 23–53 秒的 search 在 16 MiB 区间中失败只回 `TRACE32 API error 16: `，已扫描的部分和断点位置全部丢失，只能从头重扫。
 
