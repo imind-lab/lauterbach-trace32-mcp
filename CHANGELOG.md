@@ -42,7 +42,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - 内部健壮性加固（无行为变化）：`Request::encode` 的 Compact/Long16 信封长度
   字段改用 `checked_add` 计算，与 `object_length` 的既有约定保持一致；溢出分支
   实际不可达（需 `payload.len()` 接近 `usize::MAX`），所有可达输入的错误值不变
-  （边界守卫测试仍固定 `0x100`/`0x10000`）。
+  （边界守卫测试仍固定 `0x100`/`0x10000`）。四处错误值表达式一并改用
+  `saturating_add`，使不可达分支与 `map_err` 闭包都不再依赖 `+` 在调试构建下的
+  溢出 panic，与其“报告饱和长度”的注释一致。
+- 文档纠偏（无行为变化）：`is_integer_literal` 的注释由“一个或多个有效数字”改为
+  “零个或多个”，与其对裸 `0x`/`0b`/`0o`（零位数字）同样返回 `true` 的实现一致
+  （越界字面量的判定与 `write_variable` 的行为不变）。
 
 ### Fixed
 - `get_window_content` 对 `SNOOPer.List` 窗口的读取现在与 `snoop_pc` 一样被钳制到

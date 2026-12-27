@@ -92,9 +92,11 @@ pub fn normalize_write_value(value: &Value) -> Value {
 
 /// Whether `text` is a well-formed integer literal in some radix: an optional
 /// `+`/`-` sign, an optional `0x`/`0b`/`0o` prefix (the sign may also appear
-/// after the prefix, as `parse_int` allows), then one or more valid digits for
-/// that radix. Used to keep integer literals that overflow `i128` verbatim
-/// instead of letting the lossy `f64` branch rewrite them.
+/// after the prefix, as `parse_int` allows), then zero or more valid digits for
+/// that radix — a bare `0x`/`0b`/`0o` with no digits therefore counts as this
+/// shape, and `from_str_radix` below is what rejects it. Used to keep integer
+/// literals that overflow `i128` verbatim instead of letting the lossy `f64`
+/// branch rewrite them.
 fn is_integer_literal(text: &str) -> bool {
     let text = text.trim();
     let (sign, unsigned) = match text.as_bytes().first() {

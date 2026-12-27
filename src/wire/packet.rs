@@ -75,14 +75,14 @@ impl Request {
                 let length = match total {
                     Some(total) => {
                         u8::try_from(total).map_err(|_| PacketError::CompactTooLong {
-                            length: self.payload.len() + 2,
+                            length: self.payload.len().saturating_add(2),
                         })?
                     }
                     // Unreachable: `payload.len()` would have to be near
                     // `usize::MAX`. Report the saturated length.
                     None => {
                         return Err(PacketError::CompactTooLong {
-                            length: self.payload.len() + 2,
+                            length: self.payload.len().saturating_add(2),
                         });
                     }
                 };
@@ -102,12 +102,14 @@ impl Request {
                 let length = match total {
                     Some(total) => {
                         u16::try_from(total).map_err(|_| PacketError::Long16TooLong {
-                            length: self.payload.len() + 4,
+                            length: self.payload.len().saturating_add(4),
                         })?
                     }
+                    // Unreachable: `payload.len()` would have to be near
+                    // `usize::MAX`. Report the saturated length.
                     None => {
                         return Err(PacketError::Long16TooLong {
-                            length: self.payload.len() + 4,
+                            length: self.payload.len().saturating_add(4),
                         });
                     }
                 };
