@@ -1499,9 +1499,10 @@ async fn manage_instances_list_marks_dynamically_created_ports_unconfigured() {
 }
 
 #[tokio::test]
-async fn manage_instances_list_reports_a_busy_slot_as_connected() {
+async fn manage_instances_list_reports_a_busy_slot_as_disconnected() {
     // `list` must not wait for a slot lock: a handler holds it across its RCL
-    // exchange (up to an hour), so contention is reported as connected.
+    // exchange (up to an hour), so a busy slot cannot prove a live session
+    // and is conservatively reported as disconnected.
     let port = 20001u16;
     let slot = ClientSlot::standalone(port);
     let definition = tools::registry()
@@ -1528,7 +1529,7 @@ async fn manage_instances_list_reports_a_busy_slot_as_connected() {
     };
     assert_eq!(
         value["instances"],
-        json!([{"port": port, "configured": true, "connected": true}])
+        json!([{"port": port, "configured": true, "connected": false}])
     );
     drop(guard);
 }

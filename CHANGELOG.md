@@ -32,6 +32,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Cargo.toml` 的版本打包，不创建 release。
 
 ### Fixed
+- `manage_instances` `list` 对忙槽的保守报告：连接槽锁被其他调用持有（正在
+  执行 RCL 交换或正在惰性拨号）时，`connected` 现在报告 `false` 而非 `true`
+  ——`list` 不等待槽锁，无法证明该槽内存在活动会话；获得锁的路径不变（槽内
+  客户端未关闭才报告 `true`）。结果形状（bool 字段）不变，仅争用时的取值变化。
 - 默认实例会话恢复与 autoconnect 重新武装：默认端口槽内会话因连接级错误
   （如超时后传输关闭）死亡时，普通工具调用现在与
   `manage_instances` connect 动作/非默认实例的惰性路径一致，自动重拨替换

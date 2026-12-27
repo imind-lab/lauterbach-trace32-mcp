@@ -992,7 +992,7 @@ op0<<16 | op1<<12 | CRn<<8 | CRm<<4 | op2
 - `instances`（array）：已知实例按 `port` 升序（默认端口 + `--instance` 端口 + 任意调用创建过槽的端口）。
   - `port`（integer）：Remote API 端口。
   - `configured`（boolean）：是否为启动时配置的端口（默认端口或 `--instance`）。
-  - `connected`（boolean）：该实例当前是否有活动会话；`list` 不建立连接。
+  - `connected`（boolean）：该实例当前是否有活动会话；`list` 不建立连接。忙或正在拨号的槽（锁被其他调用持有）按 `connected: false` 报告——`list` 不等待槽锁，也无法证明其中存在活动会话。
 
 `connect`：
 

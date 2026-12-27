@@ -47,7 +47,8 @@ fn resolve_port(args: &Args, config: &Config) -> Result<u16, Error> {
 /// slot for). Each slot is inspected with `try_lock` after the registry guard
 /// is released: a held slot means a handler is currently using (or lazily
 /// dialing) that instance, and waiting could block the listing for a whole
-/// RCL exchange, so a busy slot reports `connected`.
+/// RCL exchange, so a busy slot is reported conservatively as not connected
+/// (`list` does not wait and cannot prove a live session there).
 async fn list_instances(context: &ToolContext) -> Result<Value, Error> {
     let registry = context.client.registry();
     let (default_port, entries) = {
@@ -73,8 +74,9 @@ async fn list_instances(context: &ToolContext) -> Result<Value, Error> {
             // is occupied (a later `connect` replaces it).
             Ok(slot) => slot.as_ref().is_some_and(|client| !client.is_closed()),
             // A handler holds the slot across its RCL exchange (or across a
-            // lazy dial): the session exists or is being established.
-            Err(_) => true,
+            // lazy dial), so `list` cannot prove a live session there:
+            // report conservatively as not connected rather than wait.
+            Err(_) => false,
         };
         instances.push(json!({
             "port": port,
