@@ -45,6 +45,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   （边界守卫测试仍固定 `0x100`/`0x10000`）。
 
 ### Fixed
+- `write_variable` 对超出 `i128` 的整数字面量（60 位十进制、40 位十六进制等）现按
+  `docs/tool-spec.md` 的“超出 i64/u64 范围的整数字面量按原字符串传递”原样保留，
+  不再落入有损的 `f64` 分支被静默改写数字；i64/u64 规范化与畸形/非整数字符串的行为
+  不变。
 - `disassemble` 现在识别 Cortex-A73 为 AArch64（ARMv8-A 64 位）核
   （`AARCH64_TAGS` 增加 `"a73"`），因此 A73 目标上会产出解码后的 `text`
   字段，而不再静默省略。
