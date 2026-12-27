@@ -421,15 +421,16 @@ async fn snoop_pc_cancellation_cleanup_skips_a_replaced_session() {
     // an explicit reconnect), the detached cleanup task must NOT send
     // `SNOOPer.OFF` to the unrelated new session.
     //
-    // Determinism comes from the slot lock itself: the test holds it across
-    // the cancellation, the armed client's removal and the replacement
-    // install, so the cleanup task (spawned by the handler's Drop) parks on
-    // the lock and cannot run before the slot actually holds the replacement.
-    // The single worker thread guarantees the spawn happens while the test
-    // owns the lock; releasing the lock lets the cleanup run against the
-    // replaced slot. The identity fix sees a different session and sends
-    // nothing; the identity-blind cleanup delivers the stray OFF to the
-    // replacement, which the mock records and the assertion catches.
+    // Determinism comes from the slot lock plus tokio's FIFO park order
+    // (tokio's Mutex/semaphore hands permits out in request order). The
+    // handler holds the lock for its whole lifetime; `task.abort()` drops
+    // its future, which releases the lock and spawns the Drop cleanup, and
+    // that cleanup queues on the lock behind this test's already-parked
+    // waiter. So the test re-acquires first, replaces the session, and only
+    // then lets the cleanup run: its first observation is the replaced slot.
+    // The identity fix sees a different session and sends nothing; the
+    // identity-blind cleanup delivers the stray OFF to the replacement,
+    // which the mock records and the assertion catches.
     let (armed_listener, armed_port) = bind_tcp().await;
     let (replacement_listener, replacement_port) = bind_tcp().await;
 
@@ -488,9 +489,10 @@ async fn snoop_pc_cancellation_cleanup_skips_a_replaced_session() {
     });
     armed_rx.await.expect("Arm was sent");
 
-    // Take the slot lock BEFORE cancelling: the handler is parked in its
-    // 5-second sampling sleep, so the abort cannot complete while the test
-    // owns the lock, and the cleanup spawned by its Drop parks on the lock.
+    // Take the slot lock BEFORE cancelling: the test is then the earliest
+    // waiter on the lock, so when the abort drops the handler's future (and
+    // with it the slot guard and the Drop cleanup task) the cleanup queues
+    // behind this test rather than ahead of it.
     let mut lock = context.client.lock().await;
     task.abort();
     let _ = task.await;

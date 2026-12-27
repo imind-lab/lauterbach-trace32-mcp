@@ -232,7 +232,7 @@
   `myspace::0x100`。
 - 失败：`D:0x1000:0x0`（剥掉访问类后数值仍含 `:`）、空串、非数字串。
 - 失败消息固定：`cannot parse address '<输入>': expected e.g. '0x20000000' or 'D:0x1000'`（`ValueError`）。
-- 地址只做语法解析，不做目标地址范围/可访问性检查（语法解析不验证目标能否访问该地址）；但内存读写与按地址符号查询的**线上地址字段为 32 位**：起始地址或“起始 + 长度 - 1”越过 `u32::MAX` 时在任何 RCL 请求发出前返回 `ValueError`（`address 0x… does not fit in the 32-bit Remote API address field`；覆盖 `read_memory`/`read_memory_typed`/`write_memory_typed`/`write_memory`/`per_read_register` 与 `query_symbol_by_address`；`search_memory` 的区间边界另见其条目）。
+- 地址只做语法解析，不做目标地址范围/可访问性检查；但内存读写与按地址符号查询的**线上地址字段为 32 位**：起始地址或“起始 + 长度 - 1”越过 `u32::MAX` 时在任何 RCL 请求发出前返回 `ValueError`（`address 0x… does not fit in the 32-bit Remote API address field`；覆盖 `read_memory`/`read_memory_typed`/`write_memory_typed`/`write_memory`/`per_read_register` 与 `query_symbol_by_address`；`search_memory` 的区间边界另见其条目）。
 - 地址回显（`address` 字段）通常是**入参原样字符串**；由地址模型规范化输出的字段（符号地址、断点 Display）使用“访问类前缀 + `0x` + 至少 8 位小写十六进制”，machine/space 不参与 Display。
 - 注意：`read_memory`、`read_memory_typed`、`write_memory_typed`、`write_memory`、`per_read_register`、`search_memory`（经 `parse_int`）对访问类的处理各不相同，见各条目。
 
@@ -1485,7 +1485,7 @@ AArch64 SPR 回退：
 - 读数达到上限仍未见到哨兵行 → 无法归因，按成功返回（文档化限制）；
 - 消息区同一行会被 T32 重复返回多次（每个打开的 AREA 窗口一份），去重依赖文本比较而非读数。最坏情况：一条稳定的非空消息行使排干读满 `SCRIPT_MESSAGE_DRAIN_CAP = 512` 次 `T32_GetMessage` 才结束，期间本调用一直持有该实例的连接槽（排干在 `DO` 响应之后、结果返回之前执行）。
 
-**LF 行尾兼容**：T32（R.2023.02 真机验证）对 **LF-only** 脚本文件解析错乱（例如 `GLOBAL &g1=4711` 报 "illegal macro name"，宏赋值失效、脚本文本错位执行——实测一块来自 Linux 环境的 LF 板级脚本因此从未加载 ELF）。工具在 `DO` 前读取脚本文件字节：检测到裸 `\n`（前一字节非 `\r`）时，把全部行尾归一为 CRLF 写入唯一的临时副本（`%TEMP%/t32-mcp-script-<pid>-<n>-<nonce>-<attempt>.cmm`，以 `create_new`/O_EXCL 创建——绝不跟随或覆盖已存在的文件/符号链接）并 `DO` 该副本（副本路径以双引号包裹：Windows `%TEMP%` 可能含空格，未加引号会被 T32 截断；调用方原始路径仍按原样发送）；否则直接 `DO` 原路径。副本的清理分模式：**等待模式**成功完成（`DO` 响应与消息排干均已消费）后**尽力删除**副本（删除失败不改变脚本结果；删除只发生在 `DO` 响应与排干消费之后——T32 的 `DO` 响应可能早于脚本读完副本，提前删除会与调试器竞态）；`DO`/排干返回错误的等待调用与 **fire-and-forget** 模式（零超时，不等完成）均**保留**副本（调试器可能仍在读取，且无完成点可归因）。副本唯一命名，`create_new` 不覆盖既有文件。文件不可打开（缺失/权限）或副本写入失败 → 回退 `DO` 原路径（由 T32 报告其自身错误，保持既有行为）。真实存在的**非常规文件**（FIFO、目录、设备）与超过 `MAX_SCRIPT_BYTES = 16 MiB` 的文件在读取前即拒绝（`ValueError`，不会阻塞 worker）。成功文本仍报**原始** `script_path`。哨兵/排干与成功文本在两种模式下按上述规则同样处理；CRLF 副本清理仅等待模式成功时发生（见上）。
+**LF 行尾兼容**：T32（R.2023.02 真机验证）对 **LF-only** 脚本文件解析错乱（例如 `GLOBAL &g1=4711` 报 "illegal macro name"，宏赋值失效、脚本文本错位执行——实测一块来自 Linux 环境的 LF 板级脚本因此从未加载 ELF）。工具在 `DO` 前读取脚本文件字节：检测到裸 `\n`（前一字节非 `\r`）时，把全部行尾归一为 CRLF 写入唯一的临时副本（`%TEMP%/t32-mcp-script-<pid>-<n>-<nonce>-<attempt>.cmm`，以 `create_new`/O_EXCL 创建——绝不跟随或覆盖已存在的文件/符号链接）并 `DO` 该副本（副本路径以双引号包裹：Windows `%TEMP%` 可能含空格，未加引号会被 T32 截断；调用方原始路径仍按原样发送）；否则直接 `DO` 原路径。副本的清理分模式：**等待模式**成功完成（`DO` 响应与消息排干均已消费）后**尽力删除**副本（删除失败不改变脚本结果；删除只发生在 `DO` 响应与排干消费之后——T32 的 `DO` 响应可能早于脚本读完副本，提前删除会与调试器竞态）；`DO`/排干返回错误的等待调用与 **fire-and-forget** 模式（零超时，不等完成）均**保留**副本（调试器可能仍在读取，且无完成点可归因）。副本唯一命名，`create_new` 不覆盖既有文件。文件不可打开（缺失/权限）或副本写入失败 → 回退 `DO` 原路径（由 T32 报告其自身错误，保持既有行为）。真实存在的**非常规文件**（FIFO、目录、设备）与超过 `MAX_SCRIPT_BYTES = 16 MiB` 的文件在读取前即拒绝（`ValueError`，不会阻塞 worker）。成功文本仍报**原始** `script_path`。成功文本在两种模式下相同；哨兵行与消息排干**仅等待模式**执行（fire-and-forget 在 `DO` 响应被消费前即返回，没有可归因的完成点，故不发送哨兵、不排干消息）；CRLF 副本清理仅等待模式成功时发生（见上）。
 
 文件读取在 `spawn_blocking` 中、且在持有实例连接锁之前完成；头部校验与 CRLF 副本同样不占用连接锁。
 
@@ -1582,9 +1582,9 @@ skill 脚本（见下方"strict 门控"）。
   parse 消息），同样不发送任何请求；
 - `"strict": true` → 继续执行。
 
-门控在分派层预检（默认实例的死会话重拨前也重复该门）：被拒绝的调用不会
-建立会话（连接握手与 `T32_Attach` 也不会发送）；空槽默认实例不拨号，仍按
-未连接优先级处理。
+门控在分派层预检（非默认实例在惰性连接之前、默认实例在死会话重拨之前均
+重复该门）：被拒绝的调用不会建立会话（连接握手与 `T32_Attach` 也不会发送）；
+空槽默认实例不拨号，仍按未连接优先级处理。
 
 非 `strict` 策略（`unrestricted`）不做该门控；`readonly` 策略在分派层
 即拒绝本工具（Practice 类）。

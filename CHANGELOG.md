@@ -37,7 +37,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   进程内单调计数器赋值），槽内会话已被替换（死会话重拨或显式 connect/
   disconnect）时不再向无关的新会话发送 `SNOOPer.OFF`；身份不匹配静默跳过
   （不报错、不改变成功路径与同会话取消清理的既有行为），`Drop` 保持
-  panic-free（无 runtime handle 或 spawn 失败时 `tracing::warn!` 后返回）。
+  panic-free（无 runtime handle 时 `tracing::warn!` 后返回）。
 - `get_practice_macro` 的 3 秒轮询窗口现在真正生效：每次 `T32_GetMessage`
   （`0x76`）等待都以 `tokio::time::timeout` 按剩余窗口限时，单个消息响应被
   延迟（模拟/硬件停顿）时不再阻塞到客户端级超时（默认 60 秒）才报错；超时
@@ -55,8 +55,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   返回 `RuntimeError(not connected)`、不惰性连接，`connect`/`disconnect`/
   `manage_instances` 依旧不经过重拨路径。显式默认端口 `connect` 成功安装
   会话后清除 autoconnect 取消标志（新增
-  `InstanceRegistry::rearm_autoconnect`），其后启动的后台自动连接不再因
-  一次显式 `disconnect` 的取消而永久失效；`disconnect` 的取消行为不变。
+  `InstanceRegistry::rearm_autoconnect`）。今天没有生产调用者会借这个清除重启
+  5 秒后台重试：`main` 只在启动时 spawn 一次自动连接任务，该任务成功（或被
+  取消）后即退出，因此清除取消标志只对**之后**新 spawn 的自动连接任务
+  （如未来的重启逻辑或测试）有效果；断开后真正生效的恢复路径是上述死会话
+  重拨。`disconnect` 的取消行为不变。
   默认端口重拨前先重复执行“确定拒绝”的策略参数门（`strict` 下的
   `get_system_info.include_registers`、非 `"strict": true` 技能脚本头部）：
   被策略拒绝的调用不再拨号或发送任何 RCL 请求（与
@@ -95,7 +98,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `snoop_pc` 修复无前导 `-` 的无符号记录列错位（按首个 `*` 偏移差对齐），并在
     采样等待被取消或 `SNOOPer.OFF` 失败时由 Drop 守卫异步尽力补发 `SNOOPer.OFF`。
   - `run_practice_script`/`run_skill_script`：LF→CRLF 副本在等待与 fire-and-forget
-    模式下均保留（避免 T32 `DO` 响应早于读取完副本的竞态）；消息排干移除“连续重复
+    模式下均先保留（避免 T32 `DO` 响应早于读取完副本的竞态）——等待模式成功后
+    的尽力删除由下方“脚本消息排干与临时副本清理”条目取代；消息排干移除“连续重复
     即收敛”提前结束（会漏掉之后的错误行）；strict 预检在惰性连接前把非法脚本头
     报为 `ValueError`；技能脚本解析复用与发现一致的直接普通文件遍历。
   - 内存读写入口在任何 RCL 请求前校验 32 位地址范围；请求发送 future 在等待响应
