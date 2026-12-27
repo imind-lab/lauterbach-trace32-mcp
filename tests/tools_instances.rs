@@ -545,6 +545,192 @@ async fn explicit_disconnect_cancels_a_dialing_autoconnect() {
 }
 
 #[tokio::test]
+async fn default_instance_redials_a_dead_session() {
+    // An explicit `connect` on the default port installs the session (the
+    // documented contract keeps dispatch from dialing an *empty* default
+    // slot); the response of the first `get_state` then times out and
+    // closes the transport, and the follow-up call must redial through the
+    // dispatch layer instead of failing forever. The short client timeout
+    // keeps the test fast.
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let default_port = listener.local_addr().unwrap().port();
+    let accepts = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&accepts);
+    let drop_first = Arc::new(tokio::sync::Notify::new());
+    let dropper = Arc::clone(&drop_first);
+    let mock = tokio::spawn(async move {
+        // First session: complete the handshake/attach, then go silent on
+        // every request so the response timeout kills the session. The
+        // stream is dropped only after the test consumed the timed-out
+        // response, so the dead client stays in the slot until the redial.
+        let (mut stream, _) = listener.accept().await.unwrap();
+        seen.fetch_add(1, Ordering::SeqCst);
+        tcp_handshake(&mut stream).await;
+        while let Some((_, body)) = try_read_tcp_frame(&mut stream).await {
+            let request = parse_request(&body);
+            if request.command == 0x71 {
+                stream
+                    .write_all(&response_frame(request.id, 0, &[]))
+                    .await
+                    .ok();
+                break;
+            }
+        }
+        dropper.notified().await;
+        drop(stream);
+
+        // Replacement session for the dispatch redial.
+        let (mut stream, _) = listener.accept().await.unwrap();
+        seen.fetch_add(1, Ordering::SeqCst);
+        tcp_handshake(&mut stream).await;
+        while let Some((_, body)) = try_read_tcp_frame(&mut stream).await {
+            let request = parse_request(&body);
+            let (status, payload) = if request.command == 0x71 {
+                (0, Vec::new())
+            } else {
+                state_responder(&request)
+            };
+            stream
+                .write_all(&response_frame(request.id, status, &payload))
+                .await
+                .ok();
+        }
+    });
+
+    let mut config = test_config(default_port, Vec::new());
+    config.timeout = Duration::from_millis(300);
+    let client = connect_server(config).await;
+
+    // The explicit connect installs the default session (accept #1).
+    let connected = text_of(&call_raw(&client, "connect", json!({})).await);
+    assert_eq!(connected, "Connected to TRACE32 debugger.");
+    assert_eq!(accepts.load(Ordering::SeqCst), 1);
+
+    // The first `get_state` never gets an answer and fails; the exact
+    // category depends on when the read notices the closure, but both
+    // outcomes leave the dead client in the slot.
+    let payload = call_err(&client, "get_state", json!({})).await;
+    assert!(
+        payload["error"] == json!("TimeoutError")
+            || payload["error"] == json!("ApiConnectionError"),
+        "{payload}"
+    );
+
+    // The dead default session is gone: let the mock drop it, then the next
+    // call must redial through the dispatch layer and answer.
+    drop_first.notify_one();
+    let value = call(&client, "get_state", json!({})).await;
+    assert_eq!(value, json!({"state": 2, "state_name": "stopped"}));
+    assert_eq!(
+        accepts.load(Ordering::SeqCst),
+        2,
+        "the default slot must be redialed after a dead session"
+    );
+
+    // The redialed session is reused like any live one.
+    let value = call(&client, "get_state", json!({})).await;
+    assert_eq!(value, json!({"state": 2, "state_name": "stopped"}));
+    assert_eq!(accepts.load(Ordering::SeqCst), 2);
+
+    client.cancel().await.expect("cancel client");
+    mock.abort();
+}
+
+#[tokio::test]
+async fn connect_rearms_autoconnect_after_an_explicit_disconnect() {
+    // An explicit default-port `disconnect` cancels the background
+    // autoconnect, and the flag is one-way: without a re-arm, an autoconnect
+    // started later stays dead until the next process start. The explicit
+    // default-port `connect` must clear it.
+    //
+    // Sequence: one autoconnect is cancelled by an explicit disconnect; a
+    // second explicit connect re-arms; a *fresh* autoconnect task started
+    // afterwards must survive (it only finds a live slot, which proves it
+    // passed the cancellation checks and dialled).
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let default_port = listener.local_addr().unwrap().port();
+    let accepts = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&accepts);
+    let mock = tokio::spawn(async move {
+        // Serve every accepted session with the standard responder.
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                return;
+            };
+            seen.fetch_add(1, Ordering::SeqCst);
+            tokio::spawn(async move {
+                tcp_handshake(&mut stream).await;
+                while let Some((_, body)) = try_read_tcp_frame(&mut stream).await {
+                    let request = parse_request(&body);
+                    let (status, payload) = state_responder(&request);
+                    stream
+                        .write_all(&response_frame(request.id, status, &payload))
+                        .await
+                        .ok();
+                }
+            });
+        }
+    });
+
+    let (server_transport, client_transport) = tokio::io::duplex(4096);
+    let server = T32Server::new(test_config(default_port, Vec::new()));
+    // A second server handle keeps the autoconnect spawnable after the
+    // first one is moved into the serve task.
+    let reserver = server.clone();
+    tokio::spawn(async move {
+        if let Ok(server) = rmcp::serve_server(server, server_transport).await {
+            let _ = server.waiting().await;
+        }
+    });
+    let client = ClientConfig::default()
+        .serve(client_transport)
+        .await
+        .expect("client initializes");
+
+    // The background autoconnect installs the default session.
+    reserver.spawn_autoconnect();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let result = call_raw(&client, "get_state", json!({})).await;
+            if result.is_error != Some(true) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("autoconnect installs a session");
+
+    // An explicit default-port disconnect cancels the autoconnect.
+    let disconnected = text_of(&call_raw(&client, "disconnect", json!({})).await);
+    assert_eq!(disconnected, "Disconnected from TRACE32 debugger.");
+
+    // The explicit default-port connect re-arms the cancellation flag.
+    let connected = text_of(&call_raw(&client, "connect", json!({})).await);
+    assert_eq!(connected, "Connected to TRACE32 debugger.");
+    let value = call(&client, "get_state", json!({})).await;
+    assert_eq!(value, json!({"state": 2, "state_name": "stopped"}));
+
+    // A fresh autoconnect task started after the re-arm must survive: it
+    // dials the (still occupied) default slot, finds a live session, and
+    // releases its duplicate. Reaching the mock at all proves the flag was
+    // cleared -- with the stale cancellation the task exits at its first
+    // check without dialling.
+    let before = accepts.load(Ordering::SeqCst);
+    reserver.spawn_autoconnect();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while accepts.load(Ordering::SeqCst) <= before {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the re-armed autoconnect must survive the cancelled flag");
+
+    client.cancel().await.expect("cancel client");
+    mock.abort();
+}
+
+#[tokio::test]
 async fn connect_port_selects_the_instance_slot() {
     let mock = spawn_mock(state_responder).await;
     let default_port = unused_port().await;

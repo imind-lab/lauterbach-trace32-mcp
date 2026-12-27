@@ -32,6 +32,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Cargo.toml` 的版本打包，不创建 release。
 
 ### Fixed
+- 默认实例会话恢复与 autoconnect 重新武装：默认端口槽内会话因连接级错误
+  （如超时后传输关闭）死亡时，普通工具调用现在与
+  `manage_instances` connect 动作/非默认实例的惰性路径一致，自动重拨替换
+  死会话，不再无限期失败直到手动 `connect`；空槽默认实例仍按既有契约直接
+  返回 `RuntimeError(not connected)`、不惰性连接，`connect`/`disconnect`/
+  `manage_instances` 依旧不经过重拨路径。显式默认端口 `connect` 成功安装
+  会话后清除 autoconnect 取消标志（新增
+  `InstanceRegistry::rearm_autoconnect`），其后启动的后台自动连接不再因
+  一次显式 `disconnect` 的取消而永久失效；`disconnect` 的取消行为不变。
 - `run_until` 仅在 halted PC 等于请求的 `target` 时返回 `reached=true`；因其他
   断点提前停住时返回 `reached=false`、`status="stopped_elsewhere"` 与断点清理
   指引，不再把历史遗留断点的命中误报为到达目标（数字地址按值比较，符号先查

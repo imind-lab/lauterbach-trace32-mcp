@@ -397,12 +397,12 @@ impl ServerHandler for T32Server {
             ClientSlot::attach(port, slot, Arc::clone(&self.registry))
         };
 
-        // Non-default instances connect on first use. The slot guard is held
-        // across `RclClient::connect` so concurrent first calls share one
-        // session; the registry guard is not held here. `connect`,
-        // `disconnect`, and `manage_instances` own their connection state and
-        // must never trigger the lazy path.
-        if port != self.config.port && !manages_own_connection(name) {
+        // Instances connect on first use, and dead sessions are redialed.
+        // The slot guard is held across `RclClient::connect` so concurrent
+        // first calls share one session; the registry guard is not held
+        // here. `connect`, `disconnect`, and `manage_instances` own their
+        // connection state and must never trigger the lazy path.
+        if !manages_own_connection(name) {
             let (host, protocol, timeout) = {
                 let registry = self.registry.lock().await;
                 registry.target(port)
@@ -411,8 +411,17 @@ impl ServerHandler for T32Server {
             // A dead session -- a connection-level failure closed its
             // transport -- is treated like an empty slot: the call redials
             // instead of failing until someone runs `connect`. The dead
-            // client keeps its slot until the new dial succeeds.
-            if guard.as_ref().is_none_or(|existing| existing.is_closed()) {
+            // client keeps its slot until the new dial succeeds. On the
+            // default port only a dead session is redialed; an empty
+            // default slot stays `RuntimeError(not connected)` (the
+            // documented no-lazy-dial contract), while a non-default port
+            // dials even from an empty slot.
+            let needs_dial = if port == self.config.port {
+                guard.as_ref().is_some_and(|existing| existing.is_closed())
+            } else {
+                guard.as_ref().is_none_or(|existing| existing.is_closed())
+            };
+            if needs_dial {
                 match RclClient::connect(&host, port, protocol, timeout).await {
                     Ok(connected) => *guard = Some(connected),
                     Err(error) => return Ok(error_result(&error).into()),

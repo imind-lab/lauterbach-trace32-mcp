@@ -138,6 +138,18 @@ pub fn connect(context: ToolContext, arguments: Value) -> ToolFuture {
                 let _ = old.disconnect().await;
             }
         }
+
+        // An explicit default-port `connect` re-arms the background
+        // autoconnect: the earlier `disconnect` cancellation (which stops a
+        // dialer still in flight) must not keep the autoconnect dead for
+        // every later background task once a session exists again.
+        let registry = context.client.registry();
+        {
+            let mut registry = registry.lock().await;
+            if target.port == registry.default_port() {
+                registry.rearm_autoconnect();
+            }
+        }
         Ok(ToolOutput::Text(CONNECTED.to_owned()))
     })
 }

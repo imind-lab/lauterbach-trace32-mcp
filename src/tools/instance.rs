@@ -166,6 +166,18 @@ impl InstanceRegistry {
         self.autoconnect_cancelled.store(true, Ordering::SeqCst);
     }
 
+    /// Re-arm the background autoconnect after an explicit default-port
+    /// `connect` installed a session.
+    ///
+    /// [`Self::cancel_autoconnect`] is one-way: without this, a cancelled
+    /// autoconnect loop stays dead until the next process start even when
+    /// the user reconnects by hand. Clearing the flag lets a background
+    /// task spawned afterwards run again; an already-exited loop is gone
+    /// and no dial is started here.
+    pub(crate) fn rearm_autoconnect(&mut self) {
+        self.autoconnect_cancelled.store(false, Ordering::SeqCst);
+    }
+
     /// The configured default instance port.
     pub fn default_port(&self) -> u16 {
         self.default_port
