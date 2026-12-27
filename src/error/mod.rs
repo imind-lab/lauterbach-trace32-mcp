@@ -126,10 +126,6 @@ pub enum Error {
     #[error("{0}")]
     ScriptPolicy(String),
 
-    /// A response did not match the outstanding request.
-    #[error("TRACE32 messages out of sync, connection broken")]
-    Desync,
-
     /// The operation is not implemented or not supported by the target.
     #[error("{0}")]
     Unsupported(String),
@@ -159,9 +155,6 @@ impl Error {
             // The skill-script gate is a policy decision too: the script is
             // refused because of its declaration, not its arguments.
             Error::ScriptPolicy(_) => "PolicyError",
-            // A mismatched response is an API-level protocol fault; it shares
-            // the generic API category rather than inventing a new one.
-            Error::Desync => "ApiError",
             Error::Unsupported(_) => "NotImplementedError",
         }
     }

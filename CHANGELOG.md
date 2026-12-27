@@ -24,6 +24,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   重导出（`rcl::{RemoteMessage, chunk_len, next_id, TargetState, status_error}`、
   `wire::{FRAME_HEADER, PacketError}`、`model::{TraceRecord, decode_trace_records,
   trace_state_name}`），并移除 `tests/e2e_tools.rs` 中已失效的 `#[allow(dead_code)]`。
+- 删除无构造点的 `Error::Desync` 变体（消息模板 `TRACE32 messages out of sync,
+  connection broken`）及其 `category`/`suggestion`/寄存器降级匹配臂；`ApiError`
+  类别与其余固定文本不变，`docs/tool-spec.md` 不再宣传该不可达类别。
 - release 工作流：macOS runner 由已退役的 `macos-14` 更换为 `macos-15`；新增
   `workflow_dispatch` 仅构建入口（publish 只在 `v*` tag 上运行），手动运行用
   `Cargo.toml` 的版本打包，不创建 release。
@@ -54,6 +57,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - 寄存器探针（`unit`/AArch64）仅缓存明确结果，瞬态失败（target running/down、
     超时、连接错误）不缓存；`write_register` 在目标未返回 `NM` 名时回退请求名；
     `read_all_registers` 对连接级错误整体传播，不再降级为 `null`/省略。
+  - 寄存器探针的瞬态判定不再把每个 `Error::Api` 都当瞬态：FN 族状态 91/92/93
+    （核范围/未找到等目标明确回答）视为可缓存的确定结果，仅未映射状态码保持
+    瞬态，避免确定分类在会话内反复重新探针。
   - `write_variable` 拒绝规范化后为字符串且含控制字符的值；`load_per_file`
     在存在性探测前拒绝解析路径中的控制字符（均返回 `ValueError` 且不发请求）。
   - `snoop_pc` 修复无前导 `-` 的无符号记录列错位（按首个 `*` 偏移差对齐），并在

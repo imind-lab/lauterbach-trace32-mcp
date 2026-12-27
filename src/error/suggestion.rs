@@ -174,7 +174,7 @@ pub fn from_message(message: &str) -> Option<&'static str> {
     // "halt was rejected while the target is running: …". This pattern must
     // be checked BEFORE "target running" (which would advise "Call 'break_'
     // first" — the very action that just failed) and before the generic
-    // Api/Desync default (the connection is healthy in this failure mode).
+    // ApiError default (the connection is healthy in this failure mode).
     if lower.contains("halt was rejected") {
         return Some(
             "The Break command was rejected even though the target reports running — the core \
@@ -272,9 +272,7 @@ fn default_for(err: &Error) -> &'static str {
              configuration, then report the failure. If you just attached without reset, \
              do not fall back to a cold reset/UP without user approval."
         }
-        Error::Api { .. } | Error::Desync => {
-            "Connection state may be stale. Try calling 'ping' or reconnecting."
-        }
+        Error::Api { .. } => "Connection state may be stale. Try calling 'ping' or reconnecting.",
         Error::Timeout(_) => {
             "The operation did not finish in time; check whether the target is halted."
         }

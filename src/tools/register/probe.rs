@@ -9,20 +9,27 @@ use super::codec::{RegisterUnit, unit_from_probes};
 /// rather than a definitive answer from the target.
 ///
 /// Probe outcomes are cached for the session, so a timeout, dropped
-/// connection, target-running/down rejection, or unknown API status must
-/// never be recorded as "this register is CPU": a later call after the
-/// transient condition clears would otherwise stay misclassified until the
-/// connection is redialed.
-fn is_transient_probe_error(error: &Error) -> bool {
+/// connection, or target-running/down rejection must never be recorded as
+/// "this register is CPU": a later call after the transient condition clears
+/// would otherwise stay misclassified until the connection is redialed.
+///
+/// Everything else is a stable answer and is cacheable. That includes the
+/// function-specific API statuses `91`/`92`/`93` (`FN2` core range, `FN3`
+/// not found, `FN4`): the target answered them for this exact register
+/// expression, and the answer does not change while the session lives. Only
+/// other unmapped `Error::Api` codes stay transient, because nothing proves
+/// the next probe would be answered the same way.
+pub(crate) fn is_transient_probe_error(error: &Error) -> bool {
     if matches!(
         error,
-        Error::Connection(_)
-            | Error::Timeout(_)
-            | Error::Desync
-            | Error::NotConnected
-            | Error::Api { .. }
+        Error::Connection(_) | Error::Timeout(_) | Error::NotConnected
     ) {
         return true;
+    }
+    if let Error::Api { code, .. } = error {
+        // `91..=93` are the function-specific `FN2..FN4` markers the target
+        // answers for this register expression; they are stable answers.
+        return !matches!(code, 91..=93);
     }
     let text = error.to_string().to_lowercase();
     [
@@ -135,5 +142,60 @@ pub(crate) async fn target_is_aarch64(client: &mut RclClient) -> bool {
             }
             false
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_transient_probe_error;
+    use crate::error::Error;
+
+    /// The FN-family API statuses (`FN2` core range, `FN3` not found, `FN4`)
+    /// are stable answers from the target and must stay cacheable; treating
+    /// every `Error::Api` as transient (the previous behaviour) kept the
+    /// register unit/ISA probes from ever caching a definitive result.
+    #[test]
+    fn fn_family_api_statuses_are_definitive_outcomes() {
+        for code in [91u8, 92, 93] {
+            assert!(
+                !is_transient_probe_error(&Error::Api { code, detail: None }),
+                "status {code} is a definitive target answer"
+            );
+        }
+    }
+
+    /// An unmapped status proves nothing about the next probe, so it stays
+    /// transient; so do every transport and target-state condition.
+    #[test]
+    fn transport_and_target_state_conditions_stay_transient() {
+        assert!(is_transient_probe_error(&Error::Api {
+            code: 200,
+            detail: Some("unexpected reply".into())
+        }));
+        assert!(is_transient_probe_error(&Error::Connection(
+            "socket closed".into()
+        )));
+        assert!(is_transient_probe_error(&Error::Timeout("late".into())));
+        assert!(is_transient_probe_error(&Error::NotConnected));
+        assert!(is_transient_probe_error(&Error::Function(
+            "target running (T32_ERR_STD_RUNNING)".into()
+        )));
+        assert!(is_transient_probe_error(&Error::Function(
+            "target not running (T32_ERR_STD_NOTRUNNING)".into()
+        )));
+        assert!(is_transient_probe_error(&Error::Function(
+            "T32_ERR_STD_FATAL (255)".into()
+        )));
+    }
+
+    /// Register-level answers about the register itself are definitive.
+    #[test]
+    fn register_family_answers_are_cacheable() {
+        assert!(!is_transient_probe_error(&Error::RegisterNotFound(
+            "ESR_EL1".into()
+        )));
+        assert!(!is_transient_probe_error(&Error::RegisterParameter(
+            "the requested core id exceeds the number of cores on this target".into()
+        )));
     }
 }

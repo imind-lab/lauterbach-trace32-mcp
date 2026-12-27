@@ -1066,7 +1066,7 @@ The stable error categories are:
 | `SymbolError` | Symbol lookup failed | Load debug symbols first |
 | `VariableError` | Variable access failed | Load symbols and halt the target |
 | `PracticeError` | CMM script failure | Check the script path and PRACTICE syntax |
-| `ApiError` | Unmapped TRACE32 status / desynchronized response | Try `ping` or reconnect |
+| `ApiError` | Unmapped TRACE32 status | Try `ping` or reconnect |
 | `TimeoutError` | Operation deadline exceeded | Check whether the target is halted |
 | `ValueError` | Missing, malformed, or out-of-range argument | Check the tool's input schema |
 | `NotImplementedError` | Unsupported operation | No suggestion is added |

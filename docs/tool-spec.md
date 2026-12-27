@@ -97,7 +97,7 @@
 | `SymbolError` | 符号查询失败 | `TRACE32 symbol query failed: {0}` | 固定文本 |
 | `VariableError` | 变量访问失败 | `TRACE32 variable access failed: {0}` | 固定文本 |
 | `PracticeError` | PRACTICE 宏/CMM 失败 | `TRACE32 PRACTICE error: {0}` | 固定文本 |
-| `ApiError` | 通用 API 错误、协议失步 | `TRACE32 API error {code}: {msg}` / `TRACE32 messages out of sync, connection broken` | 固定文本 |
+| `ApiError` | 通用 API 错误（无专用映射的状态码） | `TRACE32 API error {code}: {msg}` | 固定文本 |
 | `TimeoutError` | 阻塞操作超时 | `TRACE32 operation timed out: {0}` | 固定文本 |
 | `ValueError` | 工具入参错误 | `Invalid arguments: {0}` | 固定文本 |
 | `PolicyError` | 执行策略禁止该工具、strict 策略拒绝 skill 脚本，或 strict 策略按参数名拒绝 `get_system_info.include_registers`（服务端门控，见 §执行策略） | `tool '{name}' is disabled by the '{policy}' execution policy` / `tool 'get_system_info.include_registers' is disabled by the 'strict' execution policy` / `script '<skill>/<script>' is disabled by the 'strict' execution policy: declare "strict": true in its header` | 固定文本 |
@@ -650,7 +650,6 @@ TRACE32 PRACTICE error: {detail}
 TRACE32 API error {code}: {detail}
 TRACE32 operation timed out: {detail}
 Invalid arguments: {detail}
-TRACE32 messages out of sync, connection broken
 target running (T32_ERR_STD_RUNNING)
 target not running (T32_ERR_STD_NOTRUNNING)
 access timeout, target running
@@ -1841,14 +1840,14 @@ JSON 数组，每项为 `read_register` 的寄存器对象（`core`/`value` 等�
 [{"core":0,"name":"PC","unit":"CPU","value":389504},{"fvalue":1.5,"name":"F0","unit":"FPU"}]
 ```
 
-未指定 `unit` 时，单个寄存器读取失败的元素为 `null`（保留槽位，使部分枚举可与完整枚举区分）；指定 `unit` 时，读取失败的寄存器单元未知，无法证明属于所请求单元，因此**省略**而不放入 `null`——过滤结果只含寄存器对象。但连接级错误（`Connection`/`Timeout`/`Desync`/`NotConnected`）不按单寄存器降级，而是终止并传播整个调用。
+未指定 `unit` 时，单个寄存器读取失败的元素为 `null`（保留槽位，使部分枚举可与完整枚举区分）；指定 `unit` 时，读取失败的寄存器单元未知，无法证明属于所请求单元，因此**省略**而不放入 `null`——过滤结果只含寄存器对象。但连接级错误（`Connection`/`Timeout`/`NotConnected`）不按单寄存器降级，而是终止并传播整个调用。
 
 **错误**
 
 - 未连接 → `RuntimeError`
 - `unit` 非法 → `ValueError`（`invalid register unit ...`）；`core` 越界（> 32767）→ `ValueError`
 - 寄存器枚举失败（族 Register）→ `RegisterError`；其他状态按映射
-- 枚举或读取寄存器时遇到连接级错误（`ApiConnectionError`/`TimeoutError`/`Desync`/`RuntimeError` 未连接）→ 原样传播整个调用，不降级为空值
+- 枚举或读取寄存器时遇到连接级错误（`ApiConnectionError`/`TimeoutError`/`RuntimeError` 未连接）→ 原样传播整个调用，不降级为空值
 
 **副作用**：无。
 

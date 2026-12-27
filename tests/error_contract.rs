@@ -45,6 +45,11 @@ fn suggestion_for(detail: &str) -> String {
     suggestion(&Error::Command(detail.to_owned()))
 }
 
+/// The frozen `strict` policy denial for a skill script header gate
+/// (`Error::ScriptPolicy` carries this text verbatim as its message).
+const STRICT_DENIAL: &str = "script 'demo/nohdr' is disabled by the 'strict' execution policy: \
+                             declare \"strict\": true in its header";
+
 #[test]
 fn not_connected_is_runtime_error_with_frozen_message() {
     let err = Error::NotConnected;
@@ -288,10 +293,25 @@ fn every_variant_carries_the_frozen_category_name() {
         ),
         (Error::Timeout(String::new()), "TimeoutError"),
         (Error::InvalidArgument(String::new()), "ValueError"),
-        (Error::Desync, "ApiError"),
+        // Policy/ScriptPolicy gates: the category contract also covers the
+        // two server-side policy variants (their suggestions are pinned
+        // below and in tools_policy.rs / tools_skills.rs).
+        (
+            Error::Policy("read_register".into(), "strict".into()),
+            "PolicyError",
+        ),
+        (
+            Error::ScriptPolicy("skill/scripts/x.cmm".into()),
+            "PolicyError",
+        ),
         (Error::Unsupported(String::new()), "NotImplementedError"),
     ];
 
+    // The table must stay in sync with the `Error` enum: a variant that is
+    // added without a category/suggestion row here would silently drop out of
+    // this contract. The unreachable arms below therefore make the match
+    // non-exhaustive, so every future variant is a compile error until it is
+    // covered.
     for (err, expected) in cases {
         assert_eq!(&category(err), expected);
         if matches!(err, Error::Unsupported(_)) {
@@ -304,6 +324,28 @@ fn every_variant_carries_the_frozen_category_name() {
                 !suggestion(err).is_empty(),
                 "{expected} must carry a non-empty suggestion"
             );
+        }
+        match err {
+            Error::NotConnected
+            | Error::Connection(_)
+            | Error::Command(_)
+            | Error::Function(_)
+            | Error::MemoryRead(_)
+            | Error::MemoryWrite(_)
+            | Error::Register(_)
+            | Error::RegisterNotFound(_)
+            | Error::RegisterParameter(_)
+            | Error::Breakpoint(_)
+            | Error::BreakpointAddress(_)
+            | Error::Symbol(_)
+            | Error::Variable(_)
+            | Error::Practice(_)
+            | Error::Api { .. }
+            | Error::Timeout(_)
+            | Error::InvalidArgument(_)
+            | Error::Policy(..)
+            | Error::ScriptPolicy(_)
+            | Error::Unsupported(_) => {}
         }
     }
 }
@@ -386,9 +428,11 @@ fn every_variant_carries_the_frozen_message_template() {
             "Invalid arguments: length is missing",
         ),
         (
-            Error::Desync,
-            "TRACE32 messages out of sync, connection broken",
+            Error::Policy("read_register".into(), "strict".into()),
+            "tool 'read_register' is disabled by the 'strict' execution policy",
         ),
+        // The frozen strict-skill denial text (see tools_skills.rs).
+        (Error::ScriptPolicy(STRICT_DENIAL.to_owned()), STRICT_DENIAL),
         (Error::Unsupported("not available".into()), "not available"),
     ];
 
@@ -457,16 +501,24 @@ fn base_suggestions_match_the_frozen_texts() {
             "Connection state may be stale. Try calling 'ping' or reconnecting.",
         ),
         (
-            Error::Desync,
-            "Connection state may be stale. Try calling 'ping' or reconnecting.",
-        ),
-        (
             Error::Timeout("x".into()),
             "The operation did not finish in time; check whether the target is halted.",
         ),
         (
             Error::InvalidArgument("x".into()),
             "Check the tool's input schema and retry.",
+        ),
+        (
+            Error::Policy("read_register".into(), "strict".into()),
+            "The server runs with the 'strict' execution policy. This tool is not in the \
+             policy's allowed set; start the server with --execution-policy unrestricted (or \
+             another policy that includes it) to enable it.",
+        ),
+        (
+            Error::ScriptPolicy(STRICT_DENIAL.to_owned()),
+            "The 'strict' execution policy only runs skill scripts whose header declares \
+             \"strict\": true. Start the server with --execution-policy unrestricted or add \
+             the declaration to the script header.",
         ),
     ];
 

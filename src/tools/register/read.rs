@@ -170,7 +170,7 @@ pub(crate) async fn all_registers_value(
             Err(error)
                 if matches!(
                     error,
-                    Error::Connection(_) | Error::Timeout(_) | Error::Desync | Error::NotConnected
+                    Error::Connection(_) | Error::Timeout(_) | Error::NotConnected
                 ) =>
             {
                 return Err(error);
