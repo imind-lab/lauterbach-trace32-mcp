@@ -266,7 +266,7 @@ impl RclClient {
     ///
     /// Unique per [`Self::connect`]; comparison lets callers verify that the
     /// client they captured is still the one in a slot (advisory only).
-    pub fn session_id(&self) -> u64 {
+    pub(crate) fn session_id(&self) -> u64 {
         self.session_id
     }
 
