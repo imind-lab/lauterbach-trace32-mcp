@@ -461,10 +461,10 @@ Return `{state, state_name}`:
 
 | Code | Name | Meaning |
 |---|---|---|
-| 0 | `stopped` | Target stopped |
-| 1 | `running` | Executing |
-| 2 | `halted` | Stopped at a breakpoint |
-| 3 | `background_running` | Executing in background mode |
+| 0 | `down` | Target switched off / not running |
+| 1 | `bootstall` | Boot stall (x86 only) |
+| 2 | `stopped` | Target stopped |
+| 3 | `running` | Executing |
 
 Other codes are returned as `state_<n>`.
 

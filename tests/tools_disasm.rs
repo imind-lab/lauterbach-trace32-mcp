@@ -13,6 +13,7 @@ fn is_aarch64_cpu_matches_aarch64_family_names() {
         "Cortex-A53",
         "cortex-a55",
         "CORTEX-A57",
+        "Cortex-A73",
         "Cortex-A76",
         "Cortex-A77",
         "Cortex-A710",

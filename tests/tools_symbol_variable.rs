@@ -266,6 +266,36 @@ fn write_variable_keeps_integers_beyond_64_bits_verbatim() {
 }
 
 #[test]
+fn write_variable_keeps_integers_beyond_i128_verbatim() {
+    // A decimal integer literal wider than i128 (~39 digits) fails parse_int
+    // and would otherwise be rewritten through the lossy f64 branch; it must
+    // stay verbatim so TRACE32's own arithmetic sees the exact digits.
+    let big_decimal = format!("{}{}", "9".repeat(60), "1".repeat(0));
+    let normalized = normalize_write_value(&json!(big_decimal.clone()));
+    assert_eq!(normalized, json!(big_decimal));
+    assert_eq!(assignment_text(&normalized), big_decimal);
+
+    // A negative beyond-i128 literal stays verbatim too.
+    let negative = format!("-{}", "9".repeat(60));
+    let normalized = normalize_write_value(&json!(negative.clone()));
+    assert_eq!(normalized, json!(negative));
+    assert_eq!(assignment_text(&normalized), negative);
+
+    // A hex literal beyond i128 (40 hex digits = 160 bits) stays verbatim.
+    let big_hex = format!("0x{}", "f".repeat(40));
+    let normalized = normalize_write_value(&json!(big_hex.clone()));
+    assert_eq!(normalized, json!(big_hex));
+    assert_eq!(assignment_text(&normalized), big_hex);
+
+    // Negative path: a float-looking string is NOT an integer literal, so it
+    // must still normalize to a number (the helper must not over-capture).
+    assert_eq!(normalize_write_value(&json!("2.5")), json!(2.5));
+    assert_eq!(normalize_write_value(&json!("1e3")), json!(1000.0));
+    // And a malformed integer stays verbatim (unchanged behavior).
+    assert_eq!(normalize_write_value(&json!("1_000")), json!("1_000"));
+}
+
+#[test]
 fn write_variable_normalizes_float_strings_after_integer_parsing() {
     assert_eq!(normalize_write_value(&json!("2.5")), json!(2.5));
     assert_eq!(normalize_write_value(&json!("-0.25")), json!(-0.25));

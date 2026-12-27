@@ -441,6 +441,95 @@ async fn get_window_content_rejects_bad_print_code() {
 }
 
 #[tokio::test]
+async fn get_window_content_clamps_the_snooper_list_read_to_the_safe_cap() {
+    // `SNOOPer.List` is the window whose large read crashed T32 R.2023.02
+    // (docs/live-verification-report.md §22.4: `requested=16000` over this
+    // very tool took t32marm.exe down with exception 0xc0000409 and left the
+    // PODBUS session locked). The accepted range and the frozen error message
+    // are unchanged; only the value sent on the wire is capped.
+    let (listener, port) = bind_tcp().await;
+    let server = run_server(listener, |request| {
+        assert_eq!((request.command, request.option), (0x74, 0x70));
+        assert_eq!(
+            request.body[0] as usize,
+            15 + "SNOOPer.List".len(),
+            "length byte"
+        );
+        // The clamped send value, not the requested 16000.
+        assert_eq!(
+            &request.body[4..8],
+            &4096u32.to_le_bytes(),
+            "SNOOPer.List requested clamped to 4096"
+        );
+        assert_eq!(&request.body[8..12], &0u32.to_le_bytes(), "offset");
+        assert_eq!(&request.body[16..29], b"SNOOPer.List\0", "command");
+        // A reply that fills the clamped read: paging must be reported so the
+        // caller keeps asking with a larger `offset`.
+        let mut payload = (4095u32).to_le_bytes().to_vec();
+        payload.extend_from_slice(&vec![0x61; 4095]);
+        Some((0, payload))
+    })
+    .await;
+
+    let context = connected_context(port).await;
+    let output = call(
+        "get_window_content",
+        &context,
+        json!({"command": "SNOOPer.List", "requested": 16000}),
+    )
+    .await
+    .expect("get_window_content must accept requested=16000");
+    let value = json_output(output);
+    assert_eq!(value["command"], json!("SNOOPer.List"));
+    assert_eq!(value["bytes_read"], json!(4095));
+    assert_eq!(
+        value["truncated"],
+        json!(true),
+        "truncated is computed against the clamped send value"
+    );
+
+    let mut client = disconnect(&context).await;
+    client.disconnect().await.unwrap();
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn get_window_content_leaves_other_window_commands_at_the_frame_cap() {
+    // Guard against over-clamping: the 4096 cap belongs to `SNOOPer.List`
+    // only. Any other window command keeps the single-frame 16000 clamp.
+    let (listener, port) = bind_tcp().await;
+    let server = run_server(listener, |request| {
+        assert_eq!((request.command, request.option), (0x74, 0x70));
+        assert_eq!(
+            &request.body[4..8],
+            &16000u32.to_le_bytes(),
+            "a non-SNOOPer.List command is not clamped to 4096"
+        );
+        assert_eq!(&request.body[16..21], b"List\0", "command");
+        let mut payload = (5u32).to_le_bytes().to_vec();
+        payload.extend_from_slice(b"hello");
+        Some((0, payload))
+    })
+    .await;
+
+    let context = connected_context(port).await;
+    let output = call(
+        "get_window_content",
+        &context,
+        json!({"command": "List", "requested": 65535}),
+    )
+    .await
+    .expect("a 65535-byte window read of a plain window must succeed");
+    let value = json_output(output);
+    assert_eq!(value["bytes_read"], json!(5));
+    assert_eq!(value["truncated"], json!(false));
+
+    let mut client = disconnect(&context).await;
+    client.disconnect().await.unwrap();
+    server.await.unwrap();
+}
+
+#[tokio::test]
 async fn get_window_content_reports_not_connected_without_a_session() {
     let result = call(
         "get_window_content",

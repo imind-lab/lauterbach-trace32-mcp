@@ -7,11 +7,17 @@
 //! `offset`. The `print_code` selects the text format (ASCII, ASCII with
 //! explicit spaces, ASCII with prompt, CSV, XML). Truncation is reported so
 //! callers can page with a new offset.
+//!
+//! The wire request is clamped to one frame (`WINDOW_REQUESTED_MAX`); the one
+//! exception is `SNOOPer.List`, the window whose 16000-byte read crashed the
+//! debugger in live verification, which is clamped further to the
+//! observed-safe `SNOOP_SEND_CAP` — the same cap `snoop_pc` applies.
 
 use serde_json::{Value, json};
 
 use crate::error::Error;
 use crate::tools::args::Args;
+use crate::tools::snoop::{SNOOP_LIST_COMMAND, SNOOP_SEND_CAP};
 use crate::tools::{ToolContext, ToolFuture, ToolOutput};
 
 const WINDOW_COMMAND_MAX: usize = 240;
@@ -83,7 +89,20 @@ pub fn get_window_content(context: ToolContext, arguments: Value) -> ToolFuture 
             ));
         };
 
-        let requested = requested_value.min(WINDOW_REQUESTED_MAX);
+        // `SNOOPer.List` is a plain PRACTICE window command here, but it is
+        // also the window whose large read crashed T32 (see `SNOOP_SEND_CAP`
+        // and docs/live-verification-report.md §22.4), so the generic path
+        // applies the same wire cap its dedicated tool does. The accepted
+        // range and the frozen error message above are unchanged: only the
+        // value sent on the wire is clamped, and `truncated` is computed
+        // against that clamped value so paging with `offset` still works.
+        let is_snoop_list = command.trim().eq_ignore_ascii_case(SNOOP_LIST_COMMAND);
+        let send_cap = if is_snoop_list {
+            SNOOP_SEND_CAP
+        } else {
+            WINDOW_REQUESTED_MAX
+        };
+        let requested = requested_value.min(send_cap);
 
         let (text, bytes_read) = client
             .window_content(&command, requested as u32, offset as u32, print_code)

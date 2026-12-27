@@ -1171,7 +1171,7 @@ async fn trace_state_round_trip() {
 #[tokio::test]
 async fn trace_read_sends_chunked_requests() {
     const RECORD_LEN: usize = 64; // mask 0xFFFF → 16 bits × 4 bytes
-    const PER_CHUNK: u16 = 32; // 2048 / 64 records per request
+    const PER_CHUNK: u16 = 64; // 4096 / 64 records per request
     let total = 3000u16;
 
     let (listener, port) = bind_tcp().await;
@@ -1207,10 +1207,10 @@ async fn trace_read_sends_chunked_requests() {
     let mut client = connect_client(port).await;
     let data = client.trace_read(0, 0, total, 0xFFFF).await.unwrap();
     assert_eq!(data.len(), usize::from(total) * RECORD_LEN);
-    // 94 requests: 93 full chunks of 32 plus a trailing chunk of 24.
+    // 47 requests: 46 full chunks of 64 plus a trailing chunk of 56.
     assert_eq!(data[64..68], [1, 1, 1, 1], "first record bytes");
     let last = data.len() - RECORD_LEN;
-    assert_eq!(data[last..last + 4], [94, 94, 94, 94], "last record bytes");
+    assert_eq!(data[last..last + 4], [47, 47, 47, 47], "last record bytes");
 
     client.disconnect().await.unwrap();
     server.await.unwrap();
@@ -1658,7 +1658,7 @@ async fn read_memory_rejects_lengths_above_16_mib_without_sending() {
 
 #[tokio::test]
 async fn trace_read_stops_on_a_short_response() {
-    // mask 0xFFFF → 64-byte records, 32 per request. Request 96 records:
+    // mask 0xFFFF → 64-byte records, 64 per request. Request 96 records:
     // the first chunk comes back full, the second only ten — the buffer
     // has run out, so the client must keep the whole records that arrived
     // and stop, instead of advancing past records the server never sent.
@@ -1670,9 +1670,9 @@ async fn trace_read_stops_on_a_short_response() {
 
         let (_, body) = read_tcp_frame(&mut stream).await;
         let count = u16::from_le_bytes(body[14..16].try_into().unwrap());
-        assert_eq!(count, 32, "first chunk requests 32 records");
+        assert_eq!(count, 64, "first chunk requests 64 records");
         stream
-            .write_all(&response_frame(1, 0, &vec![1u8; 32 * RECORD_LEN]))
+            .write_all(&response_frame(1, 0, &vec![1u8; 64 * RECORD_LEN]))
             .await
             .unwrap();
 
@@ -1680,7 +1680,7 @@ async fn trace_read_stops_on_a_short_response() {
         let count = u16::from_le_bytes(body[14..16].try_into().unwrap());
         assert_eq!(count, 32, "second chunk requests the remaining 32");
         let start = u32::from_le_bytes(body[6..10].try_into().unwrap());
-        assert_eq!(start, 32, "start advances by the requested chunk");
+        assert_eq!(start, 64, "start advances by the requested chunk");
         stream
             .write_all(&response_frame(2, 0, &vec![2u8; 10 * RECORD_LEN]))
             .await
@@ -1697,7 +1697,7 @@ async fn trace_read_stops_on_a_short_response() {
 
     let mut client = connect_client(port).await;
     let data = client.trace_read(0, 0, 96, 0xFFFF).await.unwrap();
-    assert_eq!(data.len(), 42 * RECORD_LEN, "32 full + 10 short records");
+    assert_eq!(data.len(), 74 * RECORD_LEN, "64 full + 10 short records");
     client.disconnect().await.unwrap();
     server.await.unwrap();
 }

@@ -1421,6 +1421,91 @@ async fn manage_instances_connect_and_disconnect_target_a_port() {
 }
 
 #[tokio::test]
+async fn manage_instances_connect_rearms_autoconnect_for_the_default_port() {
+    // A default-port `manage_instances` connect must clear the one-way
+    // autoconnect cancellation flag, exactly like the `connect` tool: a fresh
+    // autoconnect task started afterwards must survive (it dials the still
+    // occupied default slot and releases its duplicate).
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let default_port = listener.local_addr().unwrap().port();
+    let accepts = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&accepts);
+    let mock = tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                return;
+            };
+            seen.fetch_add(1, Ordering::SeqCst);
+            tokio::spawn(async move {
+                tcp_handshake(&mut stream).await;
+                while let Some((_, body)) = try_read_tcp_frame(&mut stream).await {
+                    let request = parse_request(&body);
+                    let (status, payload) = state_responder(&request);
+                    stream
+                        .write_all(&response_frame(request.id, status, &payload))
+                        .await
+                        .ok();
+                }
+            });
+        }
+    });
+
+    let (server_transport, client_transport) = tokio::io::duplex(4096);
+    let server = T32Server::new(test_config(default_port, Vec::new()));
+    let reserver = server.clone();
+    tokio::spawn(async move {
+        if let Ok(server) = rmcp::serve_server(server, server_transport).await {
+            let _ = server.waiting().await;
+        }
+    });
+    let client = ClientConfig::default()
+        .serve(client_transport)
+        .await
+        .expect("client initializes");
+
+    // The background autoconnect installs the default session.
+    reserver.spawn_autoconnect();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let result = call_raw(&client, "get_state", json!({})).await;
+            if result.is_error != Some(true) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("autoconnect installs a session");
+
+    // A default-port `manage_instances` disconnect cancels the autoconnect.
+    let disconnected = call(&client, "manage_instances", json!({"action": "disconnect"})).await;
+    assert_eq!(
+        disconnected,
+        json!({"port": default_port, "connected": false})
+    );
+
+    // A default-port `manage_instances` connect re-arms the flag.
+    let connected = call(&client, "manage_instances", json!({"action": "connect"})).await;
+    assert_eq!(connected, json!({"port": default_port, "connected": true}));
+
+    // A fresh autoconnect task started after the re-arm must survive: it dials
+    // the (still occupied) default slot and releases its duplicate. Reaching
+    // the mock proves the flag was cleared.
+    let before = accepts.load(Ordering::SeqCst);
+    reserver.spawn_autoconnect();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while accepts.load(Ordering::SeqCst) <= before {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the re-armed autoconnect must survive the cancelled flag");
+
+    client.cancel().await.expect("cancel client");
+    mock.abort();
+}
+
+#[tokio::test]
 async fn manage_instances_ignores_an_undeclared_instance_argument() {
     // `manage_instances` declares no `instance` argument and addresses
     // instances through `port`; dispatch must ignore a stray `instance`

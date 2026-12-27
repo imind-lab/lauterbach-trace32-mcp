@@ -112,22 +112,39 @@ fn load_hint_text(path: &Path) -> Result<String, String> {
 
 /// List the available resources.
 ///
-/// Documentation entries are limited to regular `*.pdf` files directly inside
-/// `<t32_dir>/pdf` (case-insensitive extension), sorted by filename. A missing
-/// or unreadable `pdf/` directory simply contributes no documentation entries.
-/// When at least one skill root is configured, the `trace32://skills` manifest
-/// and one entry per discovered skill (sorted by name) follow the documents.
-/// The hints resource is always included, last.
+/// Documentation entries are the `*.pdf` files directly inside
+/// `<t32_dir>/pdf` (case-insensitive extension) that [`read`] would serve:
+/// symlinks are followed and the resolved target must stay inside `pdf/` and
+/// be a file, so the listing never under-reports a servable in-directory
+/// symlink nor over-reports an escaping one. Entries are sorted by filename.
+/// A missing or unreadable `pdf/` directory simply contributes no
+/// documentation entries. When at least one skill root is configured, the
+/// `trace32://skills` manifest and one entry per discovered skill (sorted by
+/// name) follow the documents. The hints resource is always included, last.
 pub fn list(config: &Config) -> Vec<Resource> {
     let mut names: Vec<String> = Vec::new();
 
-    if let Ok(entries) = fs::read_dir(config.t32_dir.join("pdf")) {
+    let pdf_dir = config.t32_dir.join("pdf");
+    if let Ok(canonical_pdf_dir) = pdf_dir.canonicalize()
+        && let Ok(entries) = fs::read_dir(&pdf_dir)
+    {
         for entry in entries.flatten() {
             let path = entry.path();
             let is_pdf = path
                 .extension()
                 .is_some_and(|extension| extension.to_string_lossy().eq_ignore_ascii_case("pdf"));
-            if !is_pdf || !entry.file_type().is_ok_and(|kind| kind.is_file()) {
+            if !is_pdf {
+                continue;
+            }
+            // Follow symlinks and require containment, exactly like
+            // `read`: an entry is advertised only when it resolves to a
+            // file inside pdf/, so the listing never under-reports a
+            // servable in-directory symlink nor over-reports an escaping
+            // one.
+            let Ok(canonical) = path.canonicalize() else {
+                continue;
+            };
+            if !canonical.starts_with(&canonical_pdf_dir) || !canonical.is_file() {
                 continue;
             }
             if let Some(name) = path.file_name().and_then(|name| name.to_str()) {

@@ -302,6 +302,56 @@ async fn snoop_pc_drives_the_documented_sequence_and_parses_records() {
 }
 
 #[tokio::test]
+async fn snoop_pc_clamps_the_window_read_to_the_safe_cap() {
+    // A large `requested` is accepted (range 1..=16000) but the value sent on
+    // the wire is clamped to the observed-safe 4096, so a 16000-byte read that
+    // crashed T32 can never be issued.
+    let rows = ["-0000007552* 0*              R:0007799C snoop"];
+    let window = list_window_text(&rows);
+
+    let (listener, port) = bind_tcp().await;
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        tcp_handshake(&mut stream).await;
+        for id in 1..=3 {
+            let (_, body) = read_tcp_frame(&mut stream).await;
+            assert_eq!(body[1], 0x72, "command request");
+            stream.write_all(&response_frame(id, 0, &[])).await.unwrap();
+        }
+        let (_, body) = read_tcp_frame(&mut stream).await;
+        assert_eq!((body[1], body[2]), (0x74, 0x70), "window request");
+        // The clamped send value, not the requested 16000.
+        assert_eq!(
+            &body[4..8],
+            &4096u32.to_le_bytes(),
+            "requested clamped to 4096"
+        );
+        assert_eq!(&body[8..12], &0u32.to_le_bytes(), "offset");
+        stream
+            .write_all(&response_frame(4, 0, &window_payload(&window)))
+            .await
+            .unwrap();
+        stream.shutdown().await.ok();
+    });
+
+    let context = connected_context(port).await;
+    let output = call(
+        "snoop_pc",
+        &context,
+        json!({"duration": 0.1, "requested": 16000}),
+    )
+    .await
+    .expect("snoop_pc must accept requested=16000");
+    let value = json_output(output);
+    // The window only held one record, well under the cap: not truncated.
+    assert_eq!(value["truncated"], json!(false));
+
+    let mut client = disconnect(&context).await;
+    client.disconnect().await.unwrap();
+    server.await.unwrap();
+}
+
+#[tokio::test]
 async fn snoop_pc_reports_an_empty_capture_with_a_note() {
     // The live down-state window: header and separator, then empty rows.
     let rows = ["           *", "           *"];

@@ -3033,7 +3033,7 @@ PowerView 核焦点、目标状态与状态行，以及可选的寄存器快照�
 ```
 
 - `records`：每条含 `status`（恒在）；选中位组对应的字段有值才带，无则省略：`external_data`、`timestamp`（u64）、`phys_addr` / `logical_addr`（渲染为 `0x` + 16 位小写 hex）、`phys_access` / `logical_access`、`data`（字节数组）、`bus_mask`、`cycle_type`（`data`/`program`/`first_cycle`/`breakpoint`/`write` 布尔）、`bus_width`、`port_data`。
-- 请求按 `2048 / 记录字节数` 分块发送；截断的尾部记录被丢弃。分块响应短于请求数（trace 缓冲耗尽）时保留已到的完整记录并提前停止；超长于请求数的响应字节被丢弃。
+- 请求按 `4096 / 记录字节数` 分块发送；截断的尾部记录被丢弃。分块响应短于请求数（trace 缓冲耗尽）时保留已到的完整记录并提前停止；超长于请求数的响应字节被丢弃。
 
 **错误**
 
@@ -3061,8 +3061,8 @@ PowerView 核焦点、目标状态与状态行，以及可选的寄存器快照�
 
 | 参数 | 类型 | 必填 | 默认 | 允许值 / 说明 |
 |---|---|---|---|---|
-| `command` | string | 是 | — | PRACTICE 窗口命令（如 `List`）；≤ 240 字节 |
-| `requested` | integer | 否 | `4096` | 读取字节上限 `1..=65535`（服务端再钳制到 16000——RCL 单帧可携带的窗口字节上限；截断判定依据钳制值） |
+| `command` | string | 是 | — | PRACTICE 窗口命令（如 `List`）；≤ 240 字节。`SNOOPer.List` 见下方“`get_window_content` 同款钳制”：发送值另钳制到 `4096` |
+| `requested` | integer | 否 | `4096` | 读取字节上限 `1..=65535`（服务端再钳制到 16000——RCL 单帧可携带的窗口字节上限；`SNOOPer.List` 另钳制到 4096；截断判定依据钳制值） |
 | `offset` | integer | 否 | `0` | 起始偏移，负数按 0；`0..=4294967295` |
 | `print_code` | string | 否 | `"ascii"` | `ascii` / `asciie` / `asciip` / `csv` / `xml` |
 
@@ -3151,8 +3151,21 @@ docs/live-verification-report.md §22/§23。
 **已知 T32 稳定性观测（2026-12-15）**：T32 R.2023.02 在本机对 `SNOOPer.List`
 窗口以 `requested=16000` 读取（经 `get_window_content` 探针）时出现 `t32marm.exe`
 崩溃（Windows 应用事件异常代码 `0xc0000409`），随后 Remote API 端口关闭；默认
-`requested=4096` 的运行态采样正常。调查期间建议保持默认值，需要更多记录时用
-`offset` 分页而不是加大单次读取。
+`requested=4096` 的运行态采样正常。因此该窗口一律用 `offset` 分页取更多记录，
+不要靠加大单次读取；两个读取入口的发送侧钳制见下两段。
+
+**发送侧钳制（2026-12-28）**：`requested` 的接受范围保持 `1..=16000` 不变（冻结
+错误消息不变），但窗口读取实际发送的值被钳制到观测安全的 `4096`（内部常量
+`SNOOP_SEND_CAP`），因此经 `snoop_pc` 的大 `requested` 不可能再复现上述 T32 崩溃。
+`truncated` 按钳制后的发送值计算。
+
+**`get_window_content` 同款钳制（2026-12-28）**：§22.4 的崩溃请求正是通用的
+`get_window_content` 读取 `SNOOPer.List`，因此该钳制同样覆盖这条路径：`command`
+去空白后按大小写不敏感等于 `SNOOPer.List` 时，窗口读取实际发送的值同样钳制到
+`4096`；其他窗口命令仍按单帧上限钳制到 `16000`（`WINDOW_REQUESTED_MAX`）。
+`get_window_content` 的参数、接受范围（`requested` 为 `1..=65535`）、冻结错误消息
+与结果形状均不变，只有发送值变化；`truncated` 按钳制后的发送值计算，分页仍用
+`offset`（见上一段的稳定性约束）。
 
 **错误**
 

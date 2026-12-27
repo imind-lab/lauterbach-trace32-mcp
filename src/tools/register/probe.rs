@@ -99,14 +99,18 @@ pub(super) async fn probe_unit(client: &mut RclClient, name: &str) -> RegisterUn
 /// T32 answers an unknown register name with register-family status 92
 /// ("function-specific error FN3"), which [`Error::from_status`] maps to
 /// [`Error::RegisterNotFound`]; older paths and mock peers spell it out as
-/// "register not found". Both forms must trigger the fallback — live
-/// verification showed the FN3 form is what real R.2023.02 targets send.
+/// "register not found". Only register-family errors are scanned for that
+/// spelled-out form, so an unrelated error that happens to carry the text
+/// cannot misfire into the fallback.
 pub(super) fn is_register_not_found(error: &Error) -> bool {
-    matches!(error, Error::RegisterNotFound(_))
-        || error
+    match error {
+        Error::RegisterNotFound(_) => true,
+        Error::Register(_) | Error::RegisterParameter(_) => error
             .to_string()
             .to_lowercase()
-            .contains("register not found")
+            .contains("register not found"),
+        _ => false,
+    }
 }
 
 /// Whether the target is an AArch64 (A64) core.
@@ -147,8 +151,38 @@ pub(crate) async fn target_is_aarch64(client: &mut RclClient) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::is_transient_probe_error;
+    use super::{is_register_not_found, is_transient_probe_error};
     use crate::error::Error;
+
+    /// The typed FN3 variant always triggers the fallback.
+    #[test]
+    fn register_not_found_variant_always_triggers_the_fallback() {
+        assert!(is_register_not_found(&Error::RegisterNotFound(
+            "ESR_EL1".into()
+        )));
+    }
+
+    /// Only register-family errors are scanned for the spelled-out form; a
+    /// non-register error carrying the same text must NOT trigger the
+    /// fallback.
+    #[test]
+    fn only_register_family_errors_are_scanned_for_the_spelled_out_form() {
+        // Register family: the spelled-out form triggers the fallback.
+        assert!(is_register_not_found(&Error::Register(
+            "register not found: X29".into()
+        )));
+        // Non-register families: even with the same text, no fallback.
+        assert!(!is_register_not_found(&Error::Api {
+            code: 92,
+            detail: Some("register not found".into())
+        }));
+        assert!(!is_register_not_found(&Error::Function(
+            "register not found".into()
+        )));
+        assert!(!is_register_not_found(&Error::Command(
+            "register not found".into()
+        )));
+    }
 
     /// The FN-family API statuses (`FN2` core range, `FN3` not found, `FN4`)
     /// are stable answers from the target and must stay cacheable; treating

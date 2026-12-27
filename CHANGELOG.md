@@ -10,6 +10,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 ### Changed
+- `read_trace` 现按官方 `LINE_SBLOCK` 的 4096 字节记录数据（`TRACE_READ_BLOCK`）
+  分块发送 `T32_ReadTrace`，取代原先借用的 2048 字节 `MAX_PACKET_SIZE`，大块读取
+  的往返次数减半；截断语义（短响应保留已到的完整记录并停止；超长响应被截断）
+  不变，`MAX_PACKET_SIZE` 仍为 2048（内存传输）。
 - 内部模块化重构（不改变 62 个工具的外部契约与任何可观察行为）：新增 `src/catalog/`
   作为工具元数据的单一有序来源（`ToolSpec` 同时声明名称、描述、参数属性、必填项、
   策略类别与 handler），`schema::all()`、`tools::registry()` 与
@@ -27,11 +31,49 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - 删除无构造点的 `Error::Desync` 变体（消息模板 `TRACE32 messages out of sync,
   connection broken`）及其 `category`/`suggestion`/寄存器降级匹配臂；`ApiError`
   类别与其余固定文本不变，`docs/tool-spec.md` 不再宣传该不可达类别。
+- 文档/注释纠偏（无行为变化）：`README.md` 的 `get_state` 表与
+  `tests/integration_t32.rs` 的状态注释改用官方 `T32_GetState` 语义标签
+  （`0=down`、`1=bootstall`（仅 x86）、`2=stopped`、`3=running`），替换已废弃的
+  `stopped/running/halted/background_running` 映射；与已实现的 `state_name`
+  及其契约测试保持一致。
 - release 工作流：macOS runner 由已退役的 `macos-14` 更换为 `macos-15`；新增
   `workflow_dispatch` 仅构建入口（publish 只在 `v*` tag 上运行），手动运行用
   `Cargo.toml` 的版本打包，不创建 release。
+- 内部健壮性加固（无行为变化）：`Request::encode` 的 Compact/Long16 信封长度
+  字段改用 `checked_add` 计算，与 `object_length` 的既有约定保持一致；溢出分支
+  实际不可达（需 `payload.len()` 接近 `usize::MAX`），所有可达输入的错误值不变
+  （边界守卫测试仍固定 `0x100`/`0x10000`）。四处错误值表达式一并改用
+  `saturating_add`，使不可达分支与 `map_err` 闭包都不再依赖 `+` 在调试构建下的
+  溢出 panic，与其“报告饱和长度”的注释一致。
+- 文档纠偏（无行为变化）：`is_integer_literal` 的注释由“一个或多个有效数字”改为
+  “零个或多个”，与其对裸 `0x`/`0b`/`0o`（零位数字）同样返回 `true` 的实现一致
+  （越界字面量的判定与 `write_variable` 的行为不变）。
 
 ### Fixed
+- `get_window_content` 对 `SNOOPer.List` 窗口的读取现在与 `snoop_pc` 一样被钳制到
+  观测安全的 4096 字节（`command` 去空白后大小写不敏感比较；其他窗口命令仍按单帧
+  上限钳制到 16000），因此真机观测到的大 `SNOOPer.List` 读取崩溃类别（T32 R.2023.02
+  异常 `0xc0000409`、POBUS 会话锁，`docs/live-verification-report.md` §22.4）经这条
+  通用路径也无法再触发；参数、接受范围（`requested` 为 `1..=65535`）、冻结错误消息、
+  结果形状与 `docs/baseline/contract.json` 均不变，`truncated` 按钳制后的发送值计算，
+  分页仍用 `offset`。
+- `write_variable` 对超出 `i128` 的整数字面量（60 位十进制、40 位十六进制等）现按
+  `docs/tool-spec.md` 的“超出 i64/u64 范围的整数字面量按原字符串传递”原样保留，
+  不再落入有损的 `f64` 分支被静默改写数字；i64/u64 规范化与畸形/非整数字符串的行为
+  不变。
+- `disassemble` 现在识别 Cortex-A73 为 AArch64（ARMv8-A 64 位）核
+  （`AARCH64_TAGS` 增加 `"a73"`），因此 A73 目标上会产出解码后的 `text`
+  字段，而不再静默省略。
+- `trace32://docs` 资源清单现在跟随 `pdf/` 目录内的符号链接，并应用与读取端
+  （`read`）相同的包含性检查（canonicalize 后必须仍是 `pdf/` 内的文件），因此
+  清单通告的正是 `read` 可服务的文档集合：目录内符号链接会被列出，逃出
+  `pdf/` 的符号链接不会被列出；普通文件、`pdf/` 目录缺失、非 `.pdf` 扩展名与
+  非法名称的行为不变。
+- `snoop_pc` 的 `SNOOPer.List` 窗口读取现在无论 `requested` 为何都被钳制到观测安全
+  的 4096 字节（接受范围 `1..=16000` 与冻结错误消息不变），因此大 `requested`
+  不可能再复现真机观测到的 T32 R.2023.02 大窗口读取崩溃；`truncated` 按钳制后的
+  发送值计算，`requested=16000` 时窗口实际只发送 4096（更多记录由调用方用
+  `get_window_content` 分页）。
 - `snoop_pc` 取消清理的会话身份校验：`DisarmOnDrop` 的分离清理任务现在在
   槽锁下核对 arm 时捕获的会话身份（`RclClient::session_id`，`connect` 时由
   进程内单调计数器赋值），槽内会话已被替换（死会话重拨或显式 connect/
@@ -65,6 +107,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   被策略拒绝的调用不再拨号或发送任何 RCL 请求（与
   `docs/tool-spec.md` “策略拒绝不发送任何 RCL 请求”一致）；空槽默认实例的
   `RuntimeError(not connected)` 优先级不变。
+- 默认端口 `manage_instances` connect 现在同样重新武装后台 autoconnect 取消
+  标志（与 `connect` 工具一致）：此前的 `manage_instances` disconnect 取消
+  不再让后来新 spawn 的 autoconnect 任务保持死亡状态。非默认端口与
+  `disconnect` 的取消行为不变。
 - `run_until` 仅在 halted PC 等于请求的 `target` 时返回 `reached=true`；因其他
   断点提前停住时返回 `reached=false`、`status="stopped_elsewhere"` 与断点清理
   指引，不再把历史遗留断点的命中误报为到达目标（数字地址按值比较，符号先查
@@ -93,6 +139,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - 寄存器探针的瞬态判定不再把每个 `Error::Api` 都当瞬态：FN 族状态 91/92/93
     （核范围/未找到等目标明确回答）视为可缓存的确定结果，仅未映射状态码保持
     瞬态，避免确定分类在会话内反复重新探针。
+  - `is_register_not_found` 仅在寄存器族错误（`Register`/`RegisterParameter`）上
+    扫描拼写 `"register not found"`，无关错误携带同样文本不再误触发 AArch64 寄存器
+    回退；`RegisterNotFound` 仍无条件触发。
   - `write_variable` 拒绝规范化后为字符串且含控制字符的值；`load_per_file`
     在存在性探测前拒绝解析路径中的控制字符（均返回 `ValueError` 且不发请求）。
   - `snoop_pc` 修复无前导 `-` 的无符号记录列错位（按首个 `*` 偏移差对齐），并在

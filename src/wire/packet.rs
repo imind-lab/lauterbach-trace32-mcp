@@ -71,10 +71,21 @@ impl Request {
         let mut writer = Writer::new();
         match format {
             RequestFormat::Compact => {
-                let length = self.payload.len() + 2;
-                let length = u8::try_from(length).map_err(|_| PacketError::CompactTooLong {
-                    length: self.payload.len() + 2,
-                })?;
+                let total = self.payload.len().checked_add(2);
+                let length = match total {
+                    Some(total) => {
+                        u8::try_from(total).map_err(|_| PacketError::CompactTooLong {
+                            length: self.payload.len().saturating_add(2),
+                        })?
+                    }
+                    // Unreachable: `payload.len()` would have to be near
+                    // `usize::MAX`. Report the saturated length.
+                    None => {
+                        return Err(PacketError::CompactTooLong {
+                            length: self.payload.len().saturating_add(2),
+                        });
+                    }
+                };
                 writer.u8(length);
                 writer.u8(self.command);
                 writer.u8(self.option);
@@ -87,10 +98,21 @@ impl Request {
                 writer.u8(self.id);
             }
             RequestFormat::Long16 => {
-                let length = self.payload.len() + 4;
-                let length = u16::try_from(length).map_err(|_| PacketError::Long16TooLong {
-                    length: self.payload.len() + 4,
-                })?;
+                let total = self.payload.len().checked_add(4);
+                let length = match total {
+                    Some(total) => {
+                        u16::try_from(total).map_err(|_| PacketError::Long16TooLong {
+                            length: self.payload.len().saturating_add(4),
+                        })?
+                    }
+                    // Unreachable: `payload.len()` would have to be near
+                    // `usize::MAX`. Report the saturated length.
+                    None => {
+                        return Err(PacketError::Long16TooLong {
+                            length: self.payload.len().saturating_add(4),
+                        });
+                    }
+                };
                 writer.u8(0);
                 writer.u8(self.command);
                 writer.u8(self.option);
