@@ -139,8 +139,6 @@ fn search_span_checks_bound_the_scan_range() {
 
 #[test]
 fn search_bounds_reject_addresses_above_the_remote_api_word() {
-    use lauterbach_trace32_mcp::error::Error;
-
     assert!(check_search_bounds(0, u32::MAX as u64).is_ok());
     match check_search_bounds(u32::MAX as u64 + 1, u32::MAX as u64 + 1) {
         Err(Error::InvalidArgument(message)) => {
