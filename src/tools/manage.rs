@@ -109,10 +109,12 @@ async fn connect_instance(context: &ToolContext, args: &Args) -> Result<Value, E
         (slot, host, protocol, timeout)
     };
 
-    let mut slot = slot.lock().await;
-    if slot.as_ref().is_none_or(|client| client.is_closed()) {
-        let connected = RclClient::connect(&host, port, protocol, timeout).await?;
-        *slot = Some(connected);
+    {
+        let mut slot = slot.lock().await;
+        if slot.as_ref().is_none_or(|client| client.is_closed()) {
+            let connected = RclClient::connect(&host, port, protocol, timeout).await?;
+            *slot = Some(connected);
+        }
     }
 
     // An explicit default-port `manage_instances` connect re-arms the
