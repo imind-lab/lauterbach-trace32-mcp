@@ -45,6 +45,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   （边界守卫测试仍固定 `0x100`/`0x10000`）。
 
 ### Fixed
+- `disassemble` 现在识别 Cortex-A73 为 AArch64（ARMv8-A 64 位）核
+  （`AARCH64_TAGS` 增加 `"a73"`），因此 A73 目标上会产出解码后的 `text`
+  字段，而不再静默省略。
 - `trace32://docs` 资源清单现在跟随 `pdf/` 目录内的符号链接，并应用与读取端
   （`read`）相同的包含性检查（canonicalize 后必须仍是 `pdf/` 内的文件），因此
   清单通告的正是 `read` 可服务的文档集合：目录内符号链接会被列出，逃出
