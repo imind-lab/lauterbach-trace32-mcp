@@ -45,6 +45,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   （边界守卫测试仍固定 `0x100`/`0x10000`）。
 
 ### Fixed
+- `get_window_content` 对 `SNOOPer.List` 窗口的读取现在与 `snoop_pc` 一样被钳制到
+  观测安全的 4096 字节（`command` 去空白后大小写不敏感比较；其他窗口命令仍按单帧
+  上限钳制到 16000），因此真机观测到的大 `SNOOPer.List` 读取崩溃类别（T32 R.2023.02
+  异常 `0xc0000409`、POBUS 会话锁，`docs/live-verification-report.md` §22.4）经这条
+  通用路径也无法再触发；参数、接受范围（`requested` 为 `1..=65535`）、冻结错误消息、
+  结果形状与 `docs/baseline/contract.json` 均不变，`truncated` 按钳制后的发送值计算，
+  分页仍用 `offset`。
 - `write_variable` 对超出 `i128` 的整数字面量（60 位十进制、40 位十六进制等）现按
   `docs/tool-spec.md` 的“超出 i64/u64 范围的整数字面量按原字符串传递”原样保留，
   不再落入有损的 `f64` 分支被静默改写数字；i64/u64 规范化与畸形/非整数字符串的行为
