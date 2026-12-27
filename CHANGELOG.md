@@ -27,6 +27,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - 删除无构造点的 `Error::Desync` 变体（消息模板 `TRACE32 messages out of sync,
   connection broken`）及其 `category`/`suggestion`/寄存器降级匹配臂；`ApiError`
   类别与其余固定文本不变，`docs/tool-spec.md` 不再宣传该不可达类别。
+- 文档/注释纠偏（无行为变化）：`README.md` 的 `get_state` 表与
+  `tests/integration_t32.rs` 的状态注释改用官方 `T32_GetState` 语义标签
+  （`0=down`、`1=bootstall`（仅 x86）、`2=stopped`、`3=running`），替换已废弃的
+  `stopped/running/halted/background_running` 映射；与已实现的 `state_name`
+  及其契约测试保持一致。
 - release 工作流：macOS runner 由已退役的 `macos-14` 更换为 `macos-15`；新增
   `workflow_dispatch` 仅构建入口（publish 只在 `v*` tag 上运行），手动运行用
   `Cargo.toml` 的版本打包，不创建 release。
