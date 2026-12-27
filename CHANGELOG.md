@@ -39,6 +39,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - release 工作流：macOS runner 由已退役的 `macos-14` 更换为 `macos-15`；新增
   `workflow_dispatch` 仅构建入口（publish 只在 `v*` tag 上运行），手动运行用
   `Cargo.toml` 的版本打包，不创建 release。
+- 内部健壮性加固（无行为变化）：`Request::encode` 的 Compact/Long16 信封长度
+  字段改用 `checked_add` 计算，与 `object_length` 的既有约定保持一致；溢出分支
+  实际不可达（需 `payload.len()` 接近 `usize::MAX`），所有可达输入的错误值不变
+  （边界守卫测试仍固定 `0x100`/`0x10000`）。
 
 ### Fixed
 - `trace32://docs` 资源清单现在跟随 `pdf/` 目录内的符号链接，并应用与读取端
