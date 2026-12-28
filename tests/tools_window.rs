@@ -494,6 +494,43 @@ async fn get_window_content_clamps_the_snooper_list_read_to_the_safe_cap() {
 }
 
 #[tokio::test]
+async fn get_window_content_clamps_device_qualified_and_padded_snooper_list() {
+    // The 4096 cap must survive the spellings a caller can naturally produce:
+    // the window's own text echoes `B::SNOOPer.List` (the device-qualified
+    // form, see `parse_snoop_list`), and trailing whitespace/case variants of
+    // the bare name are trivial to type. All of them read the same window, so
+    // all of them must hit the same crash-safe cap (§22.4).
+    for command in ["B::SNOOPer.List", "  snooper.list\t", "SNOOPER.LIST"] {
+        let (listener, port) = bind_tcp().await;
+        let server = run_server(listener, move |request| {
+            assert_eq!((request.command, request.option), (0x74, 0x70));
+            assert_eq!(
+                &request.body[4..8],
+                &4096u32.to_le_bytes(),
+                "{command:?} must be clamped to 4096"
+            );
+            let mut payload = (5u32).to_le_bytes().to_vec();
+            payload.extend_from_slice(b"hello");
+            Some((0, payload))
+        })
+        .await;
+
+        let context = connected_context(port).await;
+        call(
+            "get_window_content",
+            &context,
+            json!({"command": command, "requested": 16000}),
+        )
+        .await
+        .expect("a device-qualified SNOOPer.List read must succeed");
+
+        let mut client = disconnect(&context).await;
+        client.disconnect().await.unwrap();
+        server.await.unwrap();
+    }
+}
+
+#[tokio::test]
 async fn get_window_content_leaves_other_window_commands_at_the_frame_cap() {
     // Guard against over-clamping: the 4096 cap belongs to `SNOOPer.List`
     // only. Any other window command keeps the single-frame 16000 clamp.

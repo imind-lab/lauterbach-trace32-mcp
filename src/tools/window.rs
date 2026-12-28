@@ -29,6 +29,25 @@ const WINDOW_DEFAULT_REQUESTED: i64 = 4096;
 /// drives paging with `offset`.
 const WINDOW_REQUESTED_MAX: i64 = 16000;
 
+/// Whether a PRACTICE window command names the `SNOOPer.List` window.
+///
+/// The device-qualified spellings TRACE32 itself echoes (`B::SNOOPer.List`,
+/// `::SNOOPer.List`) and any whitespace around or inside the name are
+/// accepted, case-insensitively: every one of them reads the same window,
+/// so all of them must hit the [`SNOOP_SEND_CAP`] crash-safe clamp.
+fn is_snoop_list_command(command: &str) -> bool {
+    let stripped = command
+        .trim()
+        .trim_start_matches("B::")
+        .trim_start_matches("::")
+        .trim();
+    let normalized: String = stripped
+        .chars()
+        .filter(|character| !character.is_whitespace())
+        .collect();
+    normalized.eq_ignore_ascii_case(SNOOP_LIST_COMMAND)
+}
+
 /// Map a `print_code` name to its official numeric value.
 ///
 /// Code: `ascii` 0x41, `asciie` 0x42, `asciip` 0x43, `csv` 0x44, `xml` 0x45.
@@ -96,7 +115,13 @@ pub fn get_window_content(context: ToolContext, arguments: Value) -> ToolFuture 
         // range and the frozen error message above are unchanged: only the
         // value sent on the wire is clamped, and `truncated` is computed
         // against that clamped value so paging with `offset` still works.
-        let is_snoop_list = command.trim().eq_ignore_ascii_case(SNOOP_LIST_COMMAND);
+        //
+        // The comparison ignores the device-qualified spelling (`B::` /
+        // `::` prefix — the form the window's own text echoes, see
+        // `parse_snoop_list`) and any surrounding or inner whitespace, so
+        // every natural spelling of this one window command hits the same
+        // cap; other commands keep the frame cap.
+        let is_snoop_list = is_snoop_list_command(&command);
         let send_cap = if is_snoop_list {
             SNOOP_SEND_CAP
         } else {
