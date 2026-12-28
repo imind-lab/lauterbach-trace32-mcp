@@ -126,16 +126,35 @@ fn is_integer_literal(text: &str) -> bool {
     // post-prefix sign such as `0x-1` is read), so `digits` may start with it.
     // It is the *only* overflow signal we need: if the shape is valid but
     // `from_str_radix` rejects it, the literal exceeded i128.
-    i128::from_str_radix(&digits, radix).is_err()
-        && digits
+    //
+    // The digit check must therefore skip at most one leading sign and reject
+    // every other `+`/`-`: filtering them all out would let a malformed
+    // literal such as `1-2` pass as "an integer that overflowed i128" and be
+    // sent verbatim to TRACE32 as an expression.
+    i128::from_str_radix(&digits, radix).is_err() && valid_digits(&digits, radix)
+}
+
+/// Whether `digits` is an optional leading sign followed only by digits valid
+/// in `radix`. A sign anywhere but the leading position makes the text
+/// malformed rather than an overflowed integer literal.
+fn valid_digits(digits: &str, radix: u32) -> bool {
+    let mut characters = digits.chars();
+    if matches!(characters.next(), Some('+' | '-')) {
+        characters.all(|character| digit_is_valid(character, radix))
+    } else {
+        digits
             .chars()
-            .filter(|c| *c != '+' && *c != '-')
-            .all(|c| match radix {
-                16 => c.is_ascii_hexdigit(),
-                2 => c == '0' || c == '1',
-                8 => ('0'..='7').contains(&c),
-                _ => c.is_ascii_digit(),
-            })
+            .all(|character| digit_is_valid(character, radix))
+    }
+}
+
+fn digit_is_valid(character: char, radix: u32) -> bool {
+    match radix {
+        16 => character.is_ascii_hexdigit(),
+        2 => character == '0' || character == '1',
+        8 => ('0'..='7').contains(&character),
+        _ => character.is_ascii_digit(),
+    }
 }
 
 /// Render a normalized value as the right-hand side of `Var.Assign`.
@@ -195,4 +214,88 @@ pub fn write_variable(context: ToolContext, arguments: Value) -> ToolFuture {
             .await?;
         Ok(ToolOutput::Json(variable_result(&name, normalized)))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_integer_literal;
+
+    /// A sign anywhere but the leading position makes the text malformed, not
+    /// an overflowed integer literal: such a literal must fall through to the
+    /// float/verbatim branches instead of being handed to TRACE32 verbatim.
+    #[test]
+    fn interior_signs_are_malformed_not_overflowed() {
+        for text in [
+            "1-2",
+            "1-99999999999999999999999999999999999999",
+            "0x1-2",
+            "-1-2",
+            "1+2",
+            "--1",
+        ] {
+            assert!(
+                !is_integer_literal(text),
+                "{text:?} must not classify as an integer literal"
+            );
+        }
+    }
+
+    /// Literals wider than i128 still classify as integer literals so
+    /// `normalize_write_value` keeps them verbatim.
+    #[test]
+    fn overflowed_literals_still_classify_as_integers() {
+        for text in [
+            "9".repeat(60),
+            format!("-{}", "9".repeat(60)),
+            format!("0x{}", "f".repeat(40)),
+            "0b".to_owned() + &"1".repeat(200),
+        ] {
+            assert!(
+                is_integer_literal(&text),
+                "{text:?} must classify as an integer literal"
+            );
+        }
+    }
+
+    /// Shapes that carry no integer digits never classify as integer literals.
+    /// A bare `0x`/`0b`/`0o` prefix (and the empty/whitespace text that
+    /// reduces to one) is the documented exception: `is_integer_literal`'s doc
+    /// comment states it counts as this shape and `from_str_radix` is what
+    /// rejects it, so the text stays verbatim.
+    #[test]
+    fn non_integer_shapes_are_not_integers() {
+        for text in ["2.5", "1_000", "1e3", "abc", "12abc", "0xZ"] {
+            assert!(
+                !is_integer_literal(text),
+                "{text:?} must not classify as an integer literal"
+            );
+        }
+    }
+
+    /// A bare radix prefix — with or without a sign, the empty string, and
+    /// whitespace — reduces to a digit text that `from_str_radix` rejects
+    /// while the digit check passes, so it classifies as an integer literal
+    /// and stays verbatim (documented in the `is_integer_literal` doc
+    /// comment; `normalize_write_value` sends it to TRACE32 untouched).
+    #[test]
+    fn bare_radix_prefixes_and_blank_text_stay_verbatim() {
+        for text in ["0x", "0b", "0o", "", " ", "0x-", "0x+", "-0x"] {
+            assert!(
+                is_integer_literal(text),
+                "{text:?} must classify as an integer literal"
+            );
+        }
+    }
+
+    /// Well-formed literals within i128 are not "overflowed" and so return
+    /// false — the f64/i64/u64 branches of `normalize_write_value` handle them.
+    #[test]
+    fn in_range_literals_are_not_integers() {
+        for text in ["1", "-1", "+1", "0x10", "0b1010", "0o17", "42"] {
+            assert!(
+                !is_integer_literal(text),
+                "{text:?} must not classify as an overflowed integer literal"
+            );
+        }
+    }
 }
