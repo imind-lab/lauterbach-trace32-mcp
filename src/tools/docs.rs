@@ -120,14 +120,6 @@ fn normalize_path(path: &std::path::Path) -> PathBuf {
     normalized
 }
 
-/// Scan `<t32_dir>/pdf` for regular files whose extension is `pdf`, compared
-/// case-insensitively (matching how the MCP resource listing in
-/// `src/mcp/resources.rs` discovers the same files).
-///
-/// Entries that cannot be read are skipped, and a missing directory yields an
-/// empty list. Results are sorted by file name in byte order. Takes only the
-/// paths it reads so the caller can move it into
-/// [`tokio::task::spawn_blocking`].
 /// A document name the `trace32://docs/<name>` reader will serve.
 ///
 /// Kept next to the tool listing so both surfaces agree: a colon is a
@@ -141,35 +133,48 @@ pub(crate) fn valid_document_name(name: &str) -> bool {
         && name.to_ascii_lowercase().ends_with(".pdf")
 }
 
+/// Scan `<t32_dir>/pdf` for documents the `trace32://docs/<name>` reader
+/// would serve, using the same discovery rule as the MCP resource listing in
+/// `src/mcp/resources.rs::list`: an entry counts when its name passes
+/// [`valid_document_name`] and its canonicalized path stays inside the
+/// resolved `pdf/` directory and is a file. In-directory symlinks are
+/// therefore followed and escaping ones skipped, exactly like the resource
+/// listing and its reader.
+///
+/// Entries that cannot be read are skipped, and a missing directory yields an
+/// empty list. Results are sorted by file name in byte order. Takes only the
+/// paths it reads so the caller can move it into
+/// [`tokio::task::spawn_blocking`].
 fn scan_docs_in(t32_dir: &std::path::Path, cache: &PdfCache) -> Vec<DocEntry> {
     let pdf_dir = normalize_path(&t32_dir.join("pdf"));
     let mut docs = Vec::new();
 
+    let Ok(canonical_pdf_dir) = pdf_dir.canonicalize() else {
+        return docs;
+    };
     let Ok(entries) = fs::read_dir(&pdf_dir) else {
         return docs;
     };
     for entry in entries.flatten() {
-        let Ok(file_type) = entry.file_type() else {
-            continue;
-        };
-        if !file_type.is_file() {
-            continue;
-        }
-
         let path = entry.path();
-        if !path
-            .extension()
-            .is_some_and(|extension| extension.eq_ignore_ascii_case("pdf"))
-        {
-            continue;
-        }
         let Some(file_name) = path.file_name().and_then(|name| name.to_str()) else {
             continue;
         };
-        // Advertise only names the resource reader accepts (the MCP resource
-        // listing already filters the same way; non-UTF-8 names are skipped
-        // by both).
+        // Advertise only names the resource reader accepts (a colon is a
+        // drive/stream qualifier, separators are path components); this is
+        // the same predicate the resource listing applies, so a file named
+        // `.pdf` (no extension for `Path::extension`, but a valid document
+        // name) is listed by both surfaces.
         if !valid_document_name(file_name) {
+            continue;
+        }
+        // Follow symlinks and require containment, exactly like `read` and
+        // the resource listing: an entry is listed only when it resolves to
+        // a file inside pdf/.
+        let Ok(canonical) = path.canonicalize() else {
+            continue;
+        };
+        if !canonical.starts_with(&canonical_pdf_dir) || !canonical.is_file() {
             continue;
         }
         let name = file_name.to_owned();

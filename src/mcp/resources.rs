@@ -130,10 +130,15 @@ pub fn list(config: &Config) -> Vec<Resource> {
     {
         for entry in entries.flatten() {
             let path = entry.path();
-            let is_pdf = path
-                .extension()
-                .is_some_and(|extension| extension.to_string_lossy().eq_ignore_ascii_case("pdf"));
-            if !is_pdf {
+            // Gate on the reader's own name predicate, not `Path::extension`:
+            // a file named exactly `.pdf` has no extension for `Path` (a
+            // leading dot with no other dot is a hidden file), but
+            // `read` serves it, so the listing must advertise it too —
+            // otherwise the listing under-reports a servable document.
+            let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+                continue;
+            };
+            if !crate::tools::docs::valid_document_name(name) {
                 continue;
             }
             // Follow symlinks and require containment, exactly like
@@ -147,16 +152,7 @@ pub fn list(config: &Config) -> Vec<Resource> {
             if !canonical.starts_with(&canonical_pdf_dir) || !canonical.is_file() {
                 continue;
             }
-            if let Some(name) = path.file_name().and_then(|name| name.to_str()) {
-                // Advertise only names the reader will serve: a Unix file
-                // named `debug:v1.pdf` is a legal directory entry but
-                // `validate_document_name` rejects it (drive/stream
-                // qualifier), and a listed resource that cannot be read is a
-                // hard error for clients that iterate the listing.
-                if validate_document_name(name).is_ok() {
-                    names.push(name.to_owned());
-                }
-            }
+            names.push(name.to_owned());
         }
     }
 

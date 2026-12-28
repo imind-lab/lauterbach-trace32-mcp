@@ -455,6 +455,90 @@ async fn missing_pdf_directory_is_an_empty_listing_not_an_error() {
 
 #[cfg(unix)]
 #[tokio::test]
+async fn list_trace32_docs_follows_in_directory_symlinks_like_the_resource_listing() {
+    // The `trace32://docs` resource listing follows in-directory symlinks
+    // (canonicalize + containment); the tool listing must advertise the same
+    // servable set, or an agent enumerating before searching concludes that
+    // symlinked manuals are not installed.
+    use std::os::unix::fs::symlink;
+
+    let temp = TempDir::new("list-symlink");
+    let t32 = temp.path().join("t32");
+    let pdf_dir = t32.join("pdf");
+    fs::create_dir_all(&pdf_dir).expect("create pdf dir");
+    fs::write(pdf_dir.join("real.pdf"), b"%PDF-1.4 fake").expect("write real");
+
+    // An in-directory symlink: resolves inside pdf/, so read serves it.
+    if symlink(pdf_dir.join("real.pdf"), pdf_dir.join("linked.pdf")).is_err() {
+        return; // Symlinks unavailable in this environment.
+    }
+    // An escaping symlink: resolves outside pdf/, so read rejects it.
+    let secret = temp.path().join("secret.pdf");
+    fs::write(&secret, b"secret outside pdf/").expect("write secret");
+    if symlink(&secret, pdf_dir.join("escape.pdf")).is_err() {
+        return;
+    }
+
+    let session = Session::new(&t32, &temp.path().join("cache"), None).await;
+    let value = json_output(
+        call("list_trace32_docs", &session.context, json!({}))
+            .await
+            .expect("list must succeed"),
+    );
+
+    let names: Vec<&str> = value["docs"]
+        .as_array()
+        .expect("docs must be an array")
+        .iter()
+        .map(|doc| doc["name"].as_str().expect("name string"))
+        .collect();
+    assert!(
+        names.contains(&"real.pdf"),
+        "the real document must be listed: {names:?}"
+    );
+    assert!(
+        names.contains(&"linked.pdf"),
+        "an in-directory symlink that read serves must be listed: {names:?}"
+    );
+    assert!(
+        !names.contains(&"escape.pdf"),
+        "an escaping symlink must not be listed: {names:?}"
+    );
+    assert_eq!(session.finish().await, 0, "listing must not use the wire");
+}
+
+#[tokio::test]
+async fn list_trace32_docs_includes_a_file_named_exactly_dot_pdf() {
+    // `Path::extension()` returns None for a file named `.pdf` (a leading dot
+    // with no other dot is a hidden file with no extension), while the reader
+    // accepts the name (`valid_document_name` only checks the suffix). The
+    // listing must not under-report a servable document.
+    let temp = TempDir::new("dot-pdf");
+    let t32 = temp.path().join("t32");
+    let pdf_dir = t32.join("pdf");
+    fs::create_dir_all(&pdf_dir).expect("create pdf dir");
+    fs::write(pdf_dir.join(".pdf"), b"%PDF-1.4 fake").expect("write .pdf");
+    fs::write(pdf_dir.join("good.pdf"), b"good").expect("write good.pdf");
+
+    let session = Session::new(&t32, &temp.path().join("cache"), None).await;
+    let value = json_output(
+        call("list_trace32_docs", &session.context, json!({}))
+            .await
+            .expect("list must succeed"),
+    );
+
+    let names: Vec<&str> = value["docs"]
+        .as_array()
+        .expect("docs must be an array")
+        .iter()
+        .map(|doc| doc["name"].as_str().expect("name string"))
+        .collect();
+    assert_eq!(names, vec![".pdf", "good.pdf"], "sorted by byte order");
+    assert_eq!(session.finish().await, 0, "listing must not use the wire");
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn unreadable_document_names_are_not_advertised_by_the_tool_listing() {
     // A colon in a file name is legal on Unix but a drive/stream qualifier
     // for the `trace32://docs/<name>` reader; the resource listing already

@@ -117,6 +117,38 @@ fn mcp_error_message(result: Result<ReadResourceResult, ServiceError>) -> String
 }
 
 #[tokio::test]
+async fn list_resources_includes_a_file_named_exactly_dot_pdf() {
+    // `Path::extension()` returns None for a file named `.pdf` (a leading dot
+    // with no other dot is a hidden file with no extension), but the reader
+    // accepts the name, so the listing must advertise it — the listing must
+    // never under-report a servable document.
+    let dir = TempDir::new("resource-dot-pdf");
+    let pdf_dir = dir.path().join("pdf");
+    fs::create_dir_all(&pdf_dir).expect("create pdf dir");
+    fs::write(pdf_dir.join(".pdf"), b"%PDF-1.4 fake").expect("write .pdf");
+    fs::write(pdf_dir.join("a.pdf"), b"%PDF-1.4 fake").expect("write a");
+
+    let client = connect(test_config(dir.path().to_path_buf(), None)).await;
+    let result = client.list_resources(None).await.expect("list resources");
+
+    let uris: Vec<&str> = result
+        .resources
+        .iter()
+        .map(|resource| resource.uri.as_str())
+        .collect();
+    assert!(
+        uris.contains(&"trace32://docs/.pdf"),
+        "a servable file named `.pdf` must be listed: {uris:?}"
+    );
+    assert!(
+        uris.contains(&"trace32://docs/a.pdf"),
+        "the regular document must still be listed: {uris:?}"
+    );
+
+    client.cancel().await.expect("cancel client");
+}
+
+#[tokio::test]
 async fn list_resources_includes_pdf_documents_and_hints() {
     let dir = TempDir::new("resource-list");
     let pdf_dir = dir.path().join("pdf");
