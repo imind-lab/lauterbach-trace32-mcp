@@ -1703,6 +1703,71 @@ async fn trace_read_stops_on_a_short_response() {
 }
 
 #[tokio::test]
+async fn trace_read_keeps_every_response_frame_within_the_protocol_maximum() {
+    // The `LINE_SBLOCK` chunk bound is a *record-data* bound: the response
+    // payload is `status + id + TRACE_READ_BLOCK`, and the frame adds its own
+    // 8-byte header plus the alignment padding. Assert the whole encoded frame
+    // stays inside `MAX_FRAME_BODY` for every mask the tool layer accepts (a
+    // non-empty mask means at least one selected bit, so 4 bytes of record
+    // data at minimum and 128 at maximum) and for a small requested count.
+    const FRAME_LIMIT: usize = lauterbach_trace32_mcp::wire::MAX_FRAME_BODY;
+    for bits in 1..=32u32 {
+        let mask = if bits == 32 {
+            u32::MAX
+        } else {
+            (1u32 << bits) - 1
+        };
+        let record_bytes = lauterbach_trace32_mcp::model::trace_record_bytes(mask);
+        assert_eq!(record_bytes, 4 * bits, "record size for mask {mask:#x}");
+
+        let (listener, port) = bind_tcp().await;
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            tcp_handshake(&mut stream).await;
+
+            let (message_type, body) = read_tcp_frame(&mut stream).await;
+            assert_eq!(message_type, 0x0010);
+            assert_eq!(
+                body,
+                trace_read_request_body(1, 0, 0, mask, 8),
+                "request for mask {mask:#x}"
+            );
+
+            // Answer with the full chunk the request asked for, so the
+            // response is as large as `trace_read` can ever produce.
+            let count = u16::from_le_bytes(body[14..16].try_into().unwrap());
+            let payload = vec![1u8; usize::from(count) * record_bytes as usize];
+            stream
+                .write_all(&response_frame(1, 0, &payload))
+                .await
+                .unwrap();
+            let mut buffer = [0u8; 8];
+            assert_eq!(
+                stream.read(&mut buffer).await.unwrap(),
+                0,
+                "mask {mask:#x} needs exactly one request"
+            );
+        });
+
+        let mut client = connect_client(port).await;
+        let data = client.trace_read(0, 0, 8, mask).await.unwrap();
+        assert_eq!(data.len(), 8 * record_bytes as usize);
+
+        // Recompute the frame the mock server just sent: an 8-byte header plus
+        // `[status][id]` plus the record data, padded to a multiple of eight.
+        let body_len = 2 + 8 * record_bytes as usize;
+        let padded = (8 + body_len + 7) & !7;
+        assert!(
+            padded <= FRAME_LIMIT,
+            "mask {mask:#x} produces a {padded}-byte response frame, over the {FRAME_LIMIT}-byte protocol maximum"
+        );
+
+        client.disconnect().await.unwrap();
+        server.await.unwrap();
+    }
+}
+
+#[tokio::test]
 async fn trace_read_truncates_an_overlong_response() {
     // A peer must not be able to inflate the record stream beyond the
     // requested count: extra payload bytes beyond chunk_count × record

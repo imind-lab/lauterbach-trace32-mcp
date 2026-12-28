@@ -438,6 +438,71 @@ async fn read_trace_decodes_records_and_keeps_the_status_field() {
 }
 
 #[tokio::test]
+async fn read_trace_reports_a_fewer_records_when_the_response_is_short() {
+    // `count` echoes what the caller asked for; a short response means the
+    // trace buffer ran out. The tool must not error and must not claim the
+    // missing records: `records` simply carries fewer entries. Asserting the
+    // exact result shape pins the "no truncation signal" contract that
+    // docs/tool-spec.md's `read_trace` section states normatively.
+    let (listener, port) = bind_tcp().await;
+    let requests = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&requests);
+    let server = run_server(listener, move |request| {
+        assert_eq!((request.command, request.option), (0x74, 0x83));
+        seen.fetch_add(1, Ordering::SeqCst);
+        // 16-byte records (mask 0x3, bits 0+1 → status + external data).
+        // Two whole records arrive; a partial third is dropped.
+        let mut payload = Vec::new();
+        payload.extend_from_slice(&[0x01, 0, 0, 0]);
+        payload.extend_from_slice(&[0xEE, 0x00, 0x00, 0x00]);
+        payload.extend_from_slice(&[0x02, 0, 0, 0]);
+        payload.extend_from_slice(&[0xDD, 0x00, 0x00, 0x00]);
+        payload.extend_from_slice(&[0x03, 0]);
+        Some((0, payload))
+    })
+    .await;
+
+    let context = connected_context(port).await;
+    let output = call("read_trace", &context, json!({"count": 8, "mask": 0x3}))
+        .await
+        .expect("a short response is not an error");
+    let value = json_output(output);
+
+    assert_eq!(value["count"], json!(8), "count echoes the request");
+    assert_eq!(value["start_record"], json!(0));
+    assert_eq!(value["tracetype"], json!(0));
+    let records = value["records"].as_array().expect("records array");
+    assert_eq!(
+        records.len(),
+        2,
+        "only the whole records that arrived are kept"
+    );
+    assert_eq!(records[0]["status"], json!(1));
+    assert_eq!(
+        records[1]["external_data"],
+        json!([0xDD, 0, 0, 0]),
+        "the second record keeps its selected field"
+    );
+    assert_eq!(
+        value.get("truncated"),
+        None,
+        "the result carries no truncation signal"
+    );
+    assert_eq!(
+        value.get("note"),
+        None,
+        "the result carries no note about the short read"
+    );
+    // A single request sufficed: the client stops on the short chunk instead
+    // of issuing another one.
+    assert_eq!(requests.load(Ordering::SeqCst), 1);
+
+    let mut client = disconnect(&context).await;
+    client.disconnect().await.unwrap();
+    server.await.unwrap();
+}
+
+#[tokio::test]
 async fn read_trace_rejects_count_out_of_range_without_a_request() {
     for invalid in [json!(0), json!(65536)] {
         let (listener, port) = bind_tcp().await;
