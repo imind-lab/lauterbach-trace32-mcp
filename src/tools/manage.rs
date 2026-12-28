@@ -7,8 +7,10 @@
 //! selects its target through `port`, defaulting to the configured port.
 //!
 //! Lock order (see [`crate::tools::instance`]): the registry mutex is held
-//! only to read settings and clone slot handles. It is always released before
-//! any slot mutex is awaited, so an RCL exchange can never pin the registry.
+//! only to read settings, clone slot handles, and mutate the autoconnect
+//! cancellation flag (the `disconnect` action cancels it, the `connect`
+//! action re-arms it). It is always released before any slot mutex is
+//! awaited, so an RCL exchange can never pin the registry.
 
 use serde_json::{Value, json};
 
@@ -120,9 +122,17 @@ async fn connect_instance(context: &ToolContext, args: &Args) -> Result<Value, E
     // An explicit default-port `manage_instances` connect re-arms the
     // background autoconnect, exactly like the `connect` tool: the earlier
     // `disconnect` cancellation must not keep the autoconnect dead once a
-    // session exists again.
-    let registry = context.client.registry();
-    {
+    // session exists again. The `connect` tool reaches this point only after
+    // a successful install, so the mirror gates on a live session in the
+    // slot; a slot holding a dead (closed-transport) client was just
+    // replaced by a fresh dial above, and an empty slot means the dial
+    // failed and the `?` above already returned the error.
+    let session_is_live = {
+        let slot = slot.lock().await;
+        slot.as_ref().is_some_and(|client| !client.is_closed())
+    };
+    if session_is_live {
+        let registry = context.client.registry();
         let mut registry = registry.lock().await;
         if port == registry.default_port() {
             registry.rearm_autoconnect();
