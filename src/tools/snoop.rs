@@ -31,7 +31,9 @@ const SNOOP_MAX_DURATION_SECS: f64 = 60.0;
 const SNOOP_DEFAULT_DURATION_SECS: f64 = 2.0;
 const SNOOP_DEFAULT_REQUESTED: i64 = 4096;
 /// Same bound as `get_window_content`: one Remote API frame carries at
-/// most ~16.6 KB of window text.
+/// most ~16.6 KB of window text. The accepted range stays `1..=16000`
+/// (frozen error message), but the value actually sent for this window is
+/// clamped to [`SNOOP_SEND_CAP`] below — see that constant's note.
 const SNOOP_REQUESTED_MAX: i64 = 16000;
 
 /// Window command that lists the SNOOPer records, and the largest value any

@@ -131,9 +131,12 @@ MCP Resources（`trace32://docs`、`trace32://skills[/<name>]`、`trace32://hint
 - **mcp/服务层**：`T32Server` 只负责按名查找 handler、解析按调用的 `instance`
   选择器（非默认实例首次调用时惰性连接）、构造 `ToolContext`、把
   `ToolOutput::{Text,Json}` 转成 MCP 内容块，并把错误包装成统一 JSON。
-- **资源层**：`trace32://docs/<filename>` 只服务 `<t32_dir>/pdf` 下的普通 PDF，
-  名称校验 + canonicalize 防止目录逃逸；资源列表只公布通过同一名称校验、
-  读取器会接受的文档名；`trace32://skills` 与
+- **资源层**：`trace32://docs/<filename>` 只服务 `<t32_dir>/pdf` 下名称通过
+  读取端校验（非空、不含 `/`/`\`/`:`、以 `.pdf` 结尾）且读取时可服务的文档，
+  名称校验 + canonicalize 防止目录逃逸；资源列表用同一名称谓词公布读取端会接受
+  的文档（跟随目录内符号链接并要求 canonicalize 后仍在 `pdf/` 内，因此清单与
+  读取端一致：目录内符号链接会被列出，逃出 `pdf/` 的不会；名为 `.pdf` 的文件
+  两侧都服务/公布）；`trace32://skills` 与
   `trace32://skills/<name>` 每次调用都从 `config.skills` 重新发现技能（名称白名单 +
   canonicalize 防止目录/符号链接逃逸），分别返回清单与 `SKILL.md` 原文；
   `trace32://hints` 的文件/目录语义见 `src/mcp/resources.rs`（目录读取 `AGENTS.md`）。

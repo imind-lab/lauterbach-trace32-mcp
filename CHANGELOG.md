@@ -48,10 +48,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - 文档纠偏（无行为变化）：`is_integer_literal` 的注释由“一个或多个有效数字”改为
   “零个或多个”，与其对裸 `0x`/`0b`/`0o`（零位数字）同样返回 `true` 的实现一致
   （越界字面量的判定与 `write_variable` 的行为不变）。
+- 文档漂移修复（无行为变化）：`docs/tool-spec.md` 的 `snoop_pc` `requested` 参数行
+  与 `bytes_read`/`truncated` 结果说明改为按钳制后的发送值表述（`SNOOP_SEND_CAP`
+  4096 / `WINDOW_REQUESTED_MAX` 16000），与已实现的发送侧钳制一致；寄存器回退触发
+  条件注明 `register not found` 子串扫描仅限寄存器族错误（与 `882fb5f` 的实现收紧
+  一致）；`get_window_content` 同款钳制段落补充设备限定前缀（`B::`/`::`）与名称内
+  空白的归一化。`docs/spec.md` 与 `README.md` 的 `trace32://docs` 描述改为“名称通过
+  读取端校验的文档”（跟随目录内符号链接、名为 `.pdf` 的文件同样服务/公布），与
+  `9137b69` 的实现一致。`docs/protocol-spec.md` 的 `0x83` TRACE_READ 小节补充官方
+  `hremote.c` 出处（`T32_ReadTrace` 与 `LINE_SBLOCK`）。`src/tools/snoop.rs` 的
+  `SNOOP_REQUESTED_MAX` 注释注明发送值另钳制到 `SNOOP_SEND_CAP`。
 
 ### Fixed
 - `get_window_content` 对 `SNOOPer.List` 窗口的读取现在与 `snoop_pc` 一样被钳制到
-  观测安全的 4096 字节（`command` 去空白后大小写不敏感比较；其他窗口命令仍按单帧
+  观测安全的 4096 字节（`command` 去空白、去掉设备限定前缀 `B::`/`::` 后大小写
+  不敏感比较——设备限定拼写与名称内空白读的是同一窗口，因此所有自然拼写都命中
+  同一钳制；其他窗口命令仍按单帧
   上限钳制到 16000），因此真机观测到的大 `SNOOPer.List` 读取崩溃类别（T32 R.2023.02
   异常 `0xc0000409`、POBUS 会话锁，`docs/live-verification-report.md` §22.4）经这条
   通用路径也无法再触发；参数、接受范围（`requested` 为 `1..=65535`）、冻结错误消息、
@@ -60,7 +72,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `write_variable` 对超出 `i128` 的整数字面量（60 位十进制、40 位十六进制等）现按
   `docs/tool-spec.md` 的“超出 i64/u64 范围的整数字面量按原字符串传递”原样保留，
   不再落入有损的 `f64` 分支被静默改写数字；i64/u64 规范化与畸形/非整数字符串的行为
-  不变。
+  不变。数字形状判定同时收紧为“至多一个前导符号”：`1-2` 这类内部带符号的畸形
+  文本不再被误判为“超出 i128 的整数字面量”而原样发给 TRACE32 当表达式（该判定
+  为模块私有，公开行为经 `normalize_write_value` 不可观察，新增模块内单元测试
+  固定两种方向：内部符号判为非整数字面量、真超界字面量与裸 `0x`/`0b`/`0o`
+  前缀仍判为整数字面量）。
 - `disassemble` 现在识别 Cortex-A73 为 AArch64（ARMv8-A 64 位）核
   （`AARCH64_TAGS` 增加 `"a73"`），因此 A73 目标上会产出解码后的 `text`
   字段，而不再静默省略。
@@ -109,7 +125,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `RuntimeError(not connected)` 优先级不变。
 - 默认端口 `manage_instances` connect 现在同样重新武装后台 autoconnect 取消
   标志（与 `connect` 工具一致）：此前的 `manage_instances` disconnect 取消
-  不再让后来新 spawn 的 autoconnect 任务保持死亡状态。非默认端口与
+  不再让后来新 spawn 的 autoconnect 任务保持死亡状态。重新武装仅在槽内会话
+  存活时执行（成功路径上恒真，属防御性守卫；模块级锁序注释同步补充取消/
+  重新武装对注册表锁的使用）。非默认端口与
   `disconnect` 的取消行为不变。
 - `run_until` 仅在 halted PC 等于请求的 `target` 时返回 `reached=true`；因其他
   断点提前停住时返回 `reached=false`、`status="stopped_elsewhere"` 与断点清理

@@ -969,7 +969,11 @@ inspection.
 
 ### PDF manuals (`trace32://docs/<filename>`)
 
-Every regular PDF in `<t32-dir>/pdf` is exposed as a resource. Reading one
+Every document in `<t32-dir>/pdf` whose name passes the reader's own validation
+(non-empty, no `/`, `\`, or `:`, ending in `.pdf` — including a file named
+exactly `.pdf`, and in-directory symlinks that resolve inside `pdf/`) is
+exposed as a resource, so the listing advertises exactly what reading serves.
+Reading one
 extracts text with `pdftotext` (blocking work runs on a dedicated thread) and
 caches it under `<cache-dir>/<stem>.txt` together with a `<stem>.md5` checksum
 sidecar. The cache is reused only while the checksum still matches the PDF;

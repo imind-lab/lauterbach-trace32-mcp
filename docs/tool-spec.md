@@ -1809,7 +1809,7 @@ SPR 回退：
 
 - 跨核语义（R.2023.02 真机验证修订）：SPR 访问类表达式（`d.l/d.q(spr:…)`）**跟随 PowerView 当前核焦点**，寄存器对象的 `CO` 标签对该通道无效（真机实测）；显式 `core` 现通过 `CORE()` 查询焦点 → `CORE <n>.` 切换 → 执行表达式 → 恢复原焦点实现。未显式指定 `core` 时行为不变（读焦点核）。焦点查询/切换失败时报 `RegisterError`（不静默读错核）。
 
-- 回退触发条件（R.2023.02 真机验证修订）：寄存器对象读取失败且错误为 `RegisterNotFound`（错误类别或消息小写含 `register not found`；真机上 T32 对未知寄存器名回 **状态 92 "function-specific error FN3"**，映射为该类别），随后经 **AArch64 探针**（寄存器对象 API 读 `X29` 成功——`X` 命名寄存器仅存在于 AArch64，且与回退重试同一条 API）确认目标为 AArch64；非 AArch64 目标直接返回原始错误，不发送 `Register(X29)`/`d.l(spr:…)` 等 AArch64-only 表达式。早先用 `Register(CurrentEL)` 求值或 `CPU()` 名单做探针：`CPU()` 名单漏主流核，而 `Register(CurrentEL)` 在真机 R.2023.02 Cortex-A53 上被求值通道拒绝（"unknown register name: CURRENTEL"），导致回退在真机上不可达——已废弃。
+- 回退触发条件（R.2023.02 真机验证修订）：寄存器对象读取失败且错误为 `RegisterNotFound`（错误类别，或**寄存器族**错误〔`Register`/`RegisterParameter`〕的消息小写含 `register not found`——子串扫描仅限寄存器族，无关错误即使携带该文本也不得触发回退；真机上 T32 对未知寄存器名回 **状态 92 "function-specific error FN3"**，映射为该类别），随后经 **AArch64 探针**（寄存器对象 API 读 `X29` 成功——`X` 命名寄存器仅存在于 AArch64，且与回退重试同一条 API）确认目标为 AArch64；非 AArch64 目标直接返回原始错误，不发送 `Register(X29)`/`d.l(spr:…)` 等 AArch64-only 表达式。早先用 `Register(CurrentEL)` 求值或 `CPU()` 名单做探针：`CPU()` 名单漏主流核，而 `Register(CurrentEL)` 在真机 R.2023.02 Cortex-A53 上被求值通道拒绝（"unknown register name: CURRENTEL"），导致回退在真机上不可达——已废弃。
 - `CurrentEL` 走不可读分支，返回 `RegisterError`。
 - 探针缓存：`unit` 探针与 AArch64 探针（读 `X29`）只在明确结果（成功，或明确不支持/未找到等非瞬态错误）时缓存；瞬态失败不缓存，下次调用重新探测。瞬态判定覆盖：目标 running/down 类拒绝、超时、连接错误，以及**未映射**的 `Api` 状态码；FN 族状态 91/92/93（核号超范围/未找到等目标对本寄存器表达式的明确回答）视为可缓存的确定结果，**不**归入瞬态。
 
@@ -3073,8 +3073,8 @@ PowerView 核焦点、目标状态与状态行，以及可选的寄存器快照�
 ```
 
 - `text`：窗口文本（lossy UTF-8，截止到 T32 报告的 actual 字节数）。
-- `bytes_read`：T32 报告的实际字节数（经 `requested - 1` 上限钳制）。即使非 UTF-8 字节在 lossy 解码后使 `text` 的 UTF-8 长度变长，也报该原始字节数，供 `offset + bytes_read` 分页。
-- `truncated`：`bytes_read > 0 && bytes_read >= requested - 1` 时 true（空窗口恒为 false），提示调用方用 `offset` 分页。
+- `bytes_read`：T32 报告的实际字节数（经发送值 `min(requested, 16000) - 1` 上限钳制；`SNOOPer.List` 命令的发送值另钳制到 `4096`）。即使非 UTF-8 字节在 lossy 解码后使 `text` 的 UTF-8 长度变长，也报该原始字节数，供 `offset + bytes_read` 分页。
+- `truncated`：`bytes_read > 0 && bytes_read >= 发送值 - 1` 时 true（发送值为上述钳制后的实际发送字节数；空窗口恒为 false），提示调用方用 `offset` 分页。
 
 **错误**
 
@@ -3109,7 +3109,7 @@ PRACTICE 代码），仅 `unrestricted` 可用。
 | 参数 | 类型 | 必填 | 默认 | 允许值 / 说明 |
 |---|---|---|---|---|
 | `duration` | number | 否 | `2.0` | 采样窗口秒数，`0.1..=60`（`SNOOPer.Arm` 与 `SNOOPer.OFF` 之间的等待） |
-| `requested` | integer | 否 | `4096` | 从 `SNOOPer.List` 窗口读取的字节数 `1..=16000`；截断时用 `get_window_content` 分页 |
+| `requested` | integer | 否 | `4096` | 从 `SNOOPer.List` 窗口读取的字节数 `1..=16000`；发送值另钳制到 `4096`（`SNOOP_SEND_CAP`，见下方“发送侧钳制”）；截断时用 `get_window_content` 分页 |
 
 **成功结果**
 
@@ -3161,8 +3161,10 @@ docs/live-verification-report.md §22/§23。
 
 **`get_window_content` 同款钳制（2026-12-28）**：§22.4 的崩溃请求正是通用的
 `get_window_content` 读取 `SNOOPer.List`，因此该钳制同样覆盖这条路径：`command`
-去空白后按大小写不敏感等于 `SNOOPer.List` 时，窗口读取实际发送的值同样钳制到
-`4096`；其他窗口命令仍按单帧上限钳制到 `16000`（`WINDOW_REQUESTED_MAX`）。
+去空白、去掉 TRACE32 自身回显所用的设备限定前缀（`B::`/`::`，可叠加）并忽略
+大小写后等于 `SNOOPer.List` 时，窗口读取实际发送的值同样钳制到 `4096`——设备
+限定拼写与名称内空白读的是同一个窗口，因此所有自然拼写都命中同一钳制；其他
+窗口命令仍按单帧上限钳制到 `16000`（`WINDOW_REQUESTED_MAX`）。
 `get_window_content` 的参数、接受范围（`requested` 为 `1..=65535`）、冻结错误消息
 与结果形状均不变，只有发送值变化；`truncated` 按钳制后的发送值计算，分页仍用
 `offset`（见上一段的稳定性约束）。
